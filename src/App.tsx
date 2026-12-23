@@ -1,7 +1,11 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import DashboardStats from "./components/DashboardStats";
 import PersonnelTable from "./components/PersonnelTable";
-import { PersonnelSearchAndSync, SearchMode } from "./components/PersonnelSearchAndSync";
+import {
+  PersonnelSearchAndSync,
+  SearchMode,
+  SyncConnectionStatus,
+} from "./components/PersonnelSearchAndSync";
 import SatuanBaruTable from "./components/SatuanBaruTable";
 import KaporlapPanel, { KaporlapRecord } from "./components/KaporlapPanel";
 import RegulasiPanel from "./components/RegulasiPanel";
@@ -99,7 +103,11 @@ export default function App() {
   const [hubRevision, setHubRevision] = useState<number>(0);
   const [lastSyncedAt, setLastSyncedAt] = useState<string>("");
   const [pendingOutboxCount, setPendingOutboxCount] = useState<number>(0);
-  const [isOffline, setIsOffline] = useState<boolean>(false);
+  const [isNetworkOnline, setIsNetworkOnline] = useState<boolean>(() =>
+    typeof navigator !== "undefined" ? navigator.onLine : true
+  );
+  const [syncStatus, setSyncStatus] = useState<SyncConnectionStatus>("idle");
+  const [syncDetail, setSyncDetail] = useState<string>("");
 
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
@@ -225,16 +233,35 @@ export default function App() {
         });
         clearTimeout(timeoutId);
 
+        const contentType = res.headers.get("content-type") || "";
+        const isJson = contentType.includes("application/json");
+
+        if (res.status === 404 || res.status === 405 || (res.ok && !isJson)) {
+          setSyncStatus("endpoint_unavailable");
+          setSyncDetail(
+            !isJson && res.ok
+              ? "Endpoint /api/hub/snapshot mengembalikan HTML"
+              : `HTTP ${res.status}`
+          );
+          return;
+        }
+
         if (!res.ok) {
-          throw new Error(`Pos sinkronisasi mengembalikan HTTP ${res.status}.`);
+          setSyncStatus("error");
+          setSyncDetail(`HTTP ${res.status}`);
+          return;
         }
 
         const payload = await res.json();
         if (!payload?.ok) {
-          throw new Error(formatSyncError(payload?.error, "Respons pos sinkronisasi tidak valid."));
+          setSyncStatus("error");
+          setSyncDetail(formatSyncError(payload?.error, "Respons tidak valid"));
+          return;
         }
 
-        setIsOffline(false);
+        setIsNetworkOnline(true);
+        setSyncStatus("synced");
+        setSyncDetail("");
 
         if (payload.unchanged) {
           setLastSyncedAt(payload.syncedAt || new Date().toISOString());
@@ -271,8 +298,16 @@ export default function App() {
           lastUpdatedBy: payload.lastUpdatedBy || "Pos Pusat",
         });
       } catch {
-        // Tetap aman di Mode Lokal (IndexedDB) tanpa error Google Drive/CORS
-        setIsOffline(true);
+        // Pisahkan status jaringan nyata dari Mode Lokal Aman
+        const online = typeof navigator !== "undefined" ? navigator.onLine : true;
+        setIsNetworkOnline(online);
+        if (!online) {
+          setSyncStatus("offline");
+          setSyncDetail("Jaringan terputus");
+        } else {
+          setSyncStatus("error");
+          setSyncDetail("Server tidak terjangkau");
+        }
       } finally {
         setPendingOutboxCount(await getOutboxCount());
         syncingRef.current = false;
@@ -317,33 +352,60 @@ export default function App() {
   useEffect(() => {
     if (!currentUser) return;
     const interval = window.setInterval(async () => {
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        setIsNetworkOnline(false);
+        setSyncStatus("offline");
+        return;
+      }
       try {
         const res = await fetch(`/api/hub/status?_t=${Date.now()}`, { cache: "no-store" });
+        const contentType = res.headers.get("content-type") || "";
+        const isJson = contentType.includes("application/json");
+        if (res.status === 404 || res.status === 405 || (res.ok && !isJson)) {
+          setSyncStatus("endpoint_unavailable");
+          setSyncDetail(`HTTP ${res.status}`);
+          return;
+        }
         if (!res.ok) {
-          setIsOffline(true);
+          setSyncStatus("error");
+          setSyncDetail(`HTTP ${res.status}`);
           return;
         }
         const status = await res.json();
-        setIsOffline(false);
+        setIsNetworkOnline(true);
+        setSyncStatus("synced");
+        setSyncDetail("");
         if (status?.ok && Number(status.revision) > revisionRef.current) {
           await syncWithCentralHub(false);
         }
       } catch {
-        setIsOffline(true);
+        const online = typeof navigator !== "undefined" ? navigator.onLine : true;
+        setIsNetworkOnline(online);
+        setSyncStatus(online ? "error" : "offline");
+        setSyncDetail(online ? "Server tidak terjangkau" : "Jaringan terputus");
       }
     }, 30 * 1000);
     return () => window.clearInterval(interval);
   }, [currentUser, syncWithCentralHub]);
 
-  // Saat koneksi kembali online atau Kasubdis membuka akses, kirim antrean outbox
+  // Pantau status jaringan nyata (navigator.onLine) secara real-time
   useEffect(() => {
     if (!currentUser) return;
     const onOnline = () => {
-      setIsOffline(false);
+      setIsNetworkOnline(true);
       void syncWithCentralHub(false);
     };
+    const onOffline = () => {
+      setIsNetworkOnline(false);
+      setSyncStatus("offline");
+      setSyncDetail("Jaringan terputus");
+    };
     window.addEventListener("online", onOnline);
-    return () => window.removeEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
   }, [currentUser, syncWithCentralHub]);
 
   useEffect(() => {
@@ -435,7 +497,8 @@ export default function App() {
           summary: `Impor ${params.category} (${params.records.length} baris)`,
         });
         setPendingOutboxCount(await getOutboxCount());
-        setIsOffline(true);
+        setIsNetworkOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
+        setSyncStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
         return {
           ok: true,
           summary: `Tersimpan di perangkat lokal (${params.records.length} baris) dan masuk Antrean Offline untuk dikirim otomatis saat koneksi kembali.`,
@@ -493,7 +556,8 @@ export default function App() {
           summary: `Edit personel NRP ${nrp}`,
         });
         setPendingOutboxCount(await getOutboxCount());
-        setIsOffline(true);
+        setIsNetworkOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
+        setSyncStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
         return { ok: true, summary: `Disimpan lokal (NRP ${nrp}) & masuk Antrean Offline.` };
       }
     },
@@ -541,7 +605,8 @@ export default function App() {
           summary: `Kaporlap NRP ${record.nrp}`,
         });
         setPendingOutboxCount(await getOutboxCount());
-        setIsOffline(true);
+        setIsNetworkOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
+        setSyncStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
         return { ok: true };
       }
     },
@@ -575,7 +640,8 @@ export default function App() {
           summary: `Hapus Kaporlap NRP ${nrp}`,
         });
         setPendingOutboxCount(await getOutboxCount());
-        setIsOffline(true);
+        setIsNetworkOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
+        setSyncStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
         return { ok: true };
       }
     },
@@ -649,7 +715,8 @@ export default function App() {
           summary: `Regulasi ${doc.nomorDokumen}`,
         });
         setPendingOutboxCount(await getOutboxCount());
-        setIsOffline(true);
+        setIsNetworkOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
+        setSyncStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
         return { ok: true };
       }
     },
@@ -682,7 +749,8 @@ export default function App() {
           summary: `Hapus regulasi ${id}`,
         });
         setPendingOutboxCount(await getOutboxCount());
-        setIsOffline(true);
+        setIsNetworkOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
+        setSyncStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
         return { ok: true };
       }
     },
@@ -758,7 +826,8 @@ export default function App() {
           summary: `Restore backup (${mode})`,
         });
         setPendingOutboxCount(await getOutboxCount());
-        setIsOffline(true);
+        setIsNetworkOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
+        setSyncStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
         return {
           ok: true,
           summary: "Backup dipulihkan ke perangkat lokal dan masuk Antrean Offline untuk disinkronkan.",
@@ -804,7 +873,8 @@ export default function App() {
         summary: "Kosongkan pustaka regulasi",
       });
       setPendingOutboxCount(await getOutboxCount());
-      setIsOffline(true);
+      setIsNetworkOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
+      setSyncStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
       return {
         ok: true,
         summary: "Pustaka regulasi lokal dikosongkan & masuk Antrean Offline untuk disinkronkan.",
@@ -877,7 +947,8 @@ export default function App() {
           setData([]);
           setKaporlapList([]);
         }
-        setIsOffline(true);
+        setIsNetworkOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
+        setSyncStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
         return {
           ok: true,
           summary: includeMaster
@@ -1008,7 +1079,9 @@ export default function App() {
           lastSyncedAt={lastSyncedAt}
           isSyncing={syncing}
           pendingOutboxCount={pendingOutboxCount}
-          isOffline={isOffline}
+          isNetworkOnline={isNetworkOnline}
+          syncStatus={syncStatus}
+          syncDetail={syncDetail}
           fontScale={Number(fontScale) / 100}
         />
 

@@ -10,9 +10,14 @@ import {
   KeyRound,
   AlertCircle,
   CheckCircle2,
+  RefreshCw,
 } from "lucide-react";
 import { scrollInputIntoView } from "../utils/scrollIntoView";
-import { LocalAuditEntry, formatIndonesianTimestamp } from "../utils/localHubDb";
+import {
+  LocalAuditEntry,
+  formatIndonesianTimestamp,
+  purgePwaCachesAndServiceWorker,
+} from "../utils/localHubDb";
 
 interface KasubdisAuthModalProps {
   isOpen: boolean;
@@ -53,18 +58,21 @@ export default function KasubdisAuthModal({
   const [currPass, setCurrPass] = useState("");
   const [newPass, setNewPass] = useState("");
   const [passFeedback, setPassFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [swFeedback, setSwFeedback] = useState<string | null>(null);
+  const [purgingSw, setPurgingSw] = useState(false);
 
   if (!isOpen) return null;
 
   const handleUnlockSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!password.trim()) {
+    const cleaned = password.trim();
+    if (!cleaned) {
       setErrorMsg("Masukkan password Kasubdis Binproflek.");
       return;
     }
     setBusy(true);
     setErrorMsg(null);
-    const res = await onUnlock(password);
+    const res = await onUnlock(cleaned);
     setBusy(false);
     if (!res.ok) {
       setErrorMsg(res.error || "Password tidak sesuai.");
@@ -168,6 +176,9 @@ export default function KasubdisAuthModal({
                     }}
                     placeholder="Masukkan password akses..."
                     autoComplete="current-password"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     className="min-h-[54px] w-full min-w-0 bg-transparent text-[18px] font-semibold text-white placeholder-zinc-400 focus:outline-none"
                   />
                   <button
@@ -276,6 +287,36 @@ export default function KasubdisAuthModal({
                     <Lock className="w-5 h-5" />
                     <span>Kunci Kembali</span>
                   </button>
+
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-3.5 space-y-2.5">
+                    <div className="text-[14px] font-bold text-zinc-200">
+                      Diagnostik PWA / Cache Deploy
+                    </div>
+                    <p className="text-[13px] text-zinc-400 leading-relaxed">
+                      Bersihkan cache aplikasi dan unregister Service Worker lama setelah pembaruan di Vercel (data IndexedDB tetap aman).
+                    </p>
+                    <button
+                      id="btn-kasubdis-reset-cache-sw"
+                      type="button"
+                      disabled={purgingSw}
+                      onClick={async () => {
+                        setPurgingSw(true);
+                        const res = await purgePwaCachesAndServiceWorker();
+                        setPurgingSw(false);
+                        setSwFeedback(
+                          `Cache dibersihkan (${res.clearedCaches} cache, ${res.unregisteredSW} SW). Memuat ulang...`
+                        );
+                        window.setTimeout(() => window.location.reload(), 900);
+                      }}
+                      className="min-h-[48px] px-4 rounded-xl border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-50 text-sky-200 text-[14px] font-bold inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${purgingSw ? "animate-spin" : ""}`} />
+                      <span>{purgingSw ? "Membersihkan Cache & SW..." : "Reset Cache & SW"}</span>
+                    </button>
+                    {swFeedback && (
+                      <div className="text-[13px] text-emerald-300 font-semibold">{swFeedback}</div>
+                    )}
+                  </div>
                 </div>
               )}
 

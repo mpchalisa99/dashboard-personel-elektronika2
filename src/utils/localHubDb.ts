@@ -406,6 +406,44 @@ export async function resetLocalCacheDB(options: {
   }
 }
 
+export async function purgePwaCachesAndServiceWorker(): Promise<{
+  clearedCaches: number;
+  unregisteredSW: number;
+}> {
+  let clearedCaches = 0;
+  let unregisteredSW = 0;
+
+  if (typeof window !== "undefined") {
+    if ("caches" in window) {
+      try {
+        const keys = await window.caches.keys();
+        await Promise.all(keys.map((k) => window.caches.delete(k)));
+        clearedCaches = keys.length;
+      } catch {
+        // ignore
+      }
+    }
+
+    if ("serviceWorker" in navigator) {
+      try {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+        unregisteredSW = regs.length;
+      } catch {
+        // ignore
+      }
+    }
+
+    try {
+      localStorage.removeItem("diskomlekau_hub_meta_v2");
+    } catch {
+      // ignore
+    }
+  }
+
+  return { clearedCaches, unregisteredSW };
+}
+
 export async function enqueueOutboxMutation(
   mutation: Omit<OutboxMutation, "id" | "createdAt">
 ): Promise<OutboxMutation> {

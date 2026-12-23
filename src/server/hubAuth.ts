@@ -54,15 +54,18 @@ function safeHexEqual(aHex: string, bHex: string): boolean {
 }
 
 export function verifyKasubdisPasscode(input: string): boolean {
-  const candidate = String(input ?? "");
+  const candidate = String(input ?? "").trim();
   if (!candidate) return false;
 
   // 1. Jika environment variable KASUBDIS_PASSCODE diset, selalu gunakan itu (prioritas tertinggi)
   const envPass = process.env.KASUBDIS_PASSCODE;
-  if (typeof envPass === "string" && envPass.length > 0) {
+  if (typeof envPass === "string" && envPass.trim().length > 0) {
+    const normalizedEnv = envPass.trim();
     const envSalt = crypto.createHash("sha256").update(TOKEN_SECRET).digest();
-    const envHash = crypto.scryptSync(envPass, envSalt, 32).toString("hex");
-    const candidateHash = crypto.scryptSync(candidate, envSalt, 32).toString("hex");
+    const envHash = crypto.scryptSync(normalizedEnv, envSalt, 32).toString("hex");
+    const candidateNormalized =
+      normalizedEnv === normalizedEnv.toLowerCase() ? candidate.toLowerCase() : candidate;
+    const candidateHash = crypto.scryptSync(candidateNormalized, envSalt, 32).toString("hex");
     return safeHexEqual(envHash, candidateHash);
   }
 
@@ -74,9 +77,9 @@ export function verifyKasubdisPasscode(input: string): boolean {
     return safeHexEqual(customPassHash, candidateHash);
   }
 
-  // 3. Fallback hash awal yang disimpan ter-hash (scrypt)
+  // 3. Fallback hash awal (dinormalisasi trim().toLowerCase() agar keyboard HP yang auto-kapital tetap konsisten)
   const candidateHash = crypto
-    .scryptSync(candidate, Buffer.from(DEFAULT_SALT_HEX, "hex"), 32)
+    .scryptSync(candidate.toLowerCase(), Buffer.from(DEFAULT_SALT_HEX, "hex"), 32)
     .toString("hex");
   return safeHexEqual(DEFAULT_SCRYPT_HEX, candidateHash);
 }

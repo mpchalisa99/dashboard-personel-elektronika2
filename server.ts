@@ -1811,7 +1811,7 @@ app.post("/api/kasubdis/unlock", (req, res) => {
     });
   }
 
-  const password = String(req.body?.password ?? "");
+  const password = String(req.body?.password ?? "").trim();
   if (!verifyKasubdisPasscode(password)) {
     recordFailedAttempt(clientKey);
     return res.status(401).json({

@@ -53,27 +53,89 @@ export function useKasubdisAuth(): KasubdisAuthState {
   }, []);
 
   const unlock = useCallback(async (password: string) => {
+    const normalizedPassword = String(password ?? "").trim();
+    if (!normalizedPassword) {
+      return { ok: false, error: "Masukkan password Kasubdis Binproflek." };
+    }
+
     try {
       const res = await fetch("/api/kasubdis/unlock", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password }),
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        cache: "no-store",
+        body: JSON.stringify({ password: normalizedPassword }),
       });
-      const payload = await res.json().catch(() => null);
+
+      const contentType = res.headers.get("content-type") || "";
+      const isJson = contentType.includes("application/json");
+      const payload = isJson ? await res.json().catch(() => null) : null;
+
       if (!res.ok || !payload?.ok || !payload?.token) {
+        if (res.status === 404 || res.status === 405) {
+          return {
+            ok: false,
+            error: `Endpoint autentikasi tidak tersedia di server ini (HTTP ${res.status}). Pastikan API /api/kasubdis/unlock aktif di build produksi Vercel.`,
+          };
+        }
+        if (!isJson && res.status === 200) {
+          return {
+            ok: false,
+            error: "Server mengembalikan halaman HTML bukan JSON. Pastikan routing API /api/kasubdis/unlock tidak tertimpa rewrite SPA di Vercel.",
+          };
+        }
+        if (res.status === 401) {
+          return {
+            ok: false,
+            error: formatSyncError(
+              payload?.error,
+              "Password Kasubdis Binproflek salah (HTTP 401)."
+            ),
+          };
+        }
+        if (res.status === 429) {
+          return {
+            ok: false,
+            error: formatSyncError(
+              payload?.error,
+              "Terlalu banyak percobaan salah (HTTP 429). Silakan tunggu sebentar."
+            ),
+          };
+        }
+        if (res.status >= 500) {
+          return {
+            ok: false,
+            error: formatSyncError(
+              payload?.error,
+              `Gangguan pada server autentikasi (HTTP ${res.status}). Periksa log server/Vercel.`
+            ),
+          };
+        }
         return {
           ok: false,
-          error: formatSyncError(payload?.error, "Password Kasubdis Binproflek tidak sesuai."),
+          error: formatSyncError(
+            payload?.error,
+            `Verifikasi gagal (HTTP ${res.status}).`
+          ),
         };
       }
+
       setToken(payload.token);
       setActor(payload.actor || "Kasubdis Binproflek");
       setExpiresAt(payload.expiresAt || null);
       return { ok: true };
     } catch (err) {
+      const online = typeof navigator !== "undefined" ? navigator.onLine : true;
       return {
         ok: false,
-        error: formatSyncError(err, "Tidak dapat menghubungi server untuk verifikasi."),
+        error: online
+          ? formatSyncError(
+              err,
+              "Tidak dapat terhubung ke endpoint autentikasi (/api/kasubdis/unlock)."
+            )
+          : "Perangkat sedang offline. Sambungkan internet untuk verifikasi akses Kasubdis Binproflek.",
       };
     }
   }, []);

@@ -1,9 +1,16 @@
 import React, { useRef, useState } from "react";
-import { CloudOff, RefreshCw, RotateCcw, Search, ShieldCheck, X } from "lucide-react";
+import { CloudOff, RefreshCw, RotateCcw, Search, ShieldCheck, Wifi, WifiOff, AlertCircle, X } from "lucide-react";
 import { scrollInputIntoView } from "../utils/scrollIntoView";
 import { formatIndonesianTimestamp } from "../utils/localHubDb";
 
 export type SearchMode = "name" | "nrp";
+export type SyncConnectionStatus =
+  | "idle"
+  | "syncing"
+  | "synced"
+  | "endpoint_unavailable"
+  | "error"
+  | "offline";
 
 interface PersonnelSearchAndSyncProps {
   onSearchSubmit: (mode: SearchMode, query: string) => void;
@@ -14,7 +21,9 @@ interface PersonnelSearchAndSyncProps {
   lastSyncedAt?: string;
   isSyncing?: boolean;
   pendingOutboxCount?: number;
-  isOffline?: boolean;
+  isNetworkOnline?: boolean;
+  syncStatus?: SyncConnectionStatus;
+  syncDetail?: string;
   fontScale?: number;
 }
 
@@ -27,7 +36,9 @@ export function PersonnelSearchAndSync({
   lastSyncedAt,
   isSyncing = false,
   pendingOutboxCount = 0,
-  isOffline = false,
+  isNetworkOnline = true,
+  syncStatus = "idle",
+  syncDetail = "",
   fontScale = 1,
 }: PersonnelSearchAndSyncProps) {
   const [mode, setMode] = useState<SearchMode>("name");
@@ -89,16 +100,38 @@ export function PersonnelSearchAndSync({
             Total: <strong className="text-sky-300 font-mono">{totalPersonnel}</strong> Personel
           </span>
 
-          {(isOffline || pendingOutboxCount > 0) && (
+          {!isNetworkOnline ? (
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-950/40 px-2.5 py-1 text-[13px] font-bold text-amber-200 tabular-nums">
+              <WifiOff className="w-4 h-4 shrink-0 text-amber-400" />
+              <span>Jaringan Offline · Data Lokal Aktif</span>
+            </span>
+          ) : pendingOutboxCount > 0 ? (
             <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-950/40 px-2.5 py-1 text-[13px] font-bold text-amber-200 tabular-nums">
               <CloudOff className="w-4 h-4 shrink-0 text-amber-400" />
-              <span>
-                {pendingOutboxCount > 0
-                  ? `Menunggu Koneksi / Antrean Offline (${pendingOutboxCount})`
-                  : "Menunggu Koneksi (Data Lokal Aktif)"}
-              </span>
+              <span>Antrean Sinkronisasi ({pendingOutboxCount})</span>
             </span>
-          )}
+          ) : syncStatus === "endpoint_unavailable" ? (
+            <span
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-600 bg-zinc-800/80 px-2.5 py-1 text-[13px] font-semibold text-zinc-200"
+              title={syncDetail || "Endpoint server sinkronisasi belum tersedia di deployment ini."}
+            >
+              <CloudOff className="w-4 h-4 shrink-0 text-zinc-300" />
+              <span>Sync Server Belum Aktif</span>
+            </span>
+          ) : syncStatus === "error" ? (
+            <span
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-950/40 px-2.5 py-1 text-[13px] font-semibold text-rose-200"
+              title={syncDetail || "Sinkronisasi gagal sementara."}
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+              <span>{syncDetail ? `Sync Tertunda (${syncDetail})` : "Sync Tertunda"}</span>
+            </span>
+          ) : syncStatus === "synced" ? (
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-950/30 px-2.5 py-1 text-[13px] font-semibold text-emerald-200">
+              <Wifi className="w-4 h-4 shrink-0 text-emerald-400" />
+              <span>Online · Terhubung</span>
+            </span>
+          ) : null}
         </div>
 
         <button

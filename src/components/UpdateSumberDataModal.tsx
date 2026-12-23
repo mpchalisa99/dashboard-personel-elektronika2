@@ -10,6 +10,7 @@ import {
   Lock,
   Layers,
   Trash2,
+  RefreshCw,
 } from "lucide-react";
 import {
   BackupPackageV1,
@@ -20,6 +21,7 @@ import {
   formatSyncError,
   inferPersonnelCategory,
   parsePersonnelUploadFile,
+  purgePwaCachesAndServiceWorker,
 } from "../utils/localHubDb";
 
 interface UpdateSumberDataModalProps {
@@ -899,6 +901,40 @@ export default function UpdateSumberDataModal({
                       </div>
                     </div>
                   )}
+                </div>
+
+                {/* 3. Reset Cache PWA & Service Worker */}
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3.5 space-y-3">
+                  <div>
+                    <div className="text-[15px] font-bold text-white">
+                      Reset Cache &amp; SW (Pembaruan Vercel / PWA)
+                    </div>
+                    <p className="text-[14px] text-zinc-300 mt-0.5">
+                      Menghapus cache aset PWA lama dan melepas Service Worker agar versi terbaru setelah deploy langsung aktif. Data Master Personel, Kaporlap, &amp; Regulasi di IndexedDB tetap aman.
+                    </p>
+                  </div>
+                  <button
+                    id="btn-reset-cache-sw"
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      setResultMsg(null);
+                      const res = await purgePwaCachesAndServiceWorker();
+                      setBusy(false);
+                      setResultMsg({
+                        ok: true,
+                        text: `Berhasil membersihkan ${res.clearedCaches} cache browser & ${res.unregisteredSW} Service Worker. Memuat ulang aplikasi...`,
+                      });
+                      window.setTimeout(() => {
+                        window.location.reload();
+                      }, 1000);
+                    }}
+                    className="min-h-[48px] px-4 rounded-xl bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/50 text-sky-200 text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-4 h-4 shrink-0 ${busy ? "animate-spin" : ""}`} />
+                    <span>Reset Cache &amp; SW</span>
+                  </button>
                 </div>
               </div>
             </div>
