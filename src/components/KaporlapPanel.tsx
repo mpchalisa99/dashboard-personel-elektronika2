@@ -14,6 +14,7 @@ import {
   UserCheck,
   Edit3,
   RotateCcw,
+  Lock,
 } from "lucide-react";
 import * as XLSX from "xlsx";
 
@@ -160,9 +161,22 @@ function NumericStepperField({
 interface KaporlapPanelProps {
   allPersonnel: Personnel[];
   initialNrp?: string;
+  isUnlocked?: boolean;
+  onRequestUnlock?: () => void;
+  externalRecords?: KaporlapRecord[];
+  onSaveKaporlap?: (record: KaporlapRecord) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteKaporlap?: (nrp: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
-export default function KaporlapPanel({ allPersonnel, initialNrp }: KaporlapPanelProps) {
+export default function KaporlapPanel({
+  allPersonnel,
+  initialNrp,
+  isUnlocked = false,
+  onRequestUnlock,
+  externalRecords,
+  onSaveKaporlap,
+  onDeleteKaporlap,
+}: KaporlapPanelProps) {
   const [searchMode, setSearchMode] = useState<"nrp" | "nama">("nrp");
   const [nrpQuery, setNrpQuery] = useState(initialNrp || "");
   const [selectedPerson, setSelectedPerson] = useState<Personnel | null>(null);
@@ -170,6 +184,7 @@ export default function KaporlapPanel({ allPersonnel, initialNrp }: KaporlapPane
 
   const [formState, setFormState] = useState({ ...DEFAULT_VALUES });
   const [savedRecords, setSavedRecords] = useState<KaporlapRecord[]>(() => {
+    if (Array.isArray(externalRecords)) return externalRecords;
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
@@ -184,6 +199,12 @@ export default function KaporlapPanel({ allPersonnel, initialNrp }: KaporlapPane
   const [savedSearch, setSavedSearch] = useState("");
   const [feedback, setFeedback] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (Array.isArray(externalRecords)) {
+      setSavedRecords(externalRecords);
+    }
+  }, [externalRecords]);
+
   // Sync jika dibuka dari kartu personel dengan initialNrp
   useEffect(() => {
     if (initialNrp) {
@@ -197,7 +218,7 @@ export default function KaporlapPanel({ allPersonnel, initialNrp }: KaporlapPane
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialNrp, allPersonnel]);
 
-  // Persist ke localStorage
+  // Persist ke localStorage sebagai cadangan lokal cepat
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(savedRecords));
@@ -246,8 +267,14 @@ export default function KaporlapPanel({ allPersonnel, initialNrp }: KaporlapPane
       .slice(0, 10);
   }, [allPersonnel, nrpQuery, searchMode]);
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isUnlocked) {
+      setFeedback("Buka akses Kasubdis Binproflek untuk menyimpan perubahan Kaporlap.");
+      onRequestUnlock?.();
+      return;
+    }
+
     const targetNrp = selectedPerson?.NRP || nrpQuery.trim();
     if (!targetNrp) {
       setFeedback("Pilih personel atau masukkan NRP terlebih dahulu.");
@@ -266,15 +293,35 @@ export default function KaporlapPanel({ allPersonnel, initialNrp }: KaporlapPane
       updatedAt: new Date().toISOString(),
     };
 
+    if (onSaveKaporlap) {
+      const res = await onSaveKaporlap(record);
+      if (!res.ok) {
+        setFeedback(res.error || "Gagal menyimpan data Kaporlap.");
+        return;
+      }
+    }
+
     setSavedRecords((prev) => {
       const filtered = prev.filter((r) => r.nrp !== targetNrp);
       return [record, ...filtered];
     });
-    setFeedback(`Data Kaporlap ${record.pangkat} ${record.nama} (NRP ${record.nrp}) berhasil disimpan.`);
+    setFeedback(`Data Kaporlap ${record.pangkat} ${record.nama} (NRP ${record.nrp}) berhasil disimpan & disinkronkan.`);
     setTimeout(() => setFeedback(null), 4500);
   };
 
-  const handleDeleteRecord = (nrp: string) => {
+  const handleDeleteRecord = async (nrp: string) => {
+    if (!isUnlocked) {
+      setFeedback("Buka akses Kasubdis Binproflek untuk menghapus data Kaporlap.");
+      onRequestUnlock?.();
+      return;
+    }
+    if (onDeleteKaporlap) {
+      const res = await onDeleteKaporlap(nrp);
+      if (!res.ok) {
+        setFeedback(res.error || "Gagal menghapus data Kaporlap.");
+        return;
+      }
+    }
     setSavedRecords((prev) => prev.filter((r) => r.nrp !== nrp));
     if (selectedPerson?.NRP === nrp) {
       setFormState({ ...DEFAULT_VALUES });
@@ -672,18 +719,20 @@ export default function KaporlapPanel({ allPersonnel, initialNrp }: KaporlapPane
 
             {/* Tombol Aksi Utama (Min 56px Touch Target) */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
-              <button
-                type="submit"
-                id="btn-save-kaporlap"
-                className="sm:col-span-2 min-h-[56px] px-5 btn-level-1 text-[17px] font-extrabold flex items-center justify-center gap-2.5 cursor-pointer"
-              >
-                <Save className="w-5 h-5" />
-                <span>Simpan Data Kaporlap</span>
-              </button>
+              {isUnlocked && (
+                <button
+                  type="submit"
+                  id="btn-save-kaporlap"
+                  className="sm:col-span-2 min-h-[56px] px-5 text-[17px] font-extrabold flex items-center justify-center gap-2.5 cursor-pointer rounded-xl btn-level-1"
+                >
+                  <Save className="w-5 h-5" />
+                  <span>Simpan Data Kaporlap</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleResetForm}
-                className="min-h-[56px] px-4 btn-level-2-inactive text-[16px] font-bold flex items-center justify-center gap-2 cursor-pointer"
+                className={`${isUnlocked ? "" : "sm:col-span-3 "}min-h-[56px] px-4 btn-level-2-inactive text-[16px] font-bold flex items-center justify-center gap-2 cursor-pointer`}
               >
                 <RotateCcw className="w-5 h-5" />
                 <span>Reset</span>

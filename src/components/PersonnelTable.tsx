@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import { Personnel } from "../mockData";
 import { calculateBUPAndPensionDate } from "../utils/pensionRules";
 import {
@@ -70,6 +70,7 @@ interface PersonnelTableProps {
   externalSearchQuery?: string;
   externalSearchMode?: "name" | "nrp";
   hideSearchBar?: boolean;
+  resultsScrollNonce?: number;
 }
 
 type FilterType = 
@@ -112,6 +113,7 @@ export default function PersonnelTable({
   externalSearchQuery,
   externalSearchMode,
   hideSearchBar = false,
+  resultsScrollNonce = 0,
 }: PersonnelTableProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchInputMode, setSearchInputMode] = useState<"nama" | "nrp">("nama");
@@ -271,6 +273,65 @@ export default function PersonnelTable({
   useEffect(() => {
     setCurrentPage(1);
   }, [externalSearchQuery, externalSearchMode]);
+
+  const resultsCardRef = useRef<HTMLDivElement | null>(null);
+  const mobileListRef = useRef<HTMLDivElement | null>(null);
+  const tableBodyRef = useRef<HTMLTableSectionElement | null>(null);
+  const lastScrollNonceRef = useRef<number>(0);
+  const highlightTimerRef = useRef<number | null>(null);
+  const [isResultsHighlighted, setIsResultsHighlighted] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!resultsScrollNonce || resultsScrollNonce === lastScrollNonceRef.current) return;
+    lastScrollNonceRef.current = resultsScrollNonce;
+
+    let raf1 = 0;
+    let raf2 = 0;
+    const timer = window.setTimeout(() => {
+      raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          const isMobile = window.innerWidth < 768;
+          const targetEl = isMobile
+            ? mobileListRef.current || resultsCardRef.current
+            : tableBodyRef.current || resultsCardRef.current;
+
+          if (targetEl) {
+            const header = document.querySelector("header");
+            const headerStyle = header ? window.getComputedStyle(header) : null;
+            const stickyHeight =
+              header && (headerStyle?.position === "sticky" || headerStyle?.position === "fixed")
+                ? header.getBoundingClientRect().height
+                : 0;
+            const top = targetEl.getBoundingClientRect().top + window.scrollY - stickyHeight - 24;
+            window.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+          }
+
+          setIsResultsHighlighted(true);
+          if (highlightTimerRef.current !== null) {
+            window.clearTimeout(highlightTimerRef.current);
+          }
+          highlightTimerRef.current = window.setTimeout(() => {
+            setIsResultsHighlighted(false);
+            highlightTimerRef.current = null;
+          }, 1800);
+        });
+      });
+    }, 60);
+
+    return () => {
+      window.clearTimeout(timer);
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [resultsScrollNonce, externalSearchQuery]);
 
   // Column visibility state
   const [visibleColumns, setVisibleColumns] = useState({
@@ -3354,9 +3415,16 @@ export default function PersonnelTable({
         }
 
         return (
-          <div className="border border-zinc-800 rounded-xl overflow-hidden shadow-lg bg-zinc-950">
+          <div
+            ref={resultsCardRef}
+            className={`border rounded-xl overflow-hidden shadow-lg bg-zinc-950 transition-all duration-300 ${
+              isResultsHighlighted
+                ? "border-sky-400 ring-2 ring-sky-400 ring-offset-2 ring-offset-zinc-950"
+                : "border-zinc-800"
+            }`}
+          >
             {/* Mobile scannable card view */}
-            <div className="md:hidden p-3 space-y-3">
+            <div ref={mobileListRef} className="md:hidden p-3 space-y-3">
               {paginatedData.length > 0 ? (
                 paginatedData.map((row: any, rIdx: number) => renderMobileCard(row, rIdx))
               ) : (
@@ -3370,7 +3438,7 @@ export default function PersonnelTable({
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 {renderTableHeader()}
-                <tbody className="text-sm">
+                <tbody ref={tableBodyRef} className="text-sm">
                   {paginatedData.length > 0 ? (
                     paginatedData.map((row: any, rIdx: number) => renderPersonnelRow(row, rIdx))
                   ) : (

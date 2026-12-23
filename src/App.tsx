@@ -1,24 +1,41 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import DashboardStats from "./components/DashboardStats";
 import PersonnelTable from "./components/PersonnelTable";
 import { PersonnelSearchAndSync, SearchMode } from "./components/PersonnelSearchAndSync";
 import SatuanBaruTable from "./components/SatuanBaruTable";
-import KaporlapPanel from "./components/KaporlapPanel";
+import KaporlapPanel, { KaporlapRecord } from "./components/KaporlapPanel";
+import RegulasiPanel from "./components/RegulasiPanel";
+import KasubdisAuthModal from "./components/KasubdisAuthModal";
+import UpdateSumberDataModal from "./components/UpdateSumberDataModal";
+import UpdateRegulasiModal from "./components/UpdateRegulasiModal";
+import UpdateHubChooserModal from "./components/UpdateHubChooserModal";
 import AIAssistant from "./components/AIAssistant";
 import LoginScreen from "./components/LoginScreen";
-import OfflineIndicator from "./components/OfflineIndicator";
-import NetworkStatusBadge from "./components/NetworkStatusBadge";
 import { PWAInstallButton } from "./components/PWAInstallButton";
 import { LogoElektronika } from "./components/LogoElektronika";
 import { Personnel, mockPersonnelData } from "./mockData";
 import { UserProfile } from "./data/users";
-import { useOnlineStatus } from "./hooks/useOnlineStatus";
+import { useKasubdisAuth } from "./hooks/useKasubdisAuth";
 import {
-  savePersonnelOffline,
-  loadPersonnelOffline,
-  getOfflineMetadata,
-  OfflineCacheMetadata,
-} from "./utils/offlineStorage";
+  BackupPackageV1,
+  LocalAuditEntry,
+  LocalKaporlapRecord,
+  LocalPersonnelRecord,
+  LocalRegulationDoc,
+  PersonnelCategory,
+  clearLocalRegulationsDB,
+  enqueueOutboxMutation,
+  formatSyncError,
+  getOutboxCount,
+  inferPersonnelCategory,
+  loadLocalHubState,
+  removeOutboxItem,
+  resetLocalCacheDB,
+  saveLocalKaporlap,
+  saveLocalPersonnel,
+  saveLocalRegulations,
+  saveSnapshotToLocalDB,
+} from "./utils/localHubDb";
 import {
   BarChart3,
   Search,
@@ -27,12 +44,15 @@ import {
   Users,
   Layers,
   LogOut,
-  Wifi,
-  WifiOff,
   Building2,
   Star,
   Shirt,
   Type,
+  Lock,
+  Unlock,
+  Upload,
+  FileText,
+  ChevronDown,
 } from "lucide-react";
 import BaganValidasiOrganisasi from "./components/BaganValidasiOrganisasi";
 import PejabatPatiTable from "./components/PejabatPatiTable";
@@ -69,33 +89,42 @@ export default function App() {
     }
   }, [fontScale]);
 
-  const [data, setData] = useState<Personnel[]>([]);
+  const kasubdis = useKasubdisAuth();
+
+  // State Data Local-First (IndexedDB + Pos Sinkronisasi Pusat)
+  const [data, setData] = useState<LocalPersonnelRecord[]>([]);
+  const [kaporlapList, setKaporlapList] = useState<LocalKaporlapRecord[]>([]);
+  const [regulations, setRegulations] = useState<LocalRegulationDoc[]>([]);
+  const [auditLog, setAuditLog] = useState<LocalAuditEntry[]>([]);
+  const [hubRevision, setHubRevision] = useState<number>(0);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string>("");
+  const [pendingOutboxCount, setPendingOutboxCount] = useState<number>(0);
+  const [isOffline, setIsOffline] = useState<boolean>(false);
+
   const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<"eksisting" | "kaporlap" | "satuan_baru" | "pejabat_pati">("eksisting");
+  const [activeTab, setActiveTab] = useState<
+    "eksisting" | "kaporlap" | "regulasi" | "satuan_baru" | "pejabat_pati"
+  >("eksisting");
   const [globalSearchMode, setGlobalSearchMode] = useState<SearchMode>("name");
   const [globalSearchQuery, setGlobalSearchQuery] = useState<string>("");
   const [kaporlapTargetNrp, setKaporlapTargetNrp] = useState<string>("");
   const [selectedSatrad, setSelectedSatrad] = useState<string | null>(null);
   const [showBaganValidasi, setShowBaganValidasi] = useState<boolean>(false);
+  const [showKasubdisModal, setShowKasubdisModal] = useState<boolean>(false);
+  const [showUpdateChooser, setShowUpdateChooser] = useState<boolean>(false);
+  const [showUpdateDataModal, setShowUpdateDataModal] = useState<boolean>(false);
+  const [showUpdateRegulasiModal, setShowUpdateRegulasiModal] = useState<boolean>(false);
+  const [pendingUpdateTarget, setPendingUpdateTarget] = useState<"data" | "regulasi" | null>(null);
+  const [searchScrollNonce, setSearchScrollNonce] = useState<number>(0);
 
-  // Source info state (Google Drive Folder & newest file metadata sorted by last updated)
-  const [sourceInfo, setSourceInfo] = useState<{
-    source?: string;
-    fileName?: string;
-    driveFolderUrl?: string;
-    lastUpdated?: string;
-    fileModifiedAt?: string;
-    filesOrder?: Array<{ name: string; lastModified: string; mtimeMs: number; sizeBytes: number }>;
-    totalRecords?: number;
-  } | null>(null);
+  const revisionRef = useRef<number>(0);
+  revisionRef.current = hubRevision;
+  const syncingRef = useRef(false);
 
-  // Offline & Synchronization state
-  const isOnline = useOnlineStatus();
-  const [isUsingOfflineData, setIsUsingOfflineData] = useState<boolean>(false);
-  const [offlineMeta, setOfflineMeta] = useState<OfflineCacheMetadata | null>(null);
-
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    await kasubdis.lock(false);
     localStorage.removeItem("diskomlekau_auth_user");
     setCurrentUser(null);
   };
@@ -106,131 +135,759 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  /**
-   * Fetch personnel data with strict Anti-Cache & 'Network First, falling back to Cache' logic
-   * Selalu menarik data dan berkas PALING BARU (real-time timestamp terbaru) untuk Master Perwira & Master Bintara
-   */
-  const fetchData = useCallback(async (forceRefresh = false): Promise<boolean> => {
-    setLoading(true);
-    setError(null);
+  const openUpdateTarget = useCallback((target: "data" | "regulasi") => {
+    if (target === "data") {
+      setShowUpdateDataModal(true);
+    } else {
+      setShowUpdateRegulasiModal(true);
+    }
+  }, []);
 
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 15000);
-
-      const cacheBuster = `${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      const refreshParam = forceRefresh ? "refresh=true&" : "";
-      const response = await fetch(`/api/personel?${refreshParam}_t=${cacheBuster}`, {
-        method: "GET",
-        cache: "no-store",
-        headers: {
-          "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
-          "Pragma": "no-cache",
-          "Expires": "0",
-        },
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      const resData = await response.json();
-      if (resData.success && Array.isArray(resData.data) && resData.data.length > 0) {
-        setData(resData.data);
-        if (resData.sourceInfo) {
-          setSourceInfo(resData.sourceInfo);
-        }
-        setIsUsingOfflineData(false);
-
-        await savePersonnelOffline(resData.data);
-        const meta = await getOfflineMetadata();
-        setOfflineMeta(meta);
-        setLoading(false);
-        return true;
-      }
-      throw new Error(resData.error || "Gagal memuat data dari server");
-    } catch (networkErr) {
-      console.warn(
-        "[Network First -> Fallback to Cache] Sinyal internet putus atau server offline. Memuat data dari cache lokal browser...",
-        networkErr
-      );
-      const offlineResult = await loadPersonnelOffline();
-      if (offlineResult.data.length > 0) {
-        setData(offlineResult.data);
-        setIsUsingOfflineData(true);
-        setOfflineMeta(offlineResult.metadata);
+  const handleSelectUpdateTarget = useCallback(
+    (target: "data" | "regulasi") => {
+      setShowUpdateChooser(false);
+      if (kasubdis.isUnlocked) {
+        openUpdateTarget(target);
       } else {
-        setData(mockPersonnelData);
-        savePersonnelOffline(mockPersonnelData);
-        setIsUsingOfflineData(true);
-        setOfflineMeta({
-          lastUpdated: new Date().toISOString(),
-          formattedDate: "Data Tersimpan",
-          count: mockPersonnelData.length,
-          source: "localstorage",
-        });
+        setPendingUpdateTarget(target);
+        setShowKasubdisModal(true);
       }
-      return false;
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    [kasubdis.isUnlocked, openUpdateTarget]
+  );
 
-  const handleGasDataSynced = useCallback((payload: any) => {
-    let rows: Personnel[] = [];
-    if (Array.isArray(payload)) {
-      rows = payload;
-    } else if (Array.isArray(payload?.data)) {
-      rows = payload.data;
-    } else if (Array.isArray(payload?.personnel)) {
-      rows = payload.personnel;
-    } else if (Array.isArray(payload?.perwira) || Array.isArray(payload?.bintara)) {
-      rows = [...(payload.perwira || []), ...(payload.bintara || [])];
+  const handleKasubdisUnlockSuccess = useCallback(() => {
+    if (pendingUpdateTarget) {
+      const target = pendingUpdateTarget;
+      setPendingUpdateTarget(null);
+      setShowKasubdisModal(false);
+      openUpdateTarget(target);
+    }
+  }, [pendingUpdateTarget, openUpdateTarget]);
+
+  // Kirim antrean perubahan offline ke pos pusat jika koneksi & sesi Kasubdis tersedia
+  const flushOutboxIfPossible = useCallback(async () => {
+    if (!kasubdis.isUnlocked) return;
+    const localState = await loadLocalHubState();
+    if (localState.outbox.length === 0) {
+      setPendingOutboxCount(0);
+      return;
     }
 
-    if (rows.length > 0) {
-      setData(rows);
-      setIsUsingOfflineData(false);
-      setSourceInfo({
-        source: "apps_script",
-        fileName: "Apps Script · Master Perwira & Bintara",
-        lastUpdated: new Date().toISOString(),
-        totalRecords: rows.length,
-      });
-      savePersonnelOffline(rows).catch(() => {});
+    for (const item of localState.outbox) {
+      try {
+        const res = await fetch(item.endpoint, {
+          method: item.method,
+          headers: {
+            "Content-Type": "application/json",
+            ...kasubdis.authHeaders(),
+          },
+          body: item.body !== undefined ? JSON.stringify(item.body) : undefined,
+        });
+        if (res.ok) {
+          await removeOutboxItem(item.id);
+        } else if (res.status === 401 || res.status === 403) {
+          break;
+        }
+      } catch {
+        break;
+      }
     }
-  }, []);
+    setPendingOutboxCount(await getOutboxCount());
+  }, [kasubdis]);
 
-  const handleGlobalFilterChange = useCallback((mode: SearchMode, query: string) => {
-    setGlobalSearchMode(mode);
-    setGlobalSearchQuery(query);
-    if (query.length > 0) {
-      setActiveTab((prev) => (prev === "eksisting" ? prev : "eksisting"));
-    }
-  }, []);
+  // Sinkronisasi dengan Pos Pusat (/api/hub/snapshot) — TANPA Google Drive / Apps Script
+  const syncWithCentralHub = useCallback(
+    async (forceFull = false) => {
+      if (syncingRef.current) return;
+      syncingRef.current = true;
+      setSyncing(true);
+      setError(null);
 
-  // Initial load
-  useEffect(() => {
-    if (currentUser) {
-      fetchData(true);
-    }
-  }, [currentUser]);
+      try {
+        // 1. Jika Kasubdis aktif & ada antrean offline, kirim dulu
+        if (kasubdis.isUnlocked) {
+          await flushOutboxIfPossible();
+        }
 
-  // Auto-sync setiap 10 menit (600 detik) untuk Master Perwira & Master Bintara
+        const sinceQuery = !forceFull && revisionRef.current > 0 ? `&sinceRevision=${revisionRef.current}` : "";
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 12000);
+
+        const res = await fetch(`/api/hub/snapshot?_t=${Date.now()}${sinceQuery}`, {
+          method: "GET",
+          cache: "no-store",
+          signal: controller.signal,
+          headers: {
+            Accept: "application/json",
+            "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
+          },
+        });
+        clearTimeout(timeoutId);
+
+        if (!res.ok) {
+          throw new Error(`Pos sinkronisasi mengembalikan HTTP ${res.status}.`);
+        }
+
+        const payload = await res.json();
+        if (!payload?.ok) {
+          throw new Error(formatSyncError(payload?.error, "Respons pos sinkronisasi tidak valid."));
+        }
+
+        setIsOffline(false);
+
+        if (payload.unchanged) {
+          setLastSyncedAt(payload.syncedAt || new Date().toISOString());
+          return;
+        }
+
+        const personnelRows: LocalPersonnelRecord[] = Array.isArray(payload.personnel)
+          ? payload.personnel
+          : [];
+        const kaporlapRows: LocalKaporlapRecord[] = Array.isArray(payload.kaporlap)
+          ? payload.kaporlap
+          : [];
+        const regRows: LocalRegulationDoc[] = Array.isArray(payload.regulations)
+          ? payload.regulations
+          : [];
+        const auditRows: LocalAuditEntry[] = Array.isArray(payload.auditLog)
+          ? payload.auditLog
+          : [];
+
+        setData(personnelRows);
+        setKaporlapList(kaporlapRows);
+        setRegulations(regRows);
+        setAuditLog(auditRows);
+        setHubRevision(Number(payload.revision || 1));
+        setLastSyncedAt(payload.syncedAt || new Date().toISOString());
+
+        await saveSnapshotToLocalDB({
+          personnel: personnelRows,
+          kaporlap: kaporlapRows,
+          regulations: regRows,
+          auditLog: auditRows,
+          revision: Number(payload.revision || 1),
+          syncedAt: payload.syncedAt || new Date().toISOString(),
+          lastUpdatedBy: payload.lastUpdatedBy || "Pos Pusat",
+        });
+      } catch {
+        // Tetap aman di Mode Lokal (IndexedDB) tanpa error Google Drive/CORS
+        setIsOffline(true);
+      } finally {
+        setPendingOutboxCount(await getOutboxCount());
+        syncingRef.current = false;
+        setSyncing(false);
+        setLoading(false);
+      }
+    },
+    [kasubdis.isUnlocked, flushOutboxIfPossible]
+  );
+
+  // Boot Local-First: Muat segera dari IndexedDB lalu sinkronkan delta dengan Pos Pusat
   useEffect(() => {
     if (!currentUser) return;
-    const intervalId = setInterval(() => {
-      console.log("[Auto-Sync 10 Menit] Memperbarui data personel dari berkas terbaru folder sumber...");
-      fetchData(true);
-    }, 10 * 60 * 1000);
-    return () => clearInterval(intervalId);
+    let cancelled = false;
+    (async () => {
+      const local = await loadLocalHubState();
+      if (!cancelled) {
+        if (local.personnel.length > 0) {
+          setData(local.personnel);
+          setKaporlapList(local.kaporlap);
+          setRegulations(local.regulations);
+          setAuditLog(local.auditLog);
+          setPendingOutboxCount(local.outbox.length);
+          if (local.meta) {
+            setHubRevision(local.meta.revision);
+            setLastSyncedAt(local.meta.lastSyncedAt);
+          }
+          setLoading(false);
+        } else {
+          setData(mockPersonnelData);
+        }
+      }
+      await syncWithCentralHub(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser]);
 
-  // Auto-sync when internet comes back online
+  // Sinkronisasi otomatis antar-APK/PWA setiap 30 detik (cek revision ringan)
   useEffect(() => {
-    if (isOnline && currentUser && isUsingOfflineData) {
-      console.log("[Auto-Sync] Internet tersambung kembali, memperbarui data otomatis...");
-      fetchData(true);
+    if (!currentUser) return;
+    const interval = window.setInterval(async () => {
+      try {
+        const res = await fetch(`/api/hub/status?_t=${Date.now()}`, { cache: "no-store" });
+        if (!res.ok) {
+          setIsOffline(true);
+          return;
+        }
+        const status = await res.json();
+        setIsOffline(false);
+        if (status?.ok && Number(status.revision) > revisionRef.current) {
+          await syncWithCentralHub(false);
+        }
+      } catch {
+        setIsOffline(true);
+      }
+    }, 30 * 1000);
+    return () => window.clearInterval(interval);
+  }, [currentUser, syncWithCentralHub]);
+
+  // Saat koneksi kembali online atau Kasubdis membuka akses, kirim antrean outbox
+  useEffect(() => {
+    if (!currentUser) return;
+    const onOnline = () => {
+      setIsOffline(false);
+      void syncWithCentralHub(false);
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [currentUser, syncWithCentralHub]);
+
+  useEffect(() => {
+    if (kasubdis.isUnlocked && pendingOutboxCount > 0) {
+      void flushOutboxIfPossible().then(() => syncWithCentralHub(false));
     }
-  }, [isOnline]);
+  }, [kasubdis.isUnlocked, pendingOutboxCount, flushOutboxIfPossible, syncWithCentralHub]);
+
+  const handleGlobalSearchSubmit = useCallback(
+    (mode: SearchMode, query: string) => {
+      setGlobalSearchMode(mode);
+      setGlobalSearchQuery(query);
+      if (query.length > 0) {
+        setActiveTab("eksisting");
+        setSearchScrollNonce((n) => n + 1);
+      }
+    },
+    []
+  );
+
+  const handleGlobalSearchReset = useCallback(() => {
+    setGlobalSearchQuery("");
+    setSelectedSatrad(null);
+  }, []);
+
+  // ===== HANDLER MUTASI DATA (KHUSUS KASUBDIS BINPROFLEK) =====
+
+  const handleApplyPersonnelImport = useCallback(
+    async (params: {
+      category: PersonnelCategory;
+      mode: "merge" | "replace";
+      records: LocalPersonnelRecord[];
+      sourceFileName: string;
+    }) => {
+      if (!kasubdis.isUnlocked) {
+        return { ok: false, error: "Akses Kasubdis Binproflek belum dibuka." };
+      }
+
+      // Perbarui IndexedDB lokal lebih dulu agar langsung terasa cepat
+      const now = new Date().toISOString();
+      const map = new Map<string, LocalPersonnelRecord>();
+      for (const p of data) {
+        const cat = p.kategori || inferPersonnelCategory(p.PANGKAT);
+        if (params.mode === "replace" && cat === params.category) continue;
+        map.set(p.NRP, p);
+      }
+      for (const rec of params.records) {
+        const existing = map.get(rec.NRP);
+        map.set(rec.NRP, {
+          ...(existing || {}),
+          ...rec,
+          kategori: params.category,
+          updatedAt: now,
+          updatedBy: "Kasubdis Binproflek",
+        });
+      }
+      const nextLocal = Array.from(map.values());
+      setData(nextLocal);
+      await saveLocalPersonnel(nextLocal);
+
+      // Kirim ke Pos Sinkronisasi Pusat (atau antrekan ke outbox jika offline)
+      try {
+        const res = await fetch("/api/hub/personnel/import", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...kasubdis.authHeaders(),
+          },
+          body: JSON.stringify(params),
+        });
+        const payload = await res.json().catch(() => null);
+        if (!res.ok || !payload?.ok) {
+          if (res.status === 401 || res.status === 403) {
+            await kasubdis.lock(true);
+            return { ok: false, error: formatSyncError(payload?.error, "Sesi Kasubdis telah berakhir.") };
+          }
+          throw new Error(formatSyncError(payload?.error, "Gagal menyinkronkan impor ke pos pusat."));
+        }
+        await syncWithCentralHub(true);
+        return {
+          ok: true,
+          summary: `Berhasil: +${payload.added} baru, ${payload.updated} diperbarui (Kaporlap tetap terjaga) · Tersinkron ke seluruh perangkat.`,
+        };
+      } catch {
+        await enqueueOutboxMutation({
+          endpoint: "/api/hub/personnel/import",
+          method: "POST",
+          body: params,
+          summary: `Impor ${params.category} (${params.records.length} baris)`,
+        });
+        setPendingOutboxCount(await getOutboxCount());
+        setIsOffline(true);
+        return {
+          ok: true,
+          summary: `Tersimpan di perangkat lokal (${params.records.length} baris) dan masuk Antrean Offline untuk dikirim otomatis saat koneksi kembali.`,
+        };
+      }
+    },
+    [data, kasubdis, syncWithCentralHub]
+  );
+
+  const handleSaveSinglePersonnel = useCallback(
+    async (record: LocalPersonnelRecord) => {
+      if (!kasubdis.isUnlocked) {
+        return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
+      }
+      const nrp = String(record.NRP || "").trim();
+      if (!nrp || !String(record.NAMA || "").trim()) {
+        return { ok: false, error: "NRP dan NAMA wajib diisi." };
+      }
+      const now = new Date().toISOString();
+      const nextRec: LocalPersonnelRecord = {
+        ...record,
+        NRP: nrp,
+        kategori: record.kategori || inferPersonnelCategory(record.PANGKAT),
+        updatedAt: now,
+        updatedBy: "Kasubdis Binproflek",
+      };
+      const nextList = [nextRec, ...data.filter((p) => p.NRP !== nrp)];
+      setData(nextList);
+      await saveLocalPersonnel(nextList);
+
+      try {
+        const res = await fetch(`/api/hub/personnel/${encodeURIComponent(nrp)}`, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            ...kasubdis.authHeaders(),
+          },
+          body: JSON.stringify(nextRec),
+        });
+        const payload = await res.json().catch(() => null);
+        if (!res.ok || !payload?.ok) {
+          if (res.status === 401 || res.status === 403) {
+            await kasubdis.lock(true);
+            return { ok: false, error: formatSyncError(payload?.error, "Sesi Kasubdis telah berakhir.") };
+          }
+          throw new Error(formatSyncError(payload?.error));
+        }
+        await syncWithCentralHub(true);
+        return { ok: true, summary: `Data ${nextRec.PANGKAT} ${nextRec.NAMA} (NRP ${nrp}) disimpan & disinkronkan.` };
+      } catch {
+        await enqueueOutboxMutation({
+          endpoint: `/api/hub/personnel/${encodeURIComponent(nrp)}`,
+          method: "PUT",
+          body: nextRec,
+          summary: `Edit personel NRP ${nrp}`,
+        });
+        setPendingOutboxCount(await getOutboxCount());
+        setIsOffline(true);
+        return { ok: true, summary: `Disimpan lokal (NRP ${nrp}) & masuk Antrean Offline.` };
+      }
+    },
+    [data, kasubdis, syncWithCentralHub]
+  );
+
+  const handleSaveKaporlap = useCallback(
+    async (record: KaporlapRecord) => {
+      if (!kasubdis.isUnlocked) {
+        return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
+      }
+      const nextItem: LocalKaporlapRecord = {
+        ...record,
+        updatedAt: new Date().toISOString(),
+        updatedBy: "Kasubdis Binproflek",
+      };
+      const nextList = [nextItem, ...kaporlapList.filter((k) => k.nrp !== record.nrp)];
+      setKaporlapList(nextList);
+      await saveLocalKaporlap(nextList);
+
+      try {
+        const res = await fetch(`/api/hub/kaporlap/${encodeURIComponent(record.nrp)}`, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            ...kasubdis.authHeaders(),
+          },
+          body: JSON.stringify(nextItem),
+        });
+        const payload = await res.json().catch(() => null);
+        if (!res.ok || !payload?.ok) {
+          if (res.status === 401 || res.status === 403) {
+            await kasubdis.lock(true);
+            return { ok: false, error: formatSyncError(payload?.error, "Sesi Kasubdis telah berakhir.") };
+          }
+          throw new Error(formatSyncError(payload?.error));
+        }
+        await syncWithCentralHub(true);
+        return { ok: true };
+      } catch {
+        await enqueueOutboxMutation({
+          endpoint: `/api/hub/kaporlap/${encodeURIComponent(record.nrp)}`,
+          method: "PUT",
+          body: nextItem,
+          summary: `Kaporlap NRP ${record.nrp}`,
+        });
+        setPendingOutboxCount(await getOutboxCount());
+        setIsOffline(true);
+        return { ok: true };
+      }
+    },
+    [kasubdis, kaporlapList, syncWithCentralHub]
+  );
+
+  const handleDeleteKaporlap = useCallback(
+    async (nrp: string) => {
+      if (!kasubdis.isUnlocked) {
+        return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
+      }
+      const nextList = kaporlapList.filter((k) => k.nrp !== nrp);
+      setKaporlapList(nextList);
+      await saveLocalKaporlap(nextList);
+
+      try {
+        const res = await fetch(`/api/hub/kaporlap/${encodeURIComponent(nrp)}`, {
+          method: "DELETE",
+          headers: { ...kasubdis.authHeaders() },
+        });
+        if (res.status === 401 || res.status === 403) {
+          await kasubdis.lock(true);
+          return { ok: false, error: "Sesi Kasubdis telah berakhir." };
+        }
+        if (res.ok) await syncWithCentralHub(true);
+        return { ok: true };
+      } catch {
+        await enqueueOutboxMutation({
+          endpoint: `/api/hub/kaporlap/${encodeURIComponent(nrp)}`,
+          method: "DELETE",
+          summary: `Hapus Kaporlap NRP ${nrp}`,
+        });
+        setPendingOutboxCount(await getOutboxCount());
+        setIsOffline(true);
+        return { ok: true };
+      }
+    },
+    [kasubdis, kaporlapList, syncWithCentralHub]
+  );
+
+  const handleSaveRegulation = useCallback(
+    async (doc: Partial<LocalRegulationDoc> & { replaceOldId?: string }) => {
+      if (!kasubdis.isUnlocked) {
+        return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
+      }
+      try {
+        const method = doc.id ? "PUT" : "POST";
+        const endpoint = doc.id
+          ? `/api/hub/regulations/${encodeURIComponent(doc.id)}`
+          : "/api/hub/regulations";
+        const res = await fetch(endpoint, {
+          method,
+          headers: {
+            "Content-Type": "application/json",
+            ...kasubdis.authHeaders(),
+          },
+          body: JSON.stringify(doc),
+        });
+        const payload = await res.json().catch(() => null);
+        if (!res.ok || !payload?.ok) {
+          if (res.status === 401 || res.status === 403) {
+            await kasubdis.lock(true);
+          }
+          return { ok: false, error: formatSyncError(payload?.error, "Gagal menyimpan regulasi.") };
+        }
+        await syncWithCentralHub(true);
+        return { ok: true };
+      } catch {
+        // Offline queue
+        const now = new Date().toISOString();
+        const fallbackId =
+          doc.id ||
+          `reg-${String(doc.nomorDokumen || Date.now()).toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+        const localDoc: LocalRegulationDoc = {
+          id: fallbackId,
+          jenis: doc.jenis || "Peraturan",
+          nomorDokumen: doc.nomorDokumen || "",
+          judul: doc.judul || "",
+          tanggalTerbit: doc.tanggalTerbit || now.slice(0, 10),
+          effectiveDate: doc.effectiveDate || doc.tanggalTerbit || now.slice(0, 10),
+          tahun: doc.tahun || new Date().getFullYear(),
+          status: doc.status || "Berlaku",
+          version: doc.version || 1,
+          ringkasan: doc.ringkasan || "",
+          lampiranNama: doc.lampiranNama,
+          lampiranUrl: doc.lampiranUrl,
+          lampiranText: doc.lampiranText,
+          lampiranDataUrl: doc.lampiranDataUrl,
+          replacedById: doc.replacedById,
+          updatedAt: now,
+          updatedBy: "Kasubdis Binproflek",
+        };
+        const updatedList = regulations.map((r) =>
+          doc.replaceOldId && r.id === doc.replaceOldId
+            ? { ...r, status: "Dicabut" as const, replacedById: fallbackId, updatedAt: now }
+            : r
+        );
+        const merged = [localDoc, ...updatedList.filter((r) => r.id !== fallbackId)];
+        setRegulations(merged);
+        await saveLocalRegulations(merged);
+        await enqueueOutboxMutation({
+          endpoint: doc.id ? `/api/hub/regulations/${encodeURIComponent(doc.id)}` : "/api/hub/regulations",
+          method: doc.id ? "PUT" : "POST",
+          body: doc,
+          summary: `Regulasi ${doc.nomorDokumen}`,
+        });
+        setPendingOutboxCount(await getOutboxCount());
+        setIsOffline(true);
+        return { ok: true };
+      }
+    },
+    [kasubdis, regulations, syncWithCentralHub]
+  );
+
+  const handleDeleteRegulation = useCallback(
+    async (id: string) => {
+      if (!kasubdis.isUnlocked) {
+        return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
+      }
+      const nextList = regulations.filter((r) => r.id !== id);
+      setRegulations(nextList);
+      await saveLocalRegulations(nextList);
+      try {
+        const res = await fetch(`/api/hub/regulations/${encodeURIComponent(id)}`, {
+          method: "DELETE",
+          headers: { ...kasubdis.authHeaders() },
+        });
+        if (res.status === 401 || res.status === 403) {
+          await kasubdis.lock(true);
+          return { ok: false, error: "Sesi Kasubdis telah berakhir." };
+        }
+        if (res.ok) await syncWithCentralHub(true);
+        return { ok: true };
+      } catch {
+        await enqueueOutboxMutation({
+          endpoint: `/api/hub/regulations/${encodeURIComponent(id)}`,
+          method: "DELETE",
+          summary: `Hapus regulasi ${id}`,
+        });
+        setPendingOutboxCount(await getOutboxCount());
+        setIsOffline(true);
+        return { ok: true };
+      }
+    },
+    [kasubdis, regulations, syncWithCentralHub]
+  );
+
+  const handleBuildBackup = useCallback((): BackupPackageV1 => {
+    return {
+      format: "diskomlekau_backup_v1",
+      exportedAt: new Date().toISOString(),
+      revision: hubRevision,
+      personnel: data,
+      kaporlap: kaporlapList,
+      regulations,
+      auditLog,
+    };
+  }, [hubRevision, data, kaporlapList, regulations, auditLog]);
+
+  const handleRestoreBackup = useCallback(
+    async (pkg: BackupPackageV1, mode: "merge" | "replace") => {
+      if (!kasubdis.isUnlocked) {
+        return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
+      }
+      try {
+        const res = await fetch("/api/hub/restore", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...kasubdis.authHeaders(),
+          },
+          body: JSON.stringify({
+            mode,
+            personnel: pkg.personnel,
+            kaporlap: pkg.kaporlap,
+            regulations: pkg.regulations,
+          }),
+        });
+        const payload = await res.json().catch(() => null);
+        if (!res.ok || !payload?.ok) {
+          if (res.status === 401 || res.status === 403) {
+            await kasubdis.lock(true);
+          }
+          return { ok: false, error: formatSyncError(payload?.error, "Gagal memulihkan backup.") };
+        }
+        await syncWithCentralHub(true);
+        return {
+          ok: true,
+          summary: `Backup berhasil dipulihkan (${payload.restored?.personnel || 0} personel, ${payload.restored?.kaporlap || 0} Kaporlap, ${payload.restored?.regulations || 0} regulasi).`,
+        };
+      } catch {
+        // Pulihkan lokal terlebih dulu & antrekan ke outbox
+        if (pkg.personnel.length > 0) {
+          setData(pkg.personnel);
+          await saveLocalPersonnel(pkg.personnel);
+        }
+        if (pkg.kaporlap.length > 0) {
+          setKaporlapList(pkg.kaporlap);
+          await saveLocalKaporlap(pkg.kaporlap);
+        }
+        if (pkg.regulations.length > 0) {
+          setRegulations(pkg.regulations);
+          await saveLocalRegulations(pkg.regulations);
+        }
+        await enqueueOutboxMutation({
+          endpoint: "/api/hub/restore",
+          method: "POST",
+          body: {
+            mode,
+            personnel: pkg.personnel,
+            kaporlap: pkg.kaporlap,
+            regulations: pkg.regulations,
+          },
+          summary: `Restore backup (${mode})`,
+        });
+        setPendingOutboxCount(await getOutboxCount());
+        setIsOffline(true);
+        return {
+          ok: true,
+          summary: "Backup dipulihkan ke perangkat lokal dan masuk Antrean Offline untuk disinkronkan.",
+        };
+      }
+    },
+    [kasubdis, syncWithCentralHub]
+  );
+
+  const handleClearRegulations = useCallback(async () => {
+    if (!kasubdis.isUnlocked) {
+      return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
+    }
+    try {
+      const res = await fetch("/api/hub/regulations/clear", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...kasubdis.authHeaders(),
+        },
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok || !payload?.ok) {
+        if (res.status === 401 || res.status === 403) {
+          await kasubdis.lock(true);
+        }
+        return { ok: false, error: formatSyncError(payload?.error, "Gagal mengosongkan pustaka regulasi.") };
+      }
+      setRegulations([]);
+      await clearLocalRegulationsDB();
+      await syncWithCentralHub(true);
+      return {
+        ok: true,
+        summary: `Pustaka regulasi dikosongkan (${payload.cleared ?? 0} dokumen dihapus). Master Personel & Kaporlap tetap aman.`,
+      };
+    } catch {
+      setRegulations([]);
+      await clearLocalRegulationsDB();
+      await enqueueOutboxMutation({
+        endpoint: "/api/hub/regulations/clear",
+        method: "POST",
+        body: {},
+        summary: "Kosongkan pustaka regulasi",
+      });
+      setPendingOutboxCount(await getOutboxCount());
+      setIsOffline(true);
+      return {
+        ok: true,
+        summary: "Pustaka regulasi lokal dikosongkan & masuk Antrean Offline untuk disinkronkan.",
+      };
+    }
+  }, [kasubdis, syncWithCentralHub]);
+
+  const handleResetLocalCache = useCallback(
+    async (options: { includePersonnelAndKaporlap: boolean }) => {
+      if (!kasubdis.isUnlocked) {
+        return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
+      }
+      const includeMaster = options.includePersonnelAndKaporlap === true;
+
+      try {
+        const res = await fetch("/api/hub/reset-cache", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...kasubdis.authHeaders(),
+          },
+          body: JSON.stringify({
+            clearRegulations: true,
+            clearAudit: true,
+            clearPersonnel: includeMaster,
+            clearKaporlap: includeMaster,
+          }),
+        });
+        const payload = await res.json().catch(() => null);
+        if (!res.ok || !payload?.ok) {
+          if (res.status === 401 || res.status === 403) {
+            await kasubdis.lock(true);
+          }
+          return { ok: false, error: formatSyncError(payload?.error, "Gagal mereset cache pusat.") };
+        }
+
+        await resetLocalCacheDB({
+          clearRegulations: true,
+          clearOutbox: true,
+          clearAudit: true,
+          clearPersonnel: includeMaster,
+          clearKaporlap: includeMaster,
+        });
+        setRegulations([]);
+        setAuditLog([]);
+        setPendingOutboxCount(0);
+        if (includeMaster) {
+          setData([]);
+          setKaporlapList([]);
+        }
+        await syncWithCentralHub(true);
+        return {
+          ok: true,
+          summary: includeMaster
+            ? "Cache, regulasi, log audit uji coba, personel, dan Kaporlap berhasil direset."
+            : "Cache lokal, regulasi, antrean sinkronisasi, dan log audit uji coba berhasil direset. Master Personel & Kaporlap tetap terjaga.",
+        };
+      } catch {
+        await resetLocalCacheDB({
+          clearRegulations: true,
+          clearOutbox: true,
+          clearAudit: true,
+          clearPersonnel: includeMaster,
+          clearKaporlap: includeMaster,
+        });
+        setRegulations([]);
+        setAuditLog([]);
+        setPendingOutboxCount(0);
+        if (includeMaster) {
+          setData([]);
+          setKaporlapList([]);
+        }
+        setIsOffline(true);
+        return {
+          ok: true,
+          summary: includeMaster
+            ? "Cache & IndexedDB lokal (termasuk personel & Kaporlap) telah dibersihkan."
+            : "Cache lokal, regulasi, antrean offline, dan log audit lokal telah dibersihkan. Master Personel & Kaporlap tetap aman.",
+        };
+      }
+    },
+    [kasubdis, syncWithCentralHub]
+  );
 
   if (!currentUser) {
     return <LoginScreen onLoginSuccess={(u) => setCurrentUser(u)} />;
@@ -238,12 +895,10 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 font-sans flex flex-col justify-between overflow-x-hidden">
-      <NetworkStatusBadge isOfflineData={isUsingOfflineData} />
-
-      {/* Header: Scroll alami di HP agar tidak menutupi layar saat mengetik, Sticky di Tablet/Desktop */}
+      {/* Header: Scroll alami di HP, Sticky di Tablet/Desktop */}
       <header className="w-full bg-zinc-900 text-white border-b border-zinc-800 shadow-lg md:sticky md:top-0 z-30">
         <div className="max-w-[1720px] mx-auto px-3 sm:px-5 lg:px-6 py-3">
-          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
             {/* Identitas Utama */}
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-11 h-11 sm:w-12 sm:h-12 shrink-0 rounded-full overflow-hidden bg-zinc-950 border border-yellow-500/50 flex items-center justify-center">
@@ -254,12 +909,17 @@ export default function App() {
                   Dashboard Personel Elektronika
                 </h1>
                 <p className="text-[14px] text-zinc-300 leading-snug truncate">
-                  {currentUser.pangkatNama} · NRP {currentUser.nrp} · {currentUser.spesialisasi}
+                  {currentUser.pangkatNama} · NRP {currentUser.nrp}
+                  {kasubdis.isUnlocked && (
+                    <>
+                      {" "}· <span className="text-emerald-300 font-bold">Akses Kasubdis Binproflek</span>
+                    </>
+                  )}
                 </p>
               </div>
             </div>
 
-            {/* Kontrol Aksesibilitas & Aksi: Toggle Ukuran Teks (100/115/130%), Sinkron Real-Time, Keluar */}
+            {/* Kontrol Aksesibilitas, Hak Akses Kasubdis & Update Data */}
             <div className="flex flex-wrap items-center gap-2">
               {/* Toggle Ukuran Teks */}
               <div
@@ -288,16 +948,35 @@ export default function App() {
                 ))}
               </div>
 
+              {/* Tombol Akses / Kunci Kasubdis Binproflek */}
               <button
-                id="sync-refresh-btn"
+                id="btn-kasubdis-access"
                 type="button"
-                onClick={() => fetchData(true)}
-                disabled={loading}
-                className="min-h-[52px] px-4 btn-level-1 disabled:opacity-50 cursor-pointer flex items-center gap-2 text-[15px] font-bold whitespace-nowrap"
-                title="Sinkronisasi ulang real-time Master Perwira & Master Bintara (anti-cache)"
+                onClick={() => setShowKasubdisModal(true)}
+                className={`min-h-[52px] px-4 rounded-xl text-[15px] font-extrabold flex items-center gap-2 cursor-pointer whitespace-nowrap border transition-colors ${
+                  kasubdis.isUnlocked
+                    ? "bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400"
+                    : "bg-zinc-950 hover:bg-zinc-800 text-amber-300 border-amber-500/50"
+                }`}
               >
-                <RefreshCw className={`w-5 h-5 ${loading ? "animate-spin" : ""}`} />
-                <span>Sinkron</span>
+                {kasubdis.isUnlocked ? <Unlock className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
+                <span>
+                  {kasubdis.isUnlocked ? "Kasubdis Aktif / Kunci" : "Akses Kasubdis Binproflek"}
+                </span>
+              </button>
+
+              {/* Tombol Update Data & Regulasi (Membuka Pilihan 2 Menu) */}
+              <button
+                id="btn-open-update-hub"
+                type="button"
+                onClick={() => setShowUpdateChooser(true)}
+                aria-haspopup="dialog"
+                aria-expanded={showUpdateChooser}
+                className="min-h-[48px] sm:min-h-[52px] px-4 btn-level-1 cursor-pointer flex items-center gap-2 text-[15px] font-bold whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-5 h-5 shrink-0" />
+                <span>Update Data &amp; Regulasi</span>
+                <ChevronDown className="w-4 h-4 shrink-0" />
               </button>
 
               <PWAInstallButton />
@@ -305,7 +984,7 @@ export default function App() {
               <button
                 id="btn-logout-officer"
                 type="button"
-                onClick={handleLogout}
+                onClick={() => void handleLogout()}
                 className="min-h-[52px] px-4 btn-level-2-inactive cursor-pointer flex items-center gap-2 text-[15px] font-bold whitespace-nowrap"
                 title="Keluar dari sistem"
               >
@@ -319,26 +998,21 @@ export default function App() {
 
       {/* Main Body Stage */}
       <main className="flex-1 w-full max-w-[1720px] mx-auto px-3 sm:px-5 lg:px-6 py-4 space-y-4">
-        {/* Pencarian Anti-Jepit & Sinkronisasi Real-Time (Apps Script Proxy + Google Drive Fallback) */}
+        {/* Status Mode Lokal Aman & Pencarian Anti-Jepit */}
         <PersonnelSearchAndSync
-          onDataSynced={handleGasDataSynced}
-          onFilterChange={handleGlobalFilterChange}
-          onFallbackSync={fetchData}
+          onSearchSubmit={handleGlobalSearchSubmit}
+          onResetSearch={handleGlobalSearchReset}
+          activeQuery={globalSearchQuery}
+          onSyncNow={() => syncWithCentralHub(true)}
+          totalPersonnel={data.length}
+          lastSyncedAt={lastSyncedAt}
+          isSyncing={syncing}
+          pendingOutboxCount={pendingOutboxCount}
+          isOffline={isOffline}
           fontScale={Number(fontScale) / 100}
-          externalLoading={loading}
-          externalSourceLabel={sourceInfo?.fileName || "Master Perwira & Master Bintara"}
-          externalLastUpdated={
-            sourceInfo?.lastUpdated
-              ? new Date(sourceInfo.lastUpdated).toLocaleTimeString("id-ID", {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                  second: "2-digit",
-                })
-              : undefined
-          }
         />
 
-        {/* Navigasi Tab Utama (Scroll Horizontal Halus di HP, Touch Target Minimal 52px) */}
+        {/* Navigasi Tab Utama */}
         <nav
           className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1"
           aria-label="Menu utama"
@@ -352,7 +1026,7 @@ export default function App() {
             }`}
           >
             <Users className="w-5 h-5" />
-            <span>Personel ({data.length > 0 ? data.length : "..."})</span>
+            <span>Personel ({data.length})</span>
           </button>
 
           <button
@@ -364,7 +1038,19 @@ export default function App() {
             }`}
           >
             <Shirt className="w-5 h-5" />
-            <span>Kaporlap</span>
+            <span>Kaporlap ({kaporlapList.length})</span>
+          </button>
+
+          <button
+            id="tab-regulasi"
+            type="button"
+            onClick={() => setActiveTab("regulasi")}
+            className={`min-h-[52px] px-4 text-[15px] font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTab === "regulasi" ? "btn-level-2-active" : "btn-level-2-inactive"
+            }`}
+          >
+            <FileText className="w-5 h-5" />
+            <span>Regulasi ({regulations.length})</span>
           </button>
 
           <button
@@ -387,7 +1073,11 @@ export default function App() {
               activeTab === "pejabat_pati" ? "btn-level-2-active" : "btn-level-2-inactive"
             }`}
           >
-            <Star className={`w-5 h-5 ${activeTab === "pejabat_pati" ? "text-yellow-300 fill-yellow-300" : "text-yellow-400"}`} />
+            <Star
+              className={`w-5 h-5 ${
+                activeTab === "pejabat_pati" ? "text-yellow-300 fill-yellow-300" : "text-yellow-400"
+              }`}
+            />
             <span>Pejabat PATI</span>
           </button>
 
@@ -407,12 +1097,12 @@ export default function App() {
           <div className="bg-red-950/30 text-red-100 p-5 rounded-xl border border-red-700/70 flex flex-col sm:flex-row sm:items-center gap-4">
             <AlertTriangle className="w-6 h-6 text-red-400 shrink-0" />
             <div className="flex-1">
-              <h5 className="font-bold text-[17px] text-red-200">Kesalahan Memuat Data</h5>
-              <p className="text-[15px] text-red-300 mt-0.5">{error}</p>
+              <h5 className="font-bold text-[17px] text-red-200">Catatan Data</h5>
+              <p className="text-[15px] text-red-300 mt-0.5">{formatSyncError(error)}</p>
             </div>
             <button
               type="button"
-              onClick={() => fetchData(true)}
+              onClick={() => void syncWithCentralHub(true)}
               className="min-h-[52px] px-5 btn-level-1 text-[16px] font-bold cursor-pointer"
             >
               Coba Lagi
@@ -420,87 +1110,155 @@ export default function App() {
           </div>
         )}
 
-        {/* Loading State */}
-        {loading ? (
+        {/* Loading State hanya jika belum ada data lokal sama sekali */}
+        {loading && data.length === 0 ? (
           <div className="h-80 flex flex-col items-center justify-center gap-4 bg-zinc-900 p-6 rounded-2xl border border-zinc-800 shadow-xl">
             <RefreshCw className="w-10 h-10 text-sky-400 animate-spin" />
             <div className="text-center space-y-1">
-              <p className="text-[17px] font-bold text-white">Memuat Database Personel Terbaru...</p>
+              <p className="text-[17px] font-bold text-white">Membuka Penyimpanan Lokal Aman...</p>
               <p className="text-[15px] text-zinc-300">
-                {navigator.onLine
-                  ? "Menyinkronkan Master Perwira & Master Bintara (anti-cache)..."
-                  : "Membaca data cadangan lokal perangkat..."}
+                Menyiapkan Master Perwira, Bintara, Tamtama, Kaporlap &amp; Regulasi...
               </p>
             </div>
           </div>
-        ) : (
-          !error && (
-            activeTab === "eksisting" ? (
-              /* Responsif: 1 kolom di ponsel (< md), split-view di tablet (md+) & desktop (xl+) */
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start animate-fade-in">
-                <div className="md:col-span-7 xl:col-span-8 space-y-3 min-w-0" id="personnel-table-section">
-                  <div className="flex items-center gap-2 border-b border-zinc-800 pb-2">
-                    <Search className="w-5 h-5 text-sky-400" />
-                    <h2 className="text-[17px] font-extrabold text-white">
-                      Pencarian &amp; Data Personel
-                    </h2>
-                  </div>
-                  <PersonnelTable
-                    data={data}
-                    selectedSatrad={selectedSatrad}
-                    onSelectSatrad={setSelectedSatrad}
-                    onOpenKaporlap={handleOpenKaporlap}
-                    externalSearchQuery={globalSearchQuery}
-                    externalSearchMode={globalSearchMode}
-                    hideSearchBar={true}
-                  />
+        ) : activeTab === "eksisting" ? (
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start animate-fade-in">
+            <div className="md:col-span-7 xl:col-span-8 space-y-3 min-w-0" id="personnel-table-section">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-2">
+                <div className="flex items-center gap-2">
+                  <Search className="w-5 h-5 text-sky-400" />
+                  <h2 className="text-[17px] font-extrabold text-white">
+                    Pencarian &amp; Data Personel
+                  </h2>
                 </div>
-
-                <div className="md:col-span-5 xl:col-span-4 space-y-3 min-w-0">
-                  <div className="flex items-center gap-2 border-b border-zinc-800 pb-2">
-                    <BarChart3 className="w-5 h-5 text-sky-400" />
-                    <h2 className="text-[17px] font-extrabold text-white">
-                      Ringkasan Kekuatan
-                    </h2>
-                  </div>
-                  <DashboardStats
-                    data={data}
-                    onNavigateToSatuanBaru={() => setActiveTab("satuan_baru")}
-                    onSelectSatrad={(satrad) => {
-                      setSelectedSatrad(satrad);
-                      const el = document.getElementById("satrad-organigram-section");
-                      if (el) el.scrollIntoView({ behavior: "smooth" });
-                    }}
-                  />
-                </div>
+                {globalSearchQuery && (
+                  <span className="text-[14px] font-semibold text-sky-300">
+                    Hasil {globalSearchMode === "nrp" ? "NRP" : "Nama"}: &ldquo;{globalSearchQuery}&rdquo;
+                  </span>
+                )}
               </div>
-            ) : activeTab === "kaporlap" ? (
-              <KaporlapPanel allPersonnel={data} initialNrp={kaporlapTargetNrp} />
-            ) : activeTab === "satuan_baru" ? (
-              <SatuanBaruTable />
-            ) : (
-              <PejabatPatiTable
-                allPersonnel={data}
-                onOpenBaganValidasi={() => setShowBaganValidasi(true)}
+              <PersonnelTable
+                data={data as Personnel[]}
+                selectedSatrad={selectedSatrad}
+                onSelectSatrad={setSelectedSatrad}
+                onOpenKaporlap={handleOpenKaporlap}
+                externalSearchQuery={globalSearchQuery}
+                externalSearchMode={globalSearchMode}
+                hideSearchBar={true}
+                resultsScrollNonce={searchScrollNonce}
               />
-            )
-          )
+            </div>
+
+            <div className="md:col-span-5 xl:col-span-4 space-y-3 min-w-0">
+              <div className="flex items-center gap-2 border-b border-zinc-800 pb-2">
+                <BarChart3 className="w-5 h-5 text-sky-400" />
+                <h2 className="text-[17px] font-extrabold text-white">
+                  Ringkasan Kekuatan
+                </h2>
+              </div>
+              <DashboardStats
+                data={data as Personnel[]}
+                onNavigateToSatuanBaru={() => setActiveTab("satuan_baru")}
+                onSelectSatrad={(satrad) => {
+                  setSelectedSatrad(satrad);
+                  const el = document.getElementById("satrad-organigram-section");
+                  if (el) el.scrollIntoView({ behavior: "smooth" });
+                }}
+              />
+            </div>
+          </div>
+        ) : activeTab === "kaporlap" ? (
+          <KaporlapPanel
+            allPersonnel={data as Personnel[]}
+            initialNrp={kaporlapTargetNrp}
+            isUnlocked={kasubdis.isUnlocked}
+            onRequestUnlock={() => setShowKasubdisModal(true)}
+            externalRecords={kaporlapList as KaporlapRecord[]}
+            onSaveKaporlap={handleSaveKaporlap}
+            onDeleteKaporlap={handleDeleteKaporlap}
+          />
+        ) : activeTab === "regulasi" ? (
+          <RegulasiPanel regulations={regulations} />
+        ) : activeTab === "satuan_baru" ? (
+          <SatuanBaruTable />
+        ) : (
+          <PejabatPatiTable
+            allPersonnel={data as Personnel[]}
+            onOpenBaganValidasi={() => setShowBaganValidasi(true)}
+          />
         )}
       </main>
 
-      <OfflineIndicator
-        isOnline={isOnline}
-        isUsingOfflineData={isUsingOfflineData}
-        offlineMeta={offlineMeta}
-        onRetrySync={() => fetchData(true)}
-        isSyncing={loading}
+      <AIAssistant currentUser={currentUser} />
+
+      <UpdateHubChooserModal
+        isOpen={showUpdateChooser}
+        isUnlocked={kasubdis.isUnlocked}
+        onClose={() => setShowUpdateChooser(false)}
+        onSelectData={() => handleSelectUpdateTarget("data")}
+        onSelectRegulasi={() => handleSelectUpdateTarget("regulasi")}
       />
 
-      <AIAssistant currentUser={currentUser} />
+      <KasubdisAuthModal
+        isOpen={showKasubdisModal}
+        onClose={() => {
+          setShowKasubdisModal(false);
+          setPendingUpdateTarget(null);
+        }}
+        isUnlocked={kasubdis.isUnlocked}
+        actor={kasubdis.actor}
+        expiresAt={kasubdis.expiresAt}
+        auditLog={auditLog}
+        redirectLabel={
+          pendingUpdateTarget === "data"
+            ? "Update Data / Backup"
+            : pendingUpdateTarget === "regulasi"
+              ? "Update Regulasi"
+              : null
+        }
+        onUnlockSuccess={handleKasubdisUnlockSuccess}
+        onUnlock={kasubdis.unlock}
+        onLock={() => kasubdis.lock(false)}
+        onChangePassword={kasubdis.changePassword}
+      />
+
+      <UpdateSumberDataModal
+        isOpen={showUpdateDataModal}
+        onClose={() => setShowUpdateDataModal(false)}
+        isUnlocked={kasubdis.isUnlocked}
+        onRequestUnlock={() => {
+          setShowUpdateDataModal(false);
+          setPendingUpdateTarget("data");
+          setShowKasubdisModal(true);
+        }}
+        currentPersonnel={data}
+        currentKaporlap={kaporlapList}
+        currentRegulationsCount={regulations.length}
+        onApplyImport={handleApplyPersonnelImport}
+        onSaveSinglePersonnel={handleSaveSinglePersonnel}
+        onBuildBackup={handleBuildBackup}
+        onRestoreBackup={handleRestoreBackup}
+        onClearRegulations={handleClearRegulations}
+        onResetLocalCache={handleResetLocalCache}
+      />
+
+      <UpdateRegulasiModal
+        isOpen={showUpdateRegulasiModal}
+        onClose={() => setShowUpdateRegulasiModal(false)}
+        isUnlocked={kasubdis.isUnlocked}
+        onRequestUnlock={() => {
+          setShowUpdateRegulasiModal(false);
+          setPendingUpdateTarget("regulasi");
+          setShowKasubdisModal(true);
+        }}
+        regulations={regulations}
+        onSaveRegulation={handleSaveRegulation}
+        onDeleteRegulation={handleDeleteRegulation}
+      />
 
       {showBaganValidasi && (
         <BaganValidasiOrganisasi
-          allPersonnel={data}
+          allPersonnel={data as Personnel[]}
           onFilterByUnit={() => {
             setActiveTab("eksisting");
           }}

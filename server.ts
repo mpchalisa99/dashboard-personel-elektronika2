@@ -21,6 +21,37 @@ import {
   performInternetPatiSync,
   initPatiWeeklySyncScheduler
 } from "./src/server/patiSyncService.js";
+import {
+  KASUBDIS_ACTOR,
+  checkRateLimit,
+  clearFailedAttempts,
+  createKasubdisSession,
+  extractBearerToken,
+  hashPasscode,
+  recordFailedAttempt,
+  requireKasubdisAuth,
+  revokeKasubdisSession,
+  verifyKasubdisPasscode,
+} from "./src/server/hubAuth.js";
+import {
+  clearAllRegulations,
+  deleteKaporlap,
+  deleteRegulation,
+  deleteSinglePersonnel,
+  getHubMeta,
+  getPublicSnapshot,
+  importPersonnelBatch,
+  loadHubStore,
+  recordAccessAudit,
+  resetHubCacheAndLogs,
+  restoreFromBackup,
+  saveHubCustomPassword,
+  seedPersonnelIfEmpty,
+  upsertKaporlap,
+  upsertRegulation,
+  upsertSinglePersonnel,
+  type PersonnelCategory,
+} from "./src/server/hubStore.js";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -31,7 +62,7 @@ const PORT = 3000;
 // Matikan ETag bawaan Express agar browser/proxy tidak pernah mengembalikan 304 Not Modified dari cache lama
 app.set("etag", false);
 
-app.use(express.json({ limit: "15mb" }));
+app.use(express.json({ limit: "25mb" }));
 
 // Middleware Anti-Cache global untuk seluruh endpoint /api/*
 app.use("/api", (_req, res, next) => {
@@ -69,7 +100,7 @@ let personnelCache: any[] = [];
 let lastFetchedTime: number = 0;
 let lastActiveSourceFile: string = "";
 let lastActiveFileTime: number = 0;
-let lastSourceType: "folder_sumber" | "google_drive" | "fallback_mock" = "fallback_mock";
+let lastSourceType: "local_hub" | "folder_sumber" | "google_drive" | "fallback_mock" = "fallback_mock";
 
 const SUMBER_DIR = path.join(process.cwd(), "sumber");
 
@@ -1418,29 +1449,21 @@ async function syncDriveFolderToSumber(force = false): Promise<boolean> {
 }
 
 async function loadPersonnelData(forceRefresh = false) {
-  // 1. Sinkronisasi berkas dari Google Drive folder dengan mekanisme anti-cache
-  try {
-    await syncDriveFolderToSumber(forceRefresh);
-  } catch (err) {
-    console.warn("[Folder Sumber] Kesalahan sinkronisasi Google Drive folder:", err);
-  }
-
-  // 2. Periksa berkas pada folder sumber yang telah diurutkan berdasarkan last updated (mtimeMs descending)
+  // Arsitektur Local-First: TIDAK memanggil Google Drive maupun Apps Script /exec.
+  // Data dibaca dari penyimpanan pusat lokal (sumber/hub_store.json) dan berkas lokal sumber/ sebagai seed awal.
   const latestFiles = getLatestFilesFromSumber();
   const newestMtime = latestFiles.length > 0 ? Math.max(...latestFiles.map(f => f.mtimeMs)) : 0;
   const hasNewerFile = newestMtime > lastActiveFileTime;
 
-  // Kembalikan data dari cache HANYA jika tidak forceRefresh, tidak ada file yang lebih baru, dan usia cache < 10 menit
-  if (personnelCache.length > 0 && !forceRefresh && !hasNewerFile && (Date.now() - lastFetchedTime < 10 * 60 * 1000)) {
+  if (personnelCache.length > 0 && !forceRefresh && !hasNewerFile) {
     return personnelCache;
   }
 
   const parsedRecords: any[] = [];
 
-  // PRIORITAS 1: Baca berkas paling baru dari folder 'sumber' (sudah terurut dari mtimeMs paling baru ke lama)
   if (latestFiles.length > 0) {
     console.log(
-      `[Folder Sumber] Memuat berkas terurut waktu modifikasi terbaru: ${latestFiles
+      `[Local Seed] Membaca berkas lokal folder sumber: ${latestFiles
         .map(f => `${f.name} (${f.lastModifiedISO})`)
         .join(" -> ")}`
     );
@@ -1452,47 +1475,7 @@ async function loadPersonnelData(forceRefresh = false) {
     if (parsedRecords.length > 0) {
       lastActiveSourceFile = latestFiles.map(f => f.name).join(", ");
       lastActiveFileTime = newestMtime;
-      lastSourceType = "folder_sumber";
-    }
-  }
-
-  // PRIORITAS 2: Jika berkas lokal belum ada, tarik langsung via jaringan dari Google Drive dengan anti-cache
-  if (parsedRecords.length === 0) {
-    const { targets: driveTargets } = await discoverLatestDriveFolderFiles();
-    for (const target of driveTargets) {
-      try {
-        const buffer = await downloadDriveFileBuffer(target.id);
-        if (!buffer) {
-          throw new Error(`Google Drive returned empty or invalid buffer for ${target.name}`);
-        }
-        const workbook = XLSX.read(buffer, { type: "buffer" });
-        const targetMtime = target.driveModifiedMs || Date.now();
-        for (const sheetName of workbook.SheetNames) {
-          const worksheet = workbook.Sheets[sheetName];
-          if (!worksheet) continue;
-          const jsonData: any[] = XLSX.utils.sheet_to_json(worksheet);
-
-          for (const row of jsonData) {
-            const cleanRow: any = {};
-            for (const key of Object.keys(row)) {
-              cleanRow[key.toUpperCase().trim()] = typeof row[key] === "string" ? row[key].trim() : row[key];
-            }
-            if (isRowValid(cleanRow)) {
-              cleanRow._SOURCE_FILE = target.name;
-              cleanRow._SOURCE_MTIME_MS = targetMtime;
-              parsedRecords.push(cleanRow);
-            }
-          }
-        }
-      } catch (error) {
-        console.warn(`Gagal memuat data dari file Google Drive ${target.name}:`, error);
-      }
-    }
-
-    if (parsedRecords.length > 0) {
-      lastActiveSourceFile = `Google Drive Folder (${GOOGLE_DRIVE_FOLDER_ID})`;
-      lastActiveFileTime = Date.now();
-      lastSourceType = "google_drive";
+      lastSourceType = "local_hub";
     }
   }
 
@@ -1785,124 +1768,294 @@ async function loadPersonnelData(forceRefresh = false) {
 
   personnelCache = cleanProcessedData;
   lastFetchedTime = Date.now();
+  // Seed pos sinkronisasi lokal pusat sekali jika hub_store.json masih kosong
+  seedPersonnelIfEmpty(cleanProcessedData);
   return cleanProcessedData;
 }
 
-// 1. GET /api/personel - Get enriched list of personnel (Selalu urutkan file terbaru & anti-cache)
-app.get("/api/personel", async (req, res) => {
+// 1. GET /api/personel - Ambil daftar personel dari Pos Sinkronisasi Lokal Pusat (Local-First)
+app.get("/api/personel", async (_req, res) => {
   try {
-    const forceRefresh = req.query.refresh === "true" || req.query.force === "true";
-    const data = await loadPersonnelData(forceRefresh);
-    const latestFiles = getLatestFilesFromSumber();
-    const newestFileMtime = latestFiles.length > 0 ? latestFiles[0].mtimeMs : lastActiveFileTime;
-
-    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0");
-    res.setHeader("Pragma", "no-cache");
-    res.setHeader("Expires", "0");
-    res.setHeader("Surrogate-Control", "no-store");
-
+    const store = loadHubStore();
+    if (Object.keys(store.personnel).length === 0) {
+      await loadPersonnelData(false);
+    }
+    const snapshot = getPublicSnapshot();
     res.json({
       success: true,
-      data,
+      data: snapshot.personnel,
       sourceInfo: {
-        source: lastSourceType,
-        fileName: lastActiveSourceFile || "Google Drive Folder",
-        driveFolderUrl: GOOGLE_DRIVE_FOLDER_URL,
-        lastUpdated: new Date(lastFetchedTime).toISOString(),
-        fileModifiedAt: newestFileMtime ? new Date(newestFileMtime).toISOString() : new Date(lastFetchedTime).toISOString(),
-        filesOrder: latestFiles.map(f => ({
-          name: f.name,
-          lastModified: f.lastModifiedISO,
-          mtimeMs: f.mtimeMs,
-          sizeBytes: f.sizeBytes
-        })),
-        totalRecords: data.length,
+        source: "local_hub",
+        fileName: "Penyimpanan Lokal Aman (Pusat)",
+        lastUpdated: snapshot.syncedAt,
+        revision: snapshot.revision,
+        totalRecords: snapshot.personnel.length,
       },
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    res.status(500).json({ success: false, error: error.message || "Gagal membaca basis data lokal." });
   }
 });
 
-// 1b. GET /api/gas-sync - Proxy aman ke Google Apps Script Web App (hindari error CORS di WebView/browser)
-const DEFAULT_GAS_ENDPOINT =
-  "https://script.google.com/macros/s/AKfycbxvmtV0bbJaTJ3I8BGHAbTKsx8tgIyeOG0JFO5bi39fyZCAL3LsBKq1Pcefaca_-hTG/exec";
+// ============================================================================
+// HAK AKSES KASUBDIS BINPROFLEK (Verifikasi Password Server-Side + Token Bearer)
+// ============================================================================
 
-app.get("/api/gas-sync", async (req, res) => {
-  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0");
-  res.setHeader("Pragma", "no-cache");
-  res.setHeader("Expires", "0");
-  res.setHeader("Surrogate-Control", "no-store");
+app.post("/api/kasubdis/unlock", (req, res) => {
+  const clientKey = String(req.ip || req.socket.remoteAddress || "unknown");
+  const rate = checkRateLimit(clientKey);
+  if (!rate.allowed) {
+    return res.status(429).json({
+      ok: false,
+      error: `Terlalu banyak percobaan. Silakan tunggu ${rate.retryAfterSec} detik.`,
+    });
+  }
 
-  const gasBaseUrl = (process.env.GAS_ENDPOINT || DEFAULT_GAS_ENDPOINT).trim();
-  const force = req.query.force === "1" || req.query.force === "true" ? "1" : "0";
-  const sheets = typeof req.query.sheets === "string" && req.query.sheets.trim()
-    ? req.query.sheets.trim()
-    : "perwira,bintara";
-  const sep = gasBaseUrl.includes("?") ? "&" : "?";
-  const targetUrl = `${gasBaseUrl}${sep}t=${Date.now()}&force=${force}&sheets=${encodeURIComponent(sheets)}`;
+  const password = String(req.body?.password ?? "");
+  if (!verifyKasubdisPasscode(password)) {
+    recordFailedAttempt(clientKey);
+    return res.status(401).json({
+      ok: false,
+      error: "Password Kasubdis Binproflek tidak sesuai.",
+    });
+  }
 
+  clearFailedAttempts(clientKey);
+  const session = createKasubdisSession();
+  recordAccessAudit("BUKA_AKSES", "Sesi tulis Kasubdis Binproflek dibuka.", KASUBDIS_ACTOR);
+  return res.json({
+    ok: true,
+    token: session.token,
+    actor: session.actor,
+    expiresAt: session.expiresAt,
+  });
+});
+
+app.post("/api/kasubdis/lock", (req, res) => {
+  const token = extractBearerToken(req);
+  if (token) {
+    revokeKasubdisSession(token);
+    recordAccessAudit("KUNCI_AKSES", "Sesi tulis Kasubdis Binproflek dikunci kembali.", KASUBDIS_ACTOR);
+  }
+  return res.json({ ok: true });
+});
+
+app.post("/api/kasubdis/change-password", requireKasubdisAuth, (req, res) => {
+  const currentPassword = String(req.body?.currentPassword ?? "");
+  const newPassword = String(req.body?.newPassword ?? "").trim();
+
+  if (!verifyKasubdisPasscode(currentPassword)) {
+    return res.status(401).json({ ok: false, error: "Password lama tidak sesuai." });
+  }
+  if (newPassword.length < 3) {
+    return res.status(400).json({ ok: false, error: "Password baru minimal 3 karakter." });
+  }
+  if (process.env.KASUBDIS_PASSCODE) {
+    return res.status(400).json({
+      ok: false,
+      error: "Password saat ini dikunci oleh environment variable KASUBDIS_PASSCODE di server.",
+    });
+  }
+
+  const { hashHex, saltHex } = hashPasscode(newPassword);
+  saveHubCustomPassword(hashHex, saltHex, KASUBDIS_ACTOR);
+  return res.json({ ok: true, message: "Password Kasubdis Binproflek berhasil diperbarui." });
+});
+
+// ============================================================================
+// POS SINKRONISASI PUSAT ANTAR-APK / PWA (LOCAL-FIRST + MULTI-USER)
+// ============================================================================
+
+app.get("/api/hub/status", async (_req, res) => {
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
-    const gasRes = await fetch(targetUrl, {
-      method: "GET",
-      redirect: "follow",
-      cache: "no-store",
-      signal: controller.signal,
-      headers: {
-        Accept: "application/json",
-      },
-    });
-    clearTimeout(timeoutId);
-
-    const finalUrl = gasRes.url || "";
-    const contentType = (gasRes.headers.get("content-type") || "").toLowerCase();
-    const bodyText = await gasRes.text();
-
-    if (
-      finalUrl.includes("accounts.google.com") ||
-      (contentType.includes("text/html") && bodyText.toLowerCase().includes("servicelogin"))
-    ) {
-      return res.status(403).json({
-        success: false,
-        code: "GAS_AUTH_REQUIRED",
-        error: "Web App GAS masih meminta login Google. Atur deployment GAS ke 'Who has access: Anyone'.",
-      });
+    const store = loadHubStore();
+    if (Object.keys(store.personnel).length === 0) {
+      await loadPersonnelData(false);
     }
-
-    if (!gasRes.ok) {
-      return res.status(502).json({
-        success: false,
-        code: "GAS_HTTP_ERROR",
-        error: `HTTP ${gasRes.status} dari Google Apps Script`,
-      });
-    }
-
-    let parsed: any;
-    try {
-      parsed = JSON.parse(bodyText);
-    } catch {
-      return res.status(502).json({
-        success: false,
-        code: "GAS_INVALID_JSON",
-        error: "Respons GAS bukan JSON valid (pastikan doGet mengembalikan ContentService JSON dan akses = Anyone).",
-      });
-    }
-
-    return res.json({
-      success: true,
-      source: "gas",
-      data: parsed,
-      syncedAt: new Date().toISOString(),
-    });
+    const meta = getHubMeta(loadHubStore());
+    return res.json({ ok: true, ...meta });
   } catch (err: any) {
-    const isAbort = err?.name === "AbortError";
-    return res.status(504).json({
-      success: false,
-      code: isAbort ? "GAS_TIMEOUT" : "GAS_NETWORK_ERROR",
-      error: isAbort ? "Timeout koneksi ke Apps Script" : err?.message || "Gagal menghubungi Google Apps Script",
-    });
+    return res.status(500).json({ ok: false, error: err?.message || "Gagal memeriksa status pusat." });
+  }
+});
+
+app.get("/api/hub/snapshot", async (req, res) => {
+  try {
+    const store = loadHubStore();
+    if (Object.keys(store.personnel).length === 0) {
+      await loadPersonnelData(false);
+    }
+    const current = loadHubStore();
+    const sinceRevision = Number(req.query.sinceRevision);
+    if (!Number.isNaN(sinceRevision) && sinceRevision > 0 && sinceRevision === current.revision) {
+      return res.json({
+        ok: true,
+        unchanged: true,
+        revision: current.revision,
+        syncedAt: current.lastSyncedAt,
+        meta: getHubMeta(current),
+      });
+    }
+    return res.json(getPublicSnapshot());
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || "Gagal memuat snapshot pusat." });
+  }
+});
+
+app.get("/api/hub/audit", (_req, res) => {
+  const store = loadHubStore();
+  return res.json({ ok: true, auditLog: store.auditLog.slice(0, 200) });
+});
+
+app.get("/api/hub/backup", (_req, res) => {
+  const snapshot = getPublicSnapshot();
+  const backup = {
+    format: "diskomlekau_backup_v1",
+    exportedAt: new Date().toISOString(),
+    revision: snapshot.revision,
+    personnel: snapshot.personnel,
+    kaporlap: snapshot.kaporlap,
+    regulations: snapshot.regulations,
+    auditLog: snapshot.auditLog,
+  };
+  res.setHeader("Content-Disposition", `attachment; filename="backup-diskomlekau-${Date.now()}.json"`);
+  return res.json(backup);
+});
+
+// ---- MUTASI DATA (WAJIB TOKEN KASUBDIS BINPROFLEK: HTTP 401/403) ----
+
+app.post("/api/hub/personnel/import", requireKasubdisAuth, (req, res) => {
+  try {
+    const categoryRaw = String(req.body?.category || "").toLowerCase();
+    const category: PersonnelCategory =
+      categoryRaw === "perwira" || categoryRaw === "tamtama" ? categoryRaw : "bintara";
+    const mode = req.body?.mode === "replace" ? "replace" : "merge";
+    const records = Array.isArray(req.body?.records) ? req.body.records : [];
+    const sourceFileName = typeof req.body?.sourceFileName === "string" ? req.body.sourceFileName.slice(0, 120) : undefined;
+
+    if (records.length === 0) {
+      return res.status(400).json({ ok: false, error: "Daftar baris personel kosong." });
+    }
+    const actor = (req as any).kasubdisActor || KASUBDIS_ACTOR;
+    const result = importPersonnelBatch({ category, mode, records, sourceFileName, actor });
+    return res.json({ ok: true, ...result });
+  } catch (err: any) {
+    return res.status(400).json({ ok: false, error: err?.message || "Gagal mengimpor data personel." });
+  }
+});
+
+app.put("/api/hub/personnel/:nrp", requireKasubdisAuth, (req, res) => {
+  try {
+    const nrp = String(req.params.nrp || "").trim();
+    const actor = (req as any).kasubdisActor || KASUBDIS_ACTOR;
+    const result = upsertSinglePersonnel({ ...(req.body || {}), NRP: nrp }, actor);
+    return res.json({ ok: true, ...result });
+  } catch (err: any) {
+    return res.status(400).json({ ok: false, error: err?.message || "Gagal menyimpan data personel." });
+  }
+});
+
+app.delete("/api/hub/personnel/:nrp", requireKasubdisAuth, (req, res) => {
+  try {
+    const nrp = String(req.params.nrp || "").trim();
+    const actor = (req as any).kasubdisActor || KASUBDIS_ACTOR;
+    const result = deleteSinglePersonnel(nrp, actor);
+    return res.json({ ok: true, ...result });
+  } catch (err: any) {
+    return res.status(400).json({ ok: false, error: err?.message || "Gagal menghapus data personel." });
+  }
+});
+
+app.put("/api/hub/kaporlap/:nrp", requireKasubdisAuth, (req, res) => {
+  try {
+    const nrp = String(req.params.nrp || "").trim();
+    const actor = (req as any).kasubdisActor || KASUBDIS_ACTOR;
+    const result = upsertKaporlap({ ...(req.body || {}), nrp }, actor);
+    return res.json({ ok: true, ...result });
+  } catch (err: any) {
+    return res.status(400).json({ ok: false, error: err?.message || "Gagal menyimpan data Kaporlap." });
+  }
+});
+
+app.delete("/api/hub/kaporlap/:nrp", requireKasubdisAuth, (req, res) => {
+  try {
+    const nrp = String(req.params.nrp || "").trim();
+    const actor = (req as any).kasubdisActor || KASUBDIS_ACTOR;
+    const result = deleteKaporlap(nrp, actor);
+    return res.json({ ok: true, ...result });
+  } catch (err: any) {
+    return res.status(400).json({ ok: false, error: err?.message || "Gagal menghapus data Kaporlap." });
+  }
+});
+
+app.post("/api/hub/regulations", requireKasubdisAuth, (req, res) => {
+  try {
+    const actor = (req as any).kasubdisActor || KASUBDIS_ACTOR;
+    const result = upsertRegulation(req.body || {}, actor);
+    return res.json({ ok: true, ...result });
+  } catch (err: any) {
+    return res.status(400).json({ ok: false, error: err?.message || "Gagal menambahkan regulasi." });
+  }
+});
+
+app.put("/api/hub/regulations/:id", requireKasubdisAuth, (req, res) => {
+  try {
+    const actor = (req as any).kasubdisActor || KASUBDIS_ACTOR;
+    const result = upsertRegulation({ ...(req.body || {}), id: String(req.params.id || "") }, actor);
+    return res.json({ ok: true, ...result });
+  } catch (err: any) {
+    return res.status(400).json({ ok: false, error: err?.message || "Gagal memperbarui regulasi." });
+  }
+});
+
+app.delete("/api/hub/regulations/:id", requireKasubdisAuth, (req, res) => {
+  try {
+    const actor = (req as any).kasubdisActor || KASUBDIS_ACTOR;
+    const result = deleteRegulation(String(req.params.id || ""), actor);
+    return res.json({ ok: true, ...result });
+  } catch (err: any) {
+    return res.status(400).json({ ok: false, error: err?.message || "Gagal menghapus regulasi." });
+  }
+});
+
+const handleClearRegulations = (req: express.Request, res: express.Response) => {
+  try {
+    const actor = (req as any).kasubdisActor || KASUBDIS_ACTOR;
+    const result = clearAllRegulations(actor);
+    return res.json({ ok: true, ...result });
+  } catch (err: any) {
+    return res.status(400).json({ ok: false, error: err?.message || "Gagal mengosongkan pustaka regulasi." });
+  }
+};
+
+app.delete("/api/hub/regulations", requireKasubdisAuth, handleClearRegulations);
+app.post("/api/hub/regulations/clear", requireKasubdisAuth, handleClearRegulations);
+
+app.post("/api/hub/reset-cache", requireKasubdisAuth, (req, res) => {
+  try {
+    const actor = (req as any).kasubdisActor || KASUBDIS_ACTOR;
+    const result = resetHubCacheAndLogs(
+      {
+        clearRegulations: req.body?.clearRegulations !== false,
+        clearAudit: req.body?.clearAudit !== false,
+        clearPersonnel: req.body?.clearPersonnel === true,
+        clearKaporlap: req.body?.clearKaporlap === true,
+      },
+      actor
+    );
+    return res.json({ ok: true, ...result });
+  } catch (err: any) {
+    return res.status(400).json({ ok: false, error: err?.message || "Gagal mereset cache pusat." });
+  }
+});
+
+app.post("/api/hub/restore", requireKasubdisAuth, (req, res) => {
+  try {
+    const actor = (req as any).kasubdisActor || KASUBDIS_ACTOR;
+    const result = restoreFromBackup(req.body || {}, actor);
+    return res.json({ ok: true, ...result });
+  } catch (err: any) {
+    return res.status(400).json({ ok: false, error: err?.message || "Gagal memulihkan cadangan JSON." });
   }
 });
 
@@ -2840,23 +2993,13 @@ async function startServer() {
 
     // Jalankan server di port 3000 SEGERA tanpa memblokir startup dengan unduhan jaringan
     app.listen(PORT, "0.0.0.0", () => {
-      console.log(`Server TNI AU Dashboard berjalan di http://localhost:${PORT}`);
-      console.log(`[Folder Sumber] Pemantauan aktif setiap 10 menit pada folder: ${SUMBER_DIR}`);
-      console.log(`[PATI Sync] Sinkronisasi data internet berkala aktif (Frekuensi: 1 Minggu Sekali).`);
+      console.log(`Server TNI AU Dashboard (Local-First Hub) berjalan di http://localhost:${PORT}`);
+      console.log(`[Local Hub] Penyimpanan lokal pusat aktif pada folder: ${SUMBER_DIR}`);
 
-      // Inisialisasi pemuatan basis data personel awal secara asinkron di latar belakang setelah port terbuka
-      loadPersonnelData(true).catch((err) => {
-        console.warn("[Initial Data Load] Kendala saat pemuatan awal personel:", err);
+      // Seed basis data lokal awal secara asinkron tanpa panggilan ke Google Drive/Apps Script
+      loadPersonnelData(false).catch((err) => {
+        console.warn("[Initial Local Seed] Kendala saat pemuatan awal personel:", err);
       });
-
-      // Auto-update basis data personel dari folder 'sumber' setiap 10 menit (600 detik)
-      setInterval(async () => {
-        try {
-          await loadPersonnelData(true);
-        } catch (err) {
-          console.warn("[Auto-Update 10 Menit] Gagal memeriksa pembaruan data personel:", err);
-        }
-      }, 10 * 60 * 1000);
 
       // Inisialisasi pengawas pembaruan otomatis data PATI TNI AU via internet seminggu sekali (7 hari)
       try {
