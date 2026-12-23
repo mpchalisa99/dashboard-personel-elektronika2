@@ -23,12 +23,13 @@ interface KasubdisAuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   isUnlocked: boolean;
+  isLocalFallback?: boolean;
   actor: string;
   expiresAt: string | null;
   auditLog: LocalAuditEntry[];
   redirectLabel?: string | null;
   onUnlockSuccess?: () => void;
-  onUnlock: (password: string) => Promise<{ ok: boolean; error?: string }>;
+  onUnlock: (password: string) => Promise<{ ok: boolean; error?: string; isLocalFallback?: boolean }>;
   onLock: () => Promise<void>;
   onChangePassword: (
     currentPassword: string,
@@ -40,6 +41,7 @@ export default function KasubdisAuthModal({
   isOpen,
   onClose,
   isUnlocked,
+  isLocalFallback = false,
   actor,
   expiresAt,
   auditLog,
@@ -129,7 +131,11 @@ export default function KasubdisAuthModal({
                 Akses Kasubdis Binproflek
               </h2>
               <p className="text-[14px] text-zinc-300">
-                {isUnlocked ? "Mode Tulis Aktif · Terverifikasi" : "Akses Terkunci"}
+                {isUnlocked
+                  ? isLocalFallback
+                    ? "Mode Tulis Aktif · Mode Lokal (API 404 fallback)"
+                    : "Mode Tulis Aktif · Terverifikasi"
+                  : "Akses Terkunci"}
               </p>
             </div>
           </div>
@@ -266,6 +272,11 @@ export default function KasubdisAuthModal({
                     <div className="font-extrabold text-emerald-300 text-[16px]">
                       Akses Tulis Aktif: {actor}
                     </div>
+                    {isLocalFallback && (
+                      <div className="inline-flex items-center rounded-lg border border-amber-500/40 bg-amber-950/40 px-2.5 py-1 text-[13px] font-semibold text-amber-200">
+                        Mode Lokal (API 404 fallback)
+                      </div>
+                    )}
                     <p className="text-zinc-200 leading-relaxed">
                       Anda dapat memperbarui Master Perwira/Bintara/Tamtama, menambah/mengubah personel, mengedit ukuran Kaporlap, mengelola Regulasi, serta melakukan Restore Backup.
                     </p>
