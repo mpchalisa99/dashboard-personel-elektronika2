@@ -286,7 +286,7 @@ export default function UpdateRegulasiModal({
               <div className="flex items-start gap-2.5">
                 <Lock className="w-5 h-5 shrink-0 mt-0.5 text-amber-400" />
                 <span>
-                  Untuk menyimpan perubahan regulasi, verifikasi akses <strong>Kasubdis Binproflek</strong> terlebih dahulu.
+                  Untuk menyimpan perubahan regulasi, verifikasi akses <strong>Administrator</strong> terlebih dahulu.
                 </span>
               </div>
               <button

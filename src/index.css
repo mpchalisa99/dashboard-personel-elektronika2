@@ -5,6 +5,307 @@
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
+/* ==========================================================================
+   SISTEM 4 TEMA DASHBOARD PERSONEL ELEKTRONIKA TNI AU (CSS VARIABLES)
+   1. navy  : Navy TNI AU (Default)
+   2. army  : Army Green
+   3. black : Black Tactical
+   4. snow  : White Snow (Cerah, Bersih & Nyaman di Mata)
+   ========================================================================== */
+
+:root,
+html[data-theme="navy"] {
+  --theme-bg-start: #0a2a52;
+  --theme-bg-end: #071e3b;
+  --theme-pattern-overlay: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cg fill='none' stroke='%2338bdf8' stroke-opacity='0.085' stroke-width='1'%3E%3Cpath d='M0 60H120M60 0V120' stroke-opacity='0.05'/%3E%3Cpath d='M30 12L52 25V51L30 64L8 51V25Z'/%3E%3Cpath d='M90 56L112 69V95L90 108L68 95V69Z'/%3E%3Cpath d='M52 38H84L96 50' stroke-opacity='0.14'/%3E%3Ccircle cx='84' cy='38' r='2' fill='%2338bdf8' fill-opacity='0.22'/%3E%3Ccircle cx='96' cy='50' r='2' fill='%2338bdf8' fill-opacity='0.22'/%3E%3C/g%3E%3C/svg%3E");
+  --theme-pattern-size: 120px 120px;
+  --theme-header-bg: rgba(7, 30, 59, 0.94);
+  --theme-header-border: #1e5aa8;
+  --theme-card-bg: rgba(10, 40, 80, 0.84);
+  --theme-inset-bg: rgba(7, 27, 54, 0.92);
+  --theme-card-border: #1e5aa8;
+  --theme-accent-border: #38bdf8;
+  --theme-panel-glow: rgba(56, 189, 248, 0.22);
+  --theme-corner-color: rgba(56, 189, 248, 0.72);
+
+  --theme-text-primary: #f8fafc;
+  --theme-text-secondary: #cbd5e1;
+  --theme-text-muted: #94a3b8;
+
+  --theme-accent-bg: #0ea5e9;
+  --theme-accent-hover: #38bdf8;
+  --theme-accent-text: #04152b;
+  --theme-accent-strong: #2563eb;
+  --theme-accent-strong-hover: #1d4ed8;
+  --theme-accent-strong-text: #ffffff;
+  --theme-accent-soft: rgba(14, 165, 233, 0.16);
+  --theme-accent-soft-text: #38bdf8;
+  --theme-kpi-accent: #38bdf8;
+  --theme-brand-title: #facc15;
+  --theme-logo-border: rgba(250, 204, 21, 0.65);
+  --theme-focus-ring: #38bdf8;
+
+  /* Button Hierarchy Tokens */
+  --btn1-bg: #0d3b75;
+  --btn1-hover: #154e96;
+  --btn1-active: #082347;
+  --btn1-border: #38bdf8;
+  --btn1-text: #f8fafc;
+
+  --btn2-active-bg: #2563eb;
+  --btn2-active-hover: #1d4ed8;
+  --btn2-active-border: #38bdf8;
+  --btn2-active-text: #ffffff;
+  --btn2-active-ring: rgba(56, 189, 248, 0.45);
+
+  --btn2-inact-bg: rgba(7, 30, 59, 0.9);
+  --btn2-inact-hover: #103a70;
+  --btn2-inact-border: #1e5aa8;
+  --btn2-inact-text: #e2e8f0;
+
+  --btn3-active-bg: #bae6fd;
+  --btn3-active-hover: #e0f2fe;
+  --btn3-active-border: #38bdf8;
+  --btn3-active-text: #071e3b;
+
+  --btn3-inact-bg: #092549;
+  --btn3-inact-hover: rgba(14, 165, 233, 0.25);
+  --btn3-inact-border: rgba(56, 189, 248, 0.45);
+  --btn3-inact-text: #e0f2fe;
+
+  /* Sinkronisasi utilitas permukaan netral Tailwind v4 agar seragam ke seluruh modul */
+  --color-zinc-950: #071e3b;
+  --color-zinc-900: #0b2c56;
+  --color-zinc-800: #164480;
+  --color-zinc-700: #1e5aa8;
+  --color-zinc-600: #2f73c7;
+  --color-zinc-500: #6482a8;
+  --color-zinc-400: #9bb3cf;
+  --color-zinc-300: #cbd5e1;
+  --color-zinc-200: #e2e8f0;
+  --color-zinc-100: #f8fafc;
+}
+
+html[data-theme="army"] {
+  --theme-bg-start: #1f2a1e;
+  --theme-bg-end: #151d14;
+  --theme-pattern-overlay: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 96 96'%3E%3Cg fill='none' stroke='%238fb87f' stroke-opacity='0.085' stroke-width='1'%3E%3Cpath d='M0 48H96M48 0V96' stroke-opacity='0.06'/%3E%3Cpath d='M0 24H96M24 0V96M0 72H96M72 0V96' stroke-opacity='0.035'/%3E%3Cpath d='M16 16H36L46 26V42' stroke-opacity='0.14'/%3E%3Ccircle cx='16' cy='16' r='1.8' fill='%238fb87f' fill-opacity='0.22'/%3E%3Ccircle cx='46' cy='42' r='1.8' fill='%238fb87f' fill-opacity='0.22'/%3E%3C/g%3E%3C/svg%3E");
+  --theme-pattern-size: 96px 96px;
+  --theme-header-bg: rgba(21, 29, 20, 0.95);
+  --theme-header-border: #556b4e;
+  --theme-card-bg: rgba(42, 56, 40, 0.9);
+  --theme-inset-bg: rgba(24, 34, 23, 0.94);
+  --theme-card-border: #556b4e;
+  --theme-accent-border: #82a873;
+  --theme-panel-glow: rgba(107, 142, 94, 0.22);
+  --theme-corner-color: rgba(143, 184, 127, 0.65);
+
+  --theme-text-primary: #f4f6f0;
+  --theme-text-secondary: #c2ccb8;
+  --theme-text-muted: #98a68d;
+
+  --theme-accent-bg: #6b8e5e;
+  --theme-accent-hover: #7ca36e;
+  --theme-accent-text: #0f160e;
+  --theme-accent-strong: #4d7c43;
+  --theme-accent-strong-hover: #5c9150;
+  --theme-accent-strong-text: #f4f6f0;
+  --theme-accent-soft: rgba(107, 142, 94, 0.24);
+  --theme-accent-soft-text: #a7cf97;
+  --theme-kpi-accent: #a7cf97;
+  --theme-brand-title: #eab308;
+  --theme-logo-border: rgba(234, 179, 8, 0.65);
+  --theme-focus-ring: #8fb87f;
+
+  /* Button Hierarchy Tokens */
+  --btn1-bg: #3b5e34;
+  --btn1-hover: #4d7c43;
+  --btn1-active: #274022;
+  --btn1-border: #7da36e;
+  --btn1-text: #f4f6f0;
+
+  --btn2-active-bg: #4d7c43;
+  --btn2-active-hover: #5c9150;
+  --btn2-active-border: #99bf88;
+  --btn2-active-text: #ffffff;
+  --btn2-active-ring: rgba(107, 142, 94, 0.55);
+
+  --btn2-inact-bg: #202c1e;
+  --btn2-inact-hover: #31422e;
+  --btn2-inact-border: #556b4e;
+  --btn2-inact-text: #dce4d5;
+
+  --btn3-active-bg: #a7cf97;
+  --btn3-active-hover: #c3e2b6;
+  --btn3-active-border: #6b8e5e;
+  --btn3-active-text: #151d14;
+
+  --btn3-inact-bg: #1c261b;
+  --btn3-inact-hover: rgba(107, 142, 94, 0.28);
+  --btn3-inact-border: rgba(125, 163, 110, 0.5);
+  --btn3-inact-text: #e3ebdc;
+
+  /* Sinkronisasi utilitas permukaan netral Tailwind v4 */
+  --color-zinc-950: #151d14;
+  --color-zinc-900: #2a3828;
+  --color-zinc-800: #3c4e39;
+  --color-zinc-700: #556b4e;
+  --color-zinc-600: #6b8e5e;
+  --color-zinc-500: #7f8f75;
+  --color-zinc-400: #a4b299;
+  --color-zinc-300: #c2ccb8;
+  --color-zinc-200: #dce4d5;
+  --color-zinc-100: #f4f6f0;
+}
+
+html[data-theme="black"] {
+  --theme-bg-start: #0b0d10;
+  --theme-bg-end: #111418;
+  --theme-pattern-overlay:
+    linear-gradient(to right, rgba(245, 158, 11, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(156, 163, 175, 0.045) 1px, transparent 1px);
+  --theme-pattern-size: 32px 32px;
+  --theme-header-bg: rgba(11, 13, 16, 0.96);
+  --theme-header-border: #2e3540;
+  --theme-card-bg: rgba(22, 26, 32, 0.94);
+  --theme-inset-bg: #0d1014;
+  --theme-card-border: #2e3540;
+  --theme-accent-border: #f59e0b;
+  --theme-panel-glow: rgba(245, 158, 11, 0.16);
+  --theme-corner-color: rgba(245, 158, 11, 0.6);
+
+  --theme-text-primary: #f8fafc;
+  --theme-text-secondary: #9ca3af;
+  --theme-text-muted: #9ca3af;
+
+  --theme-accent-bg: #f59e0b;
+  --theme-accent-hover: #fbbf24;
+  --theme-accent-text: #0b0d10;
+  --theme-accent-strong: #d97706;
+  --theme-accent-strong-hover: #f59e0b;
+  --theme-accent-strong-text: #0b0d10;
+  --theme-accent-soft: rgba(245, 158, 11, 0.16);
+  --theme-accent-soft-text: #fbbf24;
+  --theme-kpi-accent: #f59e0b;
+  --theme-brand-title: #f59e0b;
+  --theme-logo-border: rgba(245, 158, 11, 0.65);
+  --theme-focus-ring: #f59e0b;
+
+  /* Button Hierarchy Tokens */
+  --btn1-bg: #1e232b;
+  --btn1-hover: #29303b;
+  --btn1-active: #12151a;
+  --btn1-border: #f59e0b;
+  --btn1-text: #f8fafc;
+
+  --btn2-active-bg: #f59e0b;
+  --btn2-active-hover: #fbbf24;
+  --btn2-active-border: #fcd34d;
+  --btn2-active-text: #0b0d10;
+  --btn2-active-ring: rgba(245, 158, 11, 0.45);
+
+  --btn2-inact-bg: #161a20;
+  --btn2-inact-hover: #222832;
+  --btn2-inact-border: #2e3540;
+  --btn2-inact-text: #e5e7eb;
+
+  --btn3-active-bg: #fbbf24;
+  --btn3-active-hover: #fcd34d;
+  --btn3-active-border: #d97706;
+  --btn3-active-text: #0b0d10;
+
+  --btn3-inact-bg: #111418;
+  --btn3-inact-hover: rgba(245, 158, 11, 0.18);
+  --btn3-inact-border: rgba(245, 158, 11, 0.45);
+  --btn3-inact-text: #f3f4f6;
+
+  /* Sinkronisasi utilitas permukaan netral Tailwind v4 */
+  --color-zinc-950: #0b0d10;
+  --color-zinc-900: #161a20;
+  --color-zinc-800: #232933;
+  --color-zinc-700: #2e3540;
+  --color-zinc-600: #424b5a;
+  --color-zinc-500: #6b7280;
+  --color-zinc-400: #9ca3af;
+  --color-zinc-300: #b8c0cc;
+  --color-zinc-200: #e5e7eb;
+  --color-zinc-100: #f8fafc;
+}
+
+html[data-theme="snow"] {
+  --theme-bg-start: #f8fafc;
+  --theme-bg-end: #eaf1f8;
+  --theme-pattern-overlay:
+    linear-gradient(to right, rgba(2, 132, 199, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.075) 1px, transparent 1px);
+  --theme-pattern-size: 36px 36px;
+  --theme-header-bg: rgba(255, 255, 255, 0.94);
+  --theme-header-border: #cbd5e1;
+  --theme-card-bg: rgba(255, 255, 255, 0.96);
+  --theme-inset-bg: #f1f5f9;
+  --theme-card-border: #cbd5e1;
+  --theme-accent-border: #0284c7;
+  --theme-panel-glow: rgba(2, 132, 199, 0.14);
+  --theme-corner-color: rgba(2, 132, 199, 0.45);
+
+  --theme-text-primary: #0f172a;
+  --theme-text-secondary: #334155;
+  --theme-text-muted: #475569;
+
+  --theme-accent-bg: #0284c7;
+  --theme-accent-hover: #0369a1;
+  --theme-accent-text: #ffffff;
+  --theme-accent-strong: #1d4ed8;
+  --theme-accent-strong-hover: #1e40af;
+  --theme-accent-strong-text: #ffffff;
+  --theme-accent-soft: rgba(2, 132, 199, 0.12);
+  --theme-accent-soft-text: #0369a1;
+  --theme-kpi-accent: #0369a1;
+  --theme-brand-title: #b45309;
+  --theme-logo-border: rgba(217, 119, 6, 0.55);
+  --theme-focus-ring: #0284c7;
+
+  /* Button Hierarchy Tokens (Light Snow High-Contrast) */
+  --btn1-bg: #1d4ed8;
+  --btn1-hover: #1e40af;
+  --btn1-active: #1e3a8a;
+  --btn1-border: #1e40af;
+  --btn1-text: #ffffff;
+
+  --btn2-active-bg: #0284c7;
+  --btn2-active-hover: #0369a1;
+  --btn2-active-border: #0369a1;
+  --btn2-active-text: #ffffff;
+  --btn2-active-ring: rgba(2, 132, 199, 0.28);
+
+  --btn2-inact-bg: #ffffff;
+  --btn2-inact-hover: #eff6ff;
+  --btn2-inact-border: #cbd5e1;
+  --btn2-inact-text: #1e293b;
+
+  --btn3-active-bg: #0369a1;
+  --btn3-active-hover: #075985;
+  --btn3-active-border: #075985;
+  --btn3-active-text: #ffffff;
+
+  --btn3-inact-bg: #f1f5f9;
+  --btn3-inact-hover: #e0f2fe;
+  --btn3-inact-border: #cbd5e1;
+  --btn3-inact-text: #1e293b;
+
+  /* Sinkronisasi utilitas permukaan netral Tailwind v4 agar modul tabel/modal nyaman di tema White Snow */
+  --color-zinc-950: #f1f5f9;
+  --color-zinc-900: #ffffff;
+  --color-zinc-800: #e2e8f0;
+  --color-zinc-700: #cbd5e1;
+  --color-zinc-600: #94a3b8;
+  --color-zinc-500: #64748b;
+  --color-zinc-400: #475569;
+  --color-zinc-300: #334155;
+  --color-zinc-200: #1e293b;
+  --color-zinc-100: #0f172a;
+}
+
 /* Skala ukuran teks global yang dapat diubah pengguna (100% / 115% / 130%) */
 html {
   font-size: 16px;
@@ -24,9 +325,10 @@ html[data-font-scale="130"] {
 @layer base {
   body {
     font-family: var(--font-sans);
-    background-color: #09090b;
-    color: #f4f4f5;
+    background-color: var(--theme-bg-end);
+    color: var(--theme-text-primary);
     overflow-x: hidden;
+    transition: background-color 200ms ease, color 200ms ease;
   }
 
   /* Tipografi input minimal 18px agar sangat nyaman diketik dan mencegah auto-zoom di HP/tablet */
@@ -59,7 +361,7 @@ html[data-font-scale="130"] {
   input:focus-visible,
   select:focus-visible,
   textarea:focus-visible {
-    outline: 3px solid #38bdf8;
+    outline: 3px solid var(--theme-focus-ring);
     outline-offset: 2px;
   }
 
@@ -72,6 +374,50 @@ html[data-font-scale="130"] {
   input[type="number"] {
     -moz-appearance: textfield;
   }
+}
+
+/* Latar belakang utama sesuai tema dengan pola grid/heksagon taktis */
+.theme-shell {
+  background-color: var(--theme-bg-end);
+  background-image:
+    var(--theme-pattern-overlay),
+    linear-gradient(180deg, var(--theme-bg-start) 0%, var(--theme-bg-end) 100%);
+  background-size: var(--theme-pattern-size, 56px 98px), 100% 100%;
+  background-attachment: fixed;
+  color: var(--theme-text-primary);
+}
+
+.theme-header {
+  background-color: var(--theme-header-bg);
+  border-color: var(--theme-header-border);
+  backdrop-filter: blur(10px);
+}
+
+.theme-card {
+  background-color: var(--theme-card-bg);
+  border-color: var(--theme-card-border);
+  color: var(--theme-text-primary);
+  box-shadow: 0 10px 28px -14px rgba(0, 0, 0, 0.65), 0 0 22px -12px var(--theme-panel-glow);
+}
+
+.theme-hud-panel {
+  position: relative;
+  background-color: var(--theme-card-bg);
+  border-color: var(--theme-card-border);
+  color: var(--theme-text-primary);
+  backdrop-filter: blur(12px);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.06),
+    0 16px 36px -18px rgba(0, 0, 0, 0.72),
+    0 0 28px -12px var(--theme-panel-glow);
+}
+
+.theme-panel-topline {
+  background: linear-gradient(90deg, transparent 5%, var(--theme-accent-border) 50%, transparent 95%);
+}
+
+.theme-kpi-value {
+  color: var(--theme-kpi-accent);
 }
 
 /* Utilitas tabular untuk angka tabel, NRP, ukuran, dan timestamp */
@@ -122,92 +468,198 @@ html[data-font-scale="130"] {
 }
 
 /* ==========================================================================
-   SISTEM HIERARKI VISUAL TOMBOL MONOKROMATIK BIRU (TNI AU - MATRA UDARA)
-   Ditingkatkan kontras & aksesibilitasnya untuk layar HP/tablet di luar ruang
+   SISTEM HIERARKI VISUAL TOMBOL ADAPTIF PER TEMA (NAVY / ARMY / BLACK TACTICAL)
    ========================================================================== */
 
-/* LEVEL 1: TOMBOL FITUR UTAMA (Dark Blue / Navy) */
+/* LEVEL 1: TOMBOL FITUR UTAMA */
 .btn-level-1 {
-  background-color: #0f2c59 !important;
-  color: #ffffff !important;
+  background-color: var(--btn1-bg) !important;
+  color: var(--btn1-text) !important;
   font-weight: 700 !important;
-  border: 1.5px solid #3b82f6 !important;
+  border: 1.5px solid var(--btn1-border) !important;
   border-radius: 0.5rem !important;
-  box-shadow: 0 4px 10px -2px rgba(11, 31, 61, 0.65), 0 2px 4px -2px rgba(11, 31, 61, 0.45) !important;
+  box-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.45) !important;
 }
 .btn-level-1:hover {
-  background-color: #163d7a !important;
-  border-color: #60a5fa !important;
-  color: #ffffff !important;
+  background-color: var(--btn1-hover) !important;
+  border-color: var(--theme-accent-border) !important;
+  color: var(--btn1-text) !important;
 }
 .btn-level-1:active {
-  background-color: #08162b !important;
+  background-color: var(--btn1-active) !important;
 }
 
-/* LEVEL 2: TOMBOL SUB-FITUR / KATEGORI (Royal Blue) */
+/* LEVEL 2: TOMBOL SUB-FITUR / KATEGORI / TAB */
 .btn-level-2-active {
-  background-color: #1d4ed8 !important;
-  color: #ffffff !important;
+  background-color: var(--btn2-active-bg) !important;
+  color: var(--btn2-active-text) !important;
   font-weight: 800 !important;
-  border: 1.5px solid #93c5fd !important;
+  border: 1.5px solid var(--btn2-active-border) !important;
   border-radius: 0.5rem !important;
-  box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.6), 0 4px 12px rgba(29, 78, 216, 0.4) !important;
+  box-shadow: 0 0 0 2px var(--btn2-active-ring), 0 4px 12px rgba(0, 0, 0, 0.35) !important;
 }
 .btn-level-2-active:hover {
-  background-color: #1e40af !important;
-  border-color: #bfdbfe !important;
-  color: #ffffff !important;
+  background-color: var(--btn2-active-hover) !important;
+  border-color: var(--btn2-active-border) !important;
+  color: var(--btn2-active-text) !important;
 }
 
 .btn-level-2-inactive {
-  background-color: #111827 !important;
-  color: #e0f2fe !important;
+  background-color: var(--btn2-inact-bg) !important;
+  color: var(--btn2-inact-text) !important;
   font-weight: 600 !important;
-  border: 1.5px solid #1e40af !important;
+  border: 1.5px solid var(--btn2-inact-border) !important;
   border-radius: 0.5rem !important;
 }
 .btn-level-2-inactive:hover {
-  background-color: #1e3a8a !important;
-  color: #ffffff !important;
-  border-color: #60a5fa !important;
+  background-color: var(--btn2-inact-hover) !important;
+  color: var(--theme-text-primary) !important;
+  border-color: var(--theme-accent-border) !important;
 }
 
-/* LEVEL 3: TOMBOL SUB-SUB-FITUR / OPSI (Light Cyan) */
+/* LEVEL 3: TOMBOL SUB-SUB-FITUR / OPSI */
 .btn-level-3-active {
-  background-color: #bae6fd !important;
-  color: #082f49 !important;
+  background-color: var(--btn3-active-bg) !important;
+  color: var(--btn3-active-text) !important;
   font-weight: 800 !important;
-  border: 1.5px solid #38bdf8 !important;
+  border: 1.5px solid var(--btn3-active-border) !important;
   border-radius: 0.5rem !important;
-  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.7), 0 3px 8px rgba(8, 47, 73, 0.3) !important;
+  box-shadow: 0 0 0 2px var(--btn2-active-ring), 0 3px 8px rgba(0, 0, 0, 0.3) !important;
 }
 .btn-level-3-active:hover {
-  background-color: #e0f2fe !important;
-  color: #031826 !important;
+  background-color: var(--btn3-active-hover) !important;
+  color: var(--btn3-active-text) !important;
 }
 
 .btn-level-3-inactive {
-  background-color: #0c2238 !important;
-  color: #e0f2fe !important;
+  background-color: var(--btn3-inact-bg) !important;
+  color: var(--btn3-inact-text) !important;
   font-weight: 600 !important;
-  border: 1.5px solid rgba(56, 189, 248, 0.45) !important;
+  border: 1.5px solid var(--btn3-inact-border) !important;
   border-radius: 0.5rem !important;
 }
 .btn-level-3-inactive:hover {
-  background-color: rgba(14, 165, 233, 0.3) !important;
-  color: #ffffff !important;
-  border-color: #38bdf8 !important;
+  background-color: var(--btn3-inact-hover) !important;
+  color: var(--theme-text-primary) !important;
+  border-color: var(--theme-accent-border) !important;
 }
 
 /* Tombol Ikon / Navigasi Pembantu */
 .btn-level-icon {
-  background-color: #0f2444 !important;
-  color: #bfdbfe !important;
-  border: 1.5px solid #2563eb !important;
+  background-color: var(--btn2-inact-bg) !important;
+  color: var(--btn2-inact-text) !important;
+  border: 1.5px solid var(--btn2-inact-border) !important;
   border-radius: 0.5rem !important;
 }
 .btn-level-icon:hover {
-  background-color: #1d4ed8 !important;
-  color: #ffffff !important;
-  border-color: #60a5fa !important;
+  background-color: var(--btn2-inact-hover) !important;
+  color: var(--theme-text-primary) !important;
+  border-color: var(--theme-accent-border) !important;
 }
+
+/* ==========================================================================
+   PENYESUAIAN KONTRAS & KENYAMANAN TEMA WHITE SNOW
+   Menjamin seluruh teks, badge status, dan kotak tint terbaca tajam di latar cerah
+   ========================================================================== */
+html[data-theme="snow"] .theme-header {
+  box-shadow: 0 4px 20px -8px rgba(15, 23, 42, 0.12);
+}
+
+html[data-theme="snow"] .theme-card {
+  box-shadow: 0 8px 24px -10px rgba(15, 23, 42, 0.1), 0 0 0 1px rgba(203, 213, 225, 0.5);
+}
+
+html[data-theme="snow"] .theme-hud-panel {
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.9),
+    0 12px 28px -12px rgba(15, 23, 42, 0.12),
+    0 0 22px -12px var(--theme-panel-glow);
+}
+
+/* Ubah teks putih bawaan di kartu/tabel/modal ke slate gelap, kecuali pada tombol/badge berwarna solid */
+html[data-theme="snow"] .text-white:not(.btn-level-1):not(.btn-level-2-active):not(.btn-level-3-active):not([class*="bg-emerald-600"]):not([class*="bg-emerald-500"]):not([class*="bg-blue-600"]):not([class*="bg-blue-500"]):not([class*="bg-sky-600"]):not([class*="bg-sky-500"]):not([class*="bg-red-600"]):not([class*="bg-red-500"]):not([class*="bg-amber-600"]):not([class*="bg-amber-500"]):not([class*="bg-indigo-600"]):not([class*="bg-purple-600"]):not([class*="bg-emerald-700"]) {
+  color: #0f172a;
+}
+
+html[data-theme="snow"] :is(.btn-level-1, .btn-level-2-active, .btn-level-3-active, [class*="bg-emerald-600"], [class*="bg-blue-600"], [class*="bg-sky-600"], [class*="bg-red-600"], [class*="bg-amber-600"], [class*="bg-indigo-600"], [class*="bg-purple-600"]) .text-white {
+  color: #ffffff;
+}
+
+/* Latar tint gelap -> tint pastel lembut yang nyaman di mata */
+html[data-theme="snow"] [class*="bg-emerald-950"] {
+  background-color: #ecfdf5;
+}
+html[data-theme="snow"] [class*="bg-amber-950"] {
+  background-color: #fffbeb;
+}
+html[data-theme="snow"] [class*="bg-sky-950"] {
+  background-color: #f0f9ff;
+}
+html[data-theme="snow"] [class*="bg-blue-950"] {
+  background-color: #eff6ff;
+}
+html[data-theme="snow"] [class*="bg-red-950"] {
+  background-color: #fef2f2;
+}
+html[data-theme="snow"] [class*="bg-purple-950"] {
+  background-color: #f5f3ff;
+}
+
+/* Warna teks pastel terang -> versi tegas berkontras tinggi di atas latar cerah */
+html[data-theme="snow"] .text-emerald-200,
+html[data-theme="snow"] .text-emerald-300,
+html[data-theme="snow"] .text-emerald-400 {
+  color: #047857;
+}
+html[data-theme="snow"] :is([class*="bg-emerald-600"], [class*="bg-blue-600"], .btn-level-2-active) :is(.text-emerald-200, .text-emerald-300, .text-emerald-400) {
+  color: #d1fae5;
+}
+
+html[data-theme="snow"] .text-amber-100,
+html[data-theme="snow"] .text-amber-200,
+html[data-theme="snow"] .text-amber-300,
+html[data-theme="snow"] .text-amber-400 {
+  color: #b45309;
+}
+html[data-theme="snow"] .text-yellow-300,
+html[data-theme="snow"] .text-yellow-400 {
+  color: #a16207;
+}
+html[data-theme="snow"] .btn-level-2-active .text-yellow-300 {
+  color: #fef08a;
+}
+
+html[data-theme="snow"] .text-sky-100,
+html[data-theme="snow"] .text-sky-200,
+html[data-theme="snow"] .text-sky-300,
+html[data-theme="snow"] .text-sky-400,
+html[data-theme="snow"] .text-blue-200,
+html[data-theme="snow"] .text-blue-300,
+html[data-theme="snow"] .text-blue-400 {
+  color: #0369a1;
+}
+html[data-theme="snow"] :is(.btn-level-1, .btn-level-2-active, [class*="bg-blue-600"], [class*="bg-sky-600"]) :is(.text-sky-100, .text-sky-200, .text-blue-200) {
+  color: #e0f2fe;
+}
+
+html[data-theme="snow"] .text-red-100,
+html[data-theme="snow"] .text-red-200,
+html[data-theme="snow"] .text-red-300,
+html[data-theme="snow"] .text-red-400 {
+  color: #b91c1c;
+}
+
+html[data-theme="snow"] .text-purple-300,
+html[data-theme="snow"] .text-purple-400 {
+  color: #6d28d9;
+}
+
+html[data-theme="snow"] .text-orange-400 {
+  color: #c2410c;
+}
+
+html[data-theme="snow"] input::placeholder,
+html[data-theme="snow"] textarea::placeholder {
+  color: #64748b;
+}
+

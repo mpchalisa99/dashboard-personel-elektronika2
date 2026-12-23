@@ -1798,7 +1798,7 @@ app.get("/api/personel", async (_req, res) => {
 });
 
 // ============================================================================
-// HAK AKSES KASUBDIS BINPROFLEK (Verifikasi Password Server-Side + Token Bearer)
+// HAK AKSES ADMINISTRATOR (Verifikasi Password Server-Side + Token Bearer)
 // ============================================================================
 
 app.post("/api/kasubdis/unlock", (req, res) => {
@@ -1816,13 +1816,13 @@ app.post("/api/kasubdis/unlock", (req, res) => {
     recordFailedAttempt(clientKey);
     return res.status(401).json({
       ok: false,
-      error: "Password Kasubdis Binproflek tidak sesuai.",
+      error: "Password Administrator tidak sesuai.",
     });
   }
 
   clearFailedAttempts(clientKey);
   const session = createKasubdisSession();
-  recordAccessAudit("BUKA_AKSES", "Sesi tulis Kasubdis Binproflek dibuka.", KASUBDIS_ACTOR);
+  recordAccessAudit("BUKA_AKSES", "Sesi tulis Administrator dibuka.", KASUBDIS_ACTOR);
   return res.json({
     ok: true,
     token: session.token,
@@ -1835,7 +1835,7 @@ app.post("/api/kasubdis/lock", (req, res) => {
   const token = extractBearerToken(req);
   if (token) {
     revokeKasubdisSession(token);
-    recordAccessAudit("KUNCI_AKSES", "Sesi tulis Kasubdis Binproflek dikunci kembali.", KASUBDIS_ACTOR);
+    recordAccessAudit("KUNCI_AKSES", "Sesi tulis Administrator dikunci kembali.", KASUBDIS_ACTOR);
   }
   return res.json({ ok: true });
 });
@@ -1859,7 +1859,7 @@ app.post("/api/kasubdis/change-password", requireKasubdisAuth, (req, res) => {
 
   const { hashHex, saltHex } = hashPasscode(newPassword);
   saveHubCustomPassword(hashHex, saltHex, KASUBDIS_ACTOR);
-  return res.json({ ok: true, message: "Password Kasubdis Binproflek berhasil diperbarui." });
+  return res.json({ ok: true, message: "Password Administrator berhasil diperbarui." });
 });
 
 // ============================================================================

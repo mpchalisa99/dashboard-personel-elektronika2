@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import type { Request, Response, NextFunction } from "express";
 
-export const KASUBDIS_ACTOR = "Kasubdis Binproflek";
+export const KASUBDIS_ACTOR = "Administrator";
 const SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 jam maksimum di sisi server
 
 interface SessionEntry {
@@ -171,14 +171,14 @@ export function requireKasubdisAuth(req: Request, res: Response, next: NextFunct
   if (!token) {
     return res.status(401).json({
       ok: false,
-      error: "Akses ditolak: Anda dalam mode READ-ONLY. Silakan verifikasi Akses Kasubdis Binproflek terlebih dahulu.",
+      error: "Akses ditolak: Anda dalam mode READ-ONLY. Silakan verifikasi Akses Administrator terlebih dahulu.",
     });
   }
   const session = verifyKasubdisToken(token);
   if (!session) {
     return res.status(403).json({
       ok: false,
-      error: "Sesi Kasubdis Binproflek tidak valid atau telah terkunci. Silakan buka akses kembali.",
+      error: "Sesi Administrator tidak valid atau telah terkunci. Silakan buka akses kembali.",
     });
   }
   (req as any).kasubdisActor = session.actor;

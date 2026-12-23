@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="id" data-font-scale="100">
+<html lang="id" data-font-scale="100" data-theme="navy">
   <head>
     <script>
       // Force kill stale service workers and clear cache before any module loads
@@ -17,11 +17,15 @@
           }
         });
       }
-      // Restore saved font scale immediately to prevent layout flash
+      // Restore saved font scale & theme immediately to prevent layout/color flash
       try {
         var savedScale = localStorage.getItem('diskomlekau_font_scale');
         if (savedScale === '100' || savedScale === '115' || savedScale === '130') {
           document.documentElement.setAttribute('data-font-scale', savedScale);
+        }
+        var savedTheme = localStorage.getItem('diskomlekau_theme');
+        if (savedTheme === 'navy' || savedTheme === 'army' || savedTheme === 'black' || savedTheme === 'snow') {
+          document.documentElement.setAttribute('data-theme', savedTheme);
         }
       } catch (e) {}
     </script>
@@ -38,13 +42,13 @@
     <link rel="shortcut icon" type="image/svg+xml" href="/logo.svg" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="manifest" href="/manifest.json" />
-    <meta name="theme-color" content="#09090b" />
+    <meta name="theme-color" content="#071E3B" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Data Lek AU" />
   </head>
-  <body class="bg-zinc-950 text-zinc-100 antialiased selection:bg-sky-500 selection:text-zinc-950">
+  <body class="antialiased selection:bg-sky-500 selection:text-slate-950">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -69,7 +69,7 @@ export default function KasubdisAuthModal({
     e.preventDefault();
     const cleaned = password.trim();
     if (!cleaned) {
-      setErrorMsg("Masukkan password Kasubdis Binproflek.");
+      setErrorMsg("Masukkan password Administrator.");
       return;
     }
     setBusy(true);
@@ -128,14 +128,14 @@ export default function KasubdisAuthModal({
             </div>
             <div className="min-w-0">
               <h2 id="kasubdis-modal-title" className="text-[18px] font-extrabold text-white leading-tight truncate">
-                Akses Kasubdis Binproflek
+                Akses Administrator
               </h2>
               <p className="text-[14px] text-zinc-300">
                 {isUnlocked
                   ? isLocalFallback
                     ? "Mode Tulis Aktif · Mode Lokal (API 404 fallback)"
                     : "Mode Tulis Aktif · Terverifikasi"
-                  : "Akses Terkunci"}
+                  : "Masukkan password khusus Administrator untuk mengaktifkan akses tulis."}
               </p>
             </div>
           </div>
@@ -157,7 +157,7 @@ export default function KasubdisAuthModal({
               <div className="rounded-xl border border-zinc-700 bg-zinc-950 p-4 text-[15px] text-zinc-200 leading-relaxed space-y-2">
                 <p>
                   Secara bawaan, seluruh pengguna hanya dapat melihat data, Kaporlap, dan regulasi. Masukkan password khusus{" "}
-                  <strong className="text-sky-300">Kasubdis Binproflek</strong> untuk mengaktifkan akses tulis.
+                  <strong className="text-sky-300">Administrator</strong> untuk mengaktifkan akses tulis.
                 </p>
                 {redirectLabel && (
                   <p className="text-[14px] text-amber-300 font-semibold">
@@ -168,7 +168,7 @@ export default function KasubdisAuthModal({
 
               <div className="space-y-2">
                 <label htmlFor="kasubdis-password-input" className="block text-[15px] font-bold text-zinc-100">
-                  Password Kasubdis Binproflek
+                  Password Administrator
                 </label>
                 <div className="relative flex min-w-0 items-center rounded-xl border-2 border-sky-500/70 bg-zinc-950 px-3 focus-within:border-sky-400">
                   <input

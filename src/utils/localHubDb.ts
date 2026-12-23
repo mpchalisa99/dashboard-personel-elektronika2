@@ -606,7 +606,7 @@ export function normalizeUploadedPersonnelRow(
     TGL_PENSIUN: String(upper.TGL_PENSIUN ?? upper.PENSIUN ?? "").trim() || undefined,
     kategori: category,
     updatedAt: new Date().toISOString(),
-    updatedBy: "Kasubdis Binproflek",
+    updatedBy: "Administrator",
   };
 }
 

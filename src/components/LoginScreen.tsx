@@ -97,36 +97,37 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
   };
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col justify-between relative overflow-x-hidden font-sans pb-keyboard-safe">
+    <div className="min-h-screen theme-shell flex flex-col justify-between relative overflow-x-hidden font-sans pb-keyboard-safe">
       {/* Top Military Banner */}
-      <header className="relative z-10 border-b border-zinc-800 bg-zinc-900 px-4 sm:px-8 py-3.5 shadow-lg">
+      <header className="relative z-10 border-b theme-header px-4 sm:px-8 py-3.5 shadow-lg">
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="relative w-11 h-11 rounded-full overflow-hidden bg-zinc-800 border border-sky-500/40 flex items-center justify-center shrink-0">
-              <LogoElektronika className="w-full h-full object-contain p-0.5" />
-            </div>
+            <img
+              src="/tni_au.svg?v=12"
+              alt="Logo Swa Bhuwana Paksa TNI AU"
+              className="w-11 h-12 sm:w-12 sm:h-14 object-contain shrink-0 drop-shadow-[0_2px_10px_rgba(250,204,21,0.35)]"
+              referrerPolicy="no-referrer"
+            />
             <div className="min-w-0">
-              <div className="text-[13px] font-bold text-emerald-400">
-                TNI Angkatan Udara
+              <div className="text-[13px] font-bold tracking-wide text-[var(--theme-brand-title)]">
+                TNI ANGKATAN UDARA · SWA BHUWANA PAKSA
               </div>
-              <h1 className="text-[15px] sm:text-lg font-extrabold text-white leading-tight truncate">
+              <h1 className="text-[15px] sm:text-lg font-extrabold text-[var(--theme-text-primary)] leading-tight truncate">
                 Dinas Komunikasi dan Elektronika
               </h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="hidden sm:flex items-center gap-1.5 text-[14px] text-zinc-200">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="hidden sm:flex items-center gap-1.5 text-[14px] text-[var(--theme-text-secondary)]">
               <ShieldCheck className="w-4 h-4 text-emerald-400" />
               <span>Akses Dinas</span>
             </div>
-            <div className="w-11 h-11 rounded-full overflow-hidden bg-zinc-800 border border-sky-500/40 flex items-center justify-center">
-              <img
-                src="/tni_au.svg?v=12"
-                alt="Swa Bhuwana Paksa"
-                className="w-full h-full object-contain p-0.5"
-                referrerPolicy="no-referrer"
-              />
+            <div
+              className="w-11 h-11 rounded-full overflow-hidden bg-[var(--theme-inset-bg)] border flex items-center justify-center shrink-0"
+              style={{ borderColor: "var(--theme-logo-border)" }}
+            >
+              <LogoElektronika className="w-full h-full object-contain p-0.5" />
             </div>
           </div>
         </div>

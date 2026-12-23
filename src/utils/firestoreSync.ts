@@ -107,7 +107,7 @@ async function readHubMetaDoc(db: Firestore): Promise<FirestoreHubMeta | null> {
   return {
     revision: Number(d.revision || 1),
     syncedAt: String(d.syncedAt || new Date().toISOString()),
-    lastUpdatedBy: String(d.lastUpdatedBy || "Kasubdis Binproflek"),
+    lastUpdatedBy: String(d.lastUpdatedBy || "Administrator"),
     totalPersonnel: Number(d.totalPersonnel || 0),
     personnelChunkCount: Number(d.personnelChunkCount || 0),
     kaporlapCount: Number(d.kaporlapCount || 0),
@@ -124,7 +124,7 @@ async function writeHubMetaDoc(
   const nextMeta: FirestoreHubMeta = {
     revision: (existing?.revision || 0) + 1,
     syncedAt: now,
-    lastUpdatedBy: patch.lastUpdatedBy || existing?.lastUpdatedBy || "Kasubdis Binproflek",
+    lastUpdatedBy: patch.lastUpdatedBy || existing?.lastUpdatedBy || "Administrator",
     totalPersonnel: patch.totalPersonnel ?? existing?.totalPersonnel ?? 0,
     personnelChunkCount: patch.personnelChunkCount ?? existing?.personnelChunkCount ?? 0,
     kaporlapCount: patch.kaporlapCount ?? existing?.kaporlapCount ?? 0,
@@ -265,7 +265,7 @@ export async function pullSnapshotFromFirestore(
 
 export async function pushAllPersonnelToFirestore(
   records: LocalPersonnelRecord[],
-  lastUpdatedBy = "Kasubdis Binproflek"
+  lastUpdatedBy = "Administrator"
 ): Promise<{ ok: boolean; meta?: FirestoreHubMeta; reason?: string }> {
   const { db, reason } = ensureOnlineDb();
   if (!db) return { ok: false, reason };
@@ -350,18 +350,18 @@ export async function upsertSinglePersonnelToFirestore(
   try {
     const meta = await readHubMetaDoc(db);
     if (!meta || meta.personnelChunkCount === 0) {
-      return await pushAllPersonnelToFirestore(allPersonnel, record.updatedBy || "Kasubdis Binproflek");
+      return await pushAllPersonnelToFirestore(allPersonnel, record.updatedBy || "Administrator");
     }
 
     const idx = allPersonnel.findIndex((p) => p.NRP === record.NRP);
     if (idx < 0) {
-      return await pushAllPersonnelToFirestore(allPersonnel, record.updatedBy || "Kasubdis Binproflek");
+      return await pushAllPersonnelToFirestore(allPersonnel, record.updatedBy || "Administrator");
     }
 
     const chunkIdx = Math.floor(idx / PERSONNEL_CHUNK_SIZE);
     const totalChunks = Math.ceil(allPersonnel.length / PERSONNEL_CHUNK_SIZE);
     if (totalChunks !== meta.personnelChunkCount) {
-      return await pushAllPersonnelToFirestore(allPersonnel, record.updatedBy || "Kasubdis Binproflek");
+      return await pushAllPersonnelToFirestore(allPersonnel, record.updatedBy || "Administrator");
     }
 
     const slice = allPersonnel.slice(
@@ -380,7 +380,7 @@ export async function upsertSinglePersonnelToFirestore(
     const nextMeta = await writeHubMetaDoc(db, {
       totalPersonnel: allPersonnel.length,
       personnelChunkCount: totalChunks,
-      lastUpdatedBy: record.updatedBy || "Kasubdis Binproflek",
+      lastUpdatedBy: record.updatedBy || "Administrator",
     });
     return { ok: true, meta: nextMeta };
   } catch (err) {
@@ -403,7 +403,7 @@ export async function upsertKaporlapToFirestore(
     );
     const meta = await writeHubMetaDoc(db, {
       kaporlapCount: totalKaporlapCount,
-      lastUpdatedBy: record.updatedBy || "Kasubdis Binproflek",
+      lastUpdatedBy: record.updatedBy || "Administrator",
     });
     return { ok: true, meta };
   } catch (err) {
@@ -423,7 +423,7 @@ export async function deleteKaporlapFromFirestore(
     await deleteDoc(doc(db, KAPORLAP_COLLECTION, docId));
     const meta = await writeHubMetaDoc(db, {
       kaporlapCount: totalKaporlapCount,
-      lastUpdatedBy: "Kasubdis Binproflek",
+      lastUpdatedBy: "Administrator",
     });
     return { ok: true, meta };
   } catch (err) {
@@ -459,7 +459,7 @@ export async function upsertRegulationToFirestore(
     }
     const meta = await writeHubMetaDoc(db, {
       regulationsCount: totalRegulationsCount,
-      lastUpdatedBy: regDoc.updatedBy || "Kasubdis Binproflek",
+      lastUpdatedBy: regDoc.updatedBy || "Administrator",
     });
     return { ok: true, meta };
   } catch (err) {
@@ -479,7 +479,7 @@ export async function deleteRegulationFromFirestore(
     await deleteDoc(doc(db, REGULATIONS_COLLECTION, docId));
     const meta = await writeHubMetaDoc(db, {
       regulationsCount: totalRegulationsCount,
-      lastUpdatedBy: "Kasubdis Binproflek",
+      lastUpdatedBy: "Administrator",
     });
     return { ok: true, meta };
   } catch (err) {
@@ -513,7 +513,7 @@ export async function clearRegulationsInFirestore(): Promise<{
     }
     const meta = await writeHubMetaDoc(db, {
       regulationsCount: 0,
-      lastUpdatedBy: "Kasubdis Binproflek",
+      lastUpdatedBy: "Administrator",
     });
     return { ok: true, cleared: snap.size, meta };
   } catch (err) {
@@ -534,7 +534,7 @@ export async function restoreBackupToFirestore(params: {
   try {
     // 1. Personnel
     if (params.personnel.length > 0 || params.mode === "replace") {
-      const pRes = await pushAllPersonnelToFirestore(params.personnel, "Kasubdis Binproflek");
+      const pRes = await pushAllPersonnelToFirestore(params.personnel, "Administrator");
       if (!pRes.ok) return pRes;
     }
 
@@ -591,7 +591,7 @@ export async function restoreBackupToFirestore(params: {
       totalPersonnel: params.personnel.length,
       kaporlapCount: params.kaporlap.length,
       regulationsCount: cleanRegs.length,
-      lastUpdatedBy: "Kasubdis Binproflek",
+      lastUpdatedBy: "Administrator",
     });
 
     return { ok: true, meta };
@@ -614,7 +614,7 @@ export async function resetCacheInFirestore(options: {
       if (!r.ok) return r;
     }
     if (options.clearPersonnel) {
-      const p = await pushAllPersonnelToFirestore([], "Kasubdis Binproflek");
+      const p = await pushAllPersonnelToFirestore([], "Administrator");
       if (!p.ok) return p;
     }
     if (options.clearKaporlap) {
@@ -632,7 +632,7 @@ export async function resetCacheInFirestore(options: {
       if (c % FIRESTORE_BATCH_LIMIT !== 0) await batch.commit();
     }
     const meta = await writeHubMetaDoc(db, {
-      lastUpdatedBy: "Kasubdis Binproflek",
+      lastUpdatedBy: "Administrator",
       ...(options.clearPersonnel ? { totalPersonnel: 0, personnelChunkCount: 0 } : {}),
       ...(options.clearKaporlap ? { kaporlapCount: 0 } : {}),
       ...(options.clearRegulations ? { regulationsCount: 0 } : {}),
@@ -657,7 +657,7 @@ export async function replayOutboxItemToFirestore(
   const method = item.method || "";
 
   if (op === "personnel_import" || endpoint === "/api/hub/personnel/import") {
-    return await pushAllPersonnelToFirestore(currentContext.personnel, "Kasubdis Binproflek");
+    return await pushAllPersonnelToFirestore(currentContext.personnel, "Administrator");
   }
   if (op === "personnel_upsert" || (endpoint.startsWith("/api/hub/personnel/") && method === "PUT")) {
     const rec = item.body as LocalPersonnelRecord;

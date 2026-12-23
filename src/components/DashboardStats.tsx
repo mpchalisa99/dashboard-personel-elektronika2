@@ -182,69 +182,73 @@ export default function DashboardStats({ data, onNavigateToSatuanBaru, onSelectS
       {/* Metrics Grid (2x2) */}
       <div className="grid grid-cols-2 gap-3">
         {/* Metric 1: Total */}
-        <div id="stat-total" className="bg-zinc-900 border border-zinc-800 p-4 rounded-xl flex flex-col justify-between min-h-[112px] shadow-sm">
+        <div id="stat-total" className="theme-hud-panel border p-4 rounded-xl flex flex-col justify-between min-h-[112px] overflow-hidden">
+          <div className="theme-panel-topline absolute inset-x-4 top-0 h-[1.5px] pointer-events-none" aria-hidden="true" />
           <div className="flex justify-between items-center gap-2">
-            <span className="text-[14px] font-bold text-zinc-300">Total</span>
-            <Users className="w-5 h-5 text-emerald-400 shrink-0" />
+            <span className="text-[14px] font-bold text-[var(--theme-text-secondary)]">Total</span>
+            <Users className="w-5 h-5 text-[var(--theme-kpi-accent)] shrink-0" />
           </div>
           <div className="my-1">
-            <div className="text-3xl font-extrabold text-white leading-none tabular-nums">{total}</div>
-            <p className="text-[13px] text-zinc-300 font-medium mt-1">Personel aktif</p>
+            <div className="text-3xl font-extrabold theme-kpi-value leading-none tabular-nums">{total}</div>
+            <p className="text-[13px] text-[var(--theme-text-secondary)] font-medium mt-1">Personel aktif</p>
           </div>
         </div>
 
         {/* Metric 2: Radar */}
-        <div id="stat-radar" className="bg-zinc-900 border border-zinc-800 p-4 rounded-xl flex flex-col justify-between min-h-[112px] shadow-sm">
+        <div id="stat-radar" className="theme-hud-panel border p-4 rounded-xl flex flex-col justify-between min-h-[112px] overflow-hidden">
+          <div className="theme-panel-topline absolute inset-x-4 top-0 h-[1.5px] pointer-events-none" aria-hidden="true" />
           <div className="flex justify-between items-center gap-2">
-            <span className="text-[14px] font-bold text-zinc-300">Radar</span>
+            <span className="text-[14px] font-bold text-[var(--theme-text-secondary)]">Radar</span>
             <Radio className="w-5 h-5 text-orange-400 shrink-0" />
           </div>
           <div className="my-1">
             <div className="text-3xl font-extrabold text-orange-400 leading-none tabular-nums">{radar}</div>
-            <p className="text-[13px] text-zinc-300 font-medium mt-1 tabular-nums">{radarPct}% kekuatan</p>
+            <p className="text-[13px] text-[var(--theme-text-secondary)] font-medium mt-1 tabular-nums">{radarPct}% kekuatan</p>
           </div>
-          <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+          <div className="w-full h-1.5 bg-[var(--theme-inset-bg)] rounded-full overflow-hidden">
             <div className="h-full bg-orange-500 rounded-full" style={{ width: `${radarPct}%` }}></div>
           </div>
           {onSelectSatrad && (
             <button
               type="button"
               onClick={() => onSelectSatrad("Makosek I")}
-              className="mt-2 min-h-[44px] px-2.5 border-t border-zinc-800 flex items-center justify-between text-[13px] font-bold text-sky-300 hover:text-white cursor-pointer w-full"
+              className="mt-2 min-h-[44px] px-2.5 border-t border-[var(--theme-card-border)] flex items-center justify-between text-[13px] font-bold text-[var(--theme-accent-soft-text)] hover:text-[var(--theme-text-primary)] cursor-pointer w-full"
               title="Buka Hirarki Organisasi Kosek"
             >
               <span>Hirarki Kosek</span>
-              <ArrowRight className="w-4 h-4 text-sky-300 shrink-0" />
+              <ArrowRight className="w-4 h-4 text-[var(--theme-accent-soft-text)] shrink-0" />
             </button>
           )}
         </div>
 
         {/* Metric 3: Komunikasi */}
-        <div id="stat-komunikasi" className="bg-zinc-900 border border-zinc-800 p-4 rounded-xl flex flex-col justify-between min-h-[112px] shadow-sm">
+        <div id="stat-komunikasi" className="theme-hud-panel border p-4 rounded-xl flex flex-col justify-between min-h-[112px] overflow-hidden">
+          <div className="theme-panel-topline absolute inset-x-4 top-0 h-[1.5px] pointer-events-none" aria-hidden="true" />
           <div className="flex justify-between items-center gap-2">
-            <span className="text-[14px] font-bold text-zinc-300">Komunikasi</span>
+            <span className="text-[14px] font-bold text-[var(--theme-text-secondary)]">Komunikasi</span>
             <Server className="w-5 h-5 text-sky-400 shrink-0" />
           </div>
           <div className="my-1">
             <div className="text-3xl font-extrabold text-sky-400 leading-none tabular-nums">{komunikasi}</div>
-            <p className="text-[13px] text-zinc-300 font-medium mt-1 tabular-nums">{komunikasiPct}% kekuatan</p>
+            <p className="text-[13px] text-[var(--theme-text-secondary)] font-medium mt-1 tabular-nums">{komunikasiPct}% kekuatan</p>
           </div>
-          <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+          <div className="w-full h-1.5 bg-[var(--theme-inset-bg)] rounded-full overflow-hidden">
             <div className="h-full bg-sky-500 rounded-full" style={{ width: `${komunikasiPct}%` }}></div>
           </div>
         </div>
 
         {/* Metric 4: Avionik */}
-        <div id="stat-avionik" className="bg-zinc-900 border border-zinc-800 p-4 rounded-xl flex flex-col justify-between min-h-[112px] shadow-sm">
+        <div id="stat-avionik" className="theme-hud-panel border p-4 rounded-xl flex flex-col justify-between min-h-[112px] overflow-hidden">
+          <div className="theme-panel-topline absolute inset-x-4 top-0 h-[1.5px] pointer-events-none" aria-hidden="true" />
           <div className="flex justify-between items-center gap-2">
-            <span className="text-[14px] font-bold text-zinc-300">Avionik</span>
+            <span className="text-[14px] font-bold text-[var(--theme-text-secondary)]">Avionik</span>
             <Cpu className="w-5 h-5 text-purple-400 shrink-0" />
           </div>
           <div className="my-1">
             <div className="text-3xl font-extrabold text-purple-400 leading-none tabular-nums">{avionik}</div>
-            <p className="text-[13px] text-zinc-300 font-medium mt-1 tabular-nums">{avionikPct}% kekuatan</p>
+            <p className="text-[13px] text-[var(--theme-text-secondary)] font-medium mt-1 tabular-nums">{avionikPct}% kekuatan</p>
           </div>
-          <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+          <div className="w-full h-1.5 bg-[var(--theme-inset-bg)] rounded-full overflow-hidden">
             <div className="h-full bg-purple-500 rounded-full" style={{ width: `${avionikPct}%` }}></div>
           </div>
         </div>
@@ -382,8 +386,8 @@ export default function DashboardStats({ data, onNavigateToSatuanBaru, onSelectS
             {rankChartData.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={rankChartData} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
-                  <XAxis dataKey="name" tick={{ fill: "#d4d4d8", fontSize: 11 }} axisLine={false} tickLine={false} />
-                  <YAxis tick={{ fill: "#d4d4d8", fontSize: 11 }} axisLine={false} tickLine={false} />
+                  <XAxis dataKey="name" tick={{ fill: "var(--theme-text-secondary)", fontSize: 11 }} axisLine={false} tickLine={false} />
+                  <YAxis tick={{ fill: "var(--theme-text-secondary)", fontSize: 11 }} axisLine={false} tickLine={false} />
                   <Tooltip
                     cursor={{ fill: "rgba(63, 63, 70, 0.35)" }}
                     content={({ active, payload }) => {

@@ -53,14 +53,14 @@ export default function UpdateHubChooserModal({
                 <>
                   <Unlock className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span className="text-emerald-300 font-semibold">
-                    Akses Kasubdis Binproflek aktif
+                    Akses Administrator aktif
                   </span>
                 </>
               ) : (
                 <>
                   <Lock className="w-4 h-4 text-amber-400 shrink-0" />
                   <span>
-                    Pilih menu untuk verifikasi Kasubdis Binproflek
+                    Pilih menu untuk verifikasi Administrator
                   </span>
                 </>
               )}

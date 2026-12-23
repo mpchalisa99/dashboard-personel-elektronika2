@@ -10,6 +10,7 @@ import {
   X,
   FileJson,
   Database,
+  Lock,
 } from "lucide-react";
 import { scrollInputIntoView } from "../utils/scrollIntoView";
 import { formatIndonesianTimestamp } from "../utils/localHubDb";
@@ -44,6 +45,9 @@ interface PersonnelSearchAndSyncProps {
   onDismissSyncNotice?: () => void;
   onOpenLocalJsonTransfer?: () => void;
   fontScale?: number;
+  greetingTitle?: string;
+  userLabel?: string;
+  isAdminUnlocked?: boolean;
 }
 
 export function PersonnelSearchAndSync({
@@ -63,6 +67,9 @@ export function PersonnelSearchAndSync({
   onDismissSyncNotice,
   onOpenLocalJsonTransfer,
   fontScale = 1,
+  greetingTitle = "Selamat Bertugas",
+  userLabel = "Personel Korps Lek",
+  isAdminUnlocked = false,
 }: PersonnelSearchAndSyncProps) {
   const [mode, setMode] = useState<SearchMode>("name");
   const [draftQuery, setDraftQuery] = useState("");
@@ -101,33 +108,35 @@ export function PersonnelSearchAndSync({
   const hasQueryOrActive = draftQuery.trim().length > 0 || activeQuery.trim().length > 0;
   const showSeparateLocalCheck =
     Boolean(lastCheckedAt) && (!lastSyncedAt || lastCheckedAt !== lastSyncedAt);
+  const heroIdentity = isAdminUnlocked ? "Administrator" : userLabel;
 
   return (
-    <div
+    <section
       className="w-full space-y-3"
       style={{ fontSize: `${Math.round(16 * fontScale)}px` }}
+      aria-label="Status Sistem dan Pencarian Personel"
     >
       {/* Baris Status Mode Lokal Aman + Sinkronisasi Firebase Firestore */}
-      <div className="rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-3 shadow-md space-y-2.5">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+      <div className="rounded-xl border theme-card px-4 py-2.5 shadow-md space-y-2">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 min-w-0 text-[14px] sm:text-[15px]">
             <span className="inline-flex items-center gap-2 font-extrabold text-emerald-300">
               <ShieldCheck className="w-5 h-5 shrink-0 text-emerald-400" />
               <span>Mode Lokal Aman</span>
             </span>
-            <span className="text-zinc-500" aria-hidden="true">·</span>
+            <span className="text-[var(--theme-text-muted)]" aria-hidden="true">·</span>
 
             {lastSyncedAt ? (
-              <span className="text-zinc-200 tabular-nums">
+              <span className="text-[var(--theme-text-secondary)] tabular-nums">
                 Tersinkron:{" "}
-                <strong className="text-white font-mono">
+                <strong className="text-[var(--theme-text-primary)] font-mono">
                   {isSyncing ? "Menyinkronkan..." : formatIndonesianTimestamp(lastSyncedAt)}
                 </strong>
               </span>
             ) : (
-              <span className="text-zinc-200 tabular-nums">
+              <span className="text-[var(--theme-text-secondary)] tabular-nums">
                 Cek Lokal:{" "}
-                <strong className="text-white font-mono">
+                <strong className="text-[var(--theme-text-primary)] font-mono">
                   {isSyncing
                     ? "Memeriksa..."
                     : lastCheckedAt
@@ -139,19 +148,23 @@ export function PersonnelSearchAndSync({
 
             {lastSyncedAt && showSeparateLocalCheck && (
               <>
-                <span className="text-zinc-500" aria-hidden="true">·</span>
-                <span className="text-zinc-300 tabular-nums">
+                <span className="text-[var(--theme-text-muted)]" aria-hidden="true">·</span>
+                <span className="text-[var(--theme-text-secondary)] tabular-nums">
                   Cek Lokal:{" "}
-                  <strong className="text-zinc-100 font-mono">
+                  <strong className="text-[var(--theme-text-primary)] font-mono">
                     {formatIndonesianTimestamp(lastCheckedAt)}
                   </strong>
                 </span>
               </>
             )}
 
-            <span className="text-zinc-500" aria-hidden="true">·</span>
-            <span className="text-zinc-200 tabular-nums">
-              Total: <strong className="text-sky-300 font-mono">{totalPersonnel}</strong> Personel
+            <span className="text-[var(--theme-text-muted)]" aria-hidden="true">·</span>
+            <span className="text-[var(--theme-text-secondary)] tabular-nums">
+              Total:{" "}
+              <strong className="theme-kpi-value font-mono font-extrabold">
+                {totalPersonnel.toLocaleString("id-ID")}
+              </strong>{" "}
+              Personel
             </span>
 
             {!isNetworkOnline ? (
@@ -166,10 +179,10 @@ export function PersonnelSearchAndSync({
               </span>
             ) : syncStatus === "local_fallback" ? (
               <span
-                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-950/30 px-2.5 py-1 text-[13px] font-semibold text-sky-200"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--theme-accent-border)]/45 bg-[var(--theme-accent-soft)] px-2.5 py-1 text-[13px] font-semibold text-[var(--theme-accent-soft-text)]"
                 title={syncDetail || "Penyimpanan IndexedDB lokal aktif."}
               >
-                <Database className="w-4 h-4 shrink-0 text-sky-300" />
+                <Database className="w-4 h-4 shrink-0 text-[var(--theme-accent-soft-text)]" />
                 <span>IndexedDB Lokal Aktif</span>
               </span>
             ) : null}
@@ -188,10 +201,10 @@ export function PersonnelSearchAndSync({
                 id="btn-open-local-json-transfer"
                 type="button"
                 onClick={onOpenLocalJsonTransfer}
-                className="min-h-[52px] shrink-0 rounded-xl border border-zinc-600 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 px-3.5 text-[14px] font-bold transition-colors cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap"
+                className="min-h-[46px] shrink-0 rounded-xl border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] hover:border-[var(--theme-accent-border)] text-[var(--theme-text-primary)] px-3.5 text-[14px] font-bold transition-colors cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap"
                 title="Ekspor atau impor paket data JSON lokal"
               >
-                <FileJson className="w-4 h-4 shrink-0 text-sky-300" />
+                <FileJson className="w-4 h-4 shrink-0 text-[var(--theme-accent-soft-text)]" />
                 <span>Paket JSON</span>
               </button>
             )}
@@ -201,7 +214,7 @@ export function PersonnelSearchAndSync({
               type="button"
               onClick={() => void onSyncNow()}
               disabled={isSyncing}
-              className="min-h-[52px] shrink-0 rounded-xl bg-blue-600 px-5 py-2.5 text-[15px] font-bold text-white hover:bg-blue-500 disabled:opacity-60 transition-colors cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap"
+              className="min-h-[46px] shrink-0 rounded-xl bg-[var(--theme-accent-strong)] hover:bg-[var(--theme-accent-strong-hover)] text-[var(--theme-accent-strong-text)] border border-[var(--theme-accent-border)] px-5 py-2 text-[14px] sm:text-[15px] font-bold disabled:opacity-60 transition-colors cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap"
             >
               <RefreshCw className={`w-4 h-4 ${isSyncing ? "animate-spin" : ""}`} />
               <span>{isSyncing ? "Menyinkronkan..." : "Sinkronkan"}</span>
@@ -236,119 +249,173 @@ export function PersonnelSearchAndSync({
         )}
       </div>
 
-      {/* Baris Pencarian Wajib Enter + Auto-Scroll */}
-      <form
-        onSubmit={handleFormSubmit}
-        className="flex w-full min-w-0 flex-col gap-2 sm:flex-row sm:items-stretch"
-        role="search"
-        aria-label="Pencarian personel Korps Elektronika"
-      >
-        <div
-          className="flex shrink-0 rounded-xl border border-zinc-700 bg-zinc-900 p-1 gap-1"
-          role="group"
-          aria-label="Mode pencarian personel"
-        >
-          <button
-            id="global-search-mode-name"
-            type="button"
-            onClick={() => {
-              setMode("name");
-              inputRef.current?.focus();
-            }}
-            aria-pressed={mode === "name"}
-            className={`min-h-[52px] flex-1 sm:flex-initial rounded-lg px-4 text-[15px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-              mode === "name"
-                ? "bg-sky-500 text-slate-950"
-                : "text-zinc-200 hover:bg-zinc-800"
-            }`}
-          >
-            Abc Nama
-          </button>
-          <button
-            id="global-search-mode-nrp"
-            type="button"
-            onClick={() => {
-              setMode("nrp");
-              inputRef.current?.focus();
-            }}
-            aria-pressed={mode === "nrp"}
-            className={`min-h-[52px] flex-1 sm:flex-initial rounded-lg px-4 text-[15px] font-bold font-mono transition-colors cursor-pointer whitespace-nowrap ${
-              mode === "nrp"
-                ? "bg-sky-500 text-slate-950"
-                : "text-zinc-200 hover:bg-zinc-800"
-            }`}
-          >
-            123 NRP
-          </button>
-        </div>
+      {/* Panel HUD Hero Sapaan & Pencarian Personel Sesuai Referensi Visual */}
+      <div className="theme-hud-panel rounded-2xl border px-4 sm:px-6 py-4 sm:py-5 overflow-hidden">
+        {/* Garis cahaya atas & penanda sudut taktis */}
+        <div className="theme-panel-topline absolute inset-x-6 top-0 h-[2px] pointer-events-none" aria-hidden="true" />
+        <span
+          className="pointer-events-none absolute top-2 left-2 w-3 h-3 border-t-2 border-l-2 rounded-tl-[2px]"
+          style={{ borderColor: "var(--theme-corner-color)" }}
+          aria-hidden="true"
+        />
+        <span
+          className="pointer-events-none absolute top-2 right-2 w-3 h-3 border-t-2 border-r-2 rounded-tr-[2px]"
+          style={{ borderColor: "var(--theme-corner-color)" }}
+          aria-hidden="true"
+        />
+        <span
+          className="pointer-events-none absolute bottom-2 left-2 w-3 h-3 border-b-2 border-l-2 rounded-bl-[2px]"
+          style={{ borderColor: "var(--theme-corner-color)" }}
+          aria-hidden="true"
+        />
+        <span
+          className="pointer-events-none absolute bottom-2 right-2 w-3 h-3 border-b-2 border-r-2 rounded-br-[2px]"
+          style={{ borderColor: "var(--theme-corner-color)" }}
+          aria-hidden="true"
+        />
 
-        <div className="relative flex min-w-0 flex-1 items-center rounded-xl border-2 border-sky-500/70 bg-zinc-950 px-3.5 focus-within:border-sky-400 focus-within:ring-2 focus-within:ring-sky-400/40">
-          <Search className="w-5 h-5 text-sky-400 shrink-0 mr-2.5 pointer-events-none" />
-          <input
-            ref={inputRef}
-            id="global-personnel-search-input"
-            type={mode === "nrp" ? "tel" : "search"}
-            inputMode={mode === "nrp" ? "numeric" : "search"}
-            pattern={mode === "nrp" ? "[0-9]*" : undefined}
-            enterKeyHint="search"
-            autoComplete="off"
-            autoCorrect="off"
-            spellCheck={false}
-            value={draftQuery}
-            onFocus={(e) => scrollInputIntoView(e.currentTarget)}
-            onKeyDown={handleKeyDown}
-            onChange={(e) => {
-              const val =
-                mode === "nrp"
-                  ? e.target.value.replace(/[^0-9]/g, "")
-                  : e.target.value;
-              setDraftQuery(val);
-            }}
-            placeholder={
-              mode === "nrp"
-                ? "Ketik NRP lalu tekan Enter..."
-                : "Ketik nama / pangkat lalu tekan Enter..."
-            }
-            className="min-h-[52px] w-full min-w-0 bg-transparent pr-2 text-[18px] font-semibold text-white placeholder-zinc-400 focus:outline-none tabular-nums"
-          />
-          {draftQuery && (
-            <button
-              type="button"
-              aria-label="Bersihkan teks pencarian"
-              onClick={() => {
-                setDraftQuery("");
-                inputRef.current?.focus();
-              }}
-              className="ml-1 flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg bg-zinc-800 text-zinc-200 hover:bg-zinc-700 cursor-pointer"
+        <div className="relative space-y-3.5">
+          {/* Baris Sapaan + Status Hak Akses */}
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+            <div>
+              <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-[var(--theme-text-primary)] leading-tight">
+                {greetingTitle}, {heroIdentity}
+              </h2>
+              <p className="text-[13px] sm:text-[14px] text-[var(--theme-text-secondary)] mt-0.5">
+                Sistem Informasi Personel Korps Elektronika TNI AU · Manajemen Data &amp; Regulasi
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {isAdminUnlocked ? (
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/45 bg-emerald-950/35 px-3 py-1 text-[13px] font-bold text-emerald-200">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>Akses Administrator Aktif</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] px-3 py-1 text-[13px] font-semibold text-[var(--theme-text-secondary)]">
+                  <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>Mode Baca Terproteksi</span>
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Baris Pencarian Wajib Enter + Auto-Scroll */}
+          <form
+            onSubmit={handleFormSubmit}
+            className="flex w-full min-w-0 flex-col gap-2 sm:flex-row sm:items-stretch"
+            role="search"
+            aria-label="Pencarian personel Korps Elektronika"
+          >
+            <div
+              className="flex shrink-0 rounded-xl border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] p-1 gap-1"
+              role="group"
+              aria-label="Mode pencarian personel"
             >
-              <X className="w-5 h-5" />
-            </button>
-          )}
-        </div>
+              <button
+                id="global-search-mode-name"
+                type="button"
+                onClick={() => {
+                  setMode("name");
+                  inputRef.current?.focus();
+                }}
+                aria-pressed={mode === "name"}
+                className={`min-h-[48px] sm:min-h-[50px] flex-1 sm:flex-initial rounded-lg px-4 text-[15px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                  mode === "name"
+                    ? "bg-[var(--theme-accent-bg)] text-[var(--theme-accent-text)] shadow-sm"
+                    : "text-[var(--theme-text-secondary)] hover:bg-[var(--theme-card-bg)] hover:text-[var(--theme-text-primary)]"
+                }`}
+              >
+                Abc Nama
+              </button>
+              <button
+                id="global-search-mode-nrp"
+                type="button"
+                onClick={() => {
+                  setMode("nrp");
+                  inputRef.current?.focus();
+                }}
+                aria-pressed={mode === "nrp"}
+                className={`min-h-[48px] sm:min-h-[50px] flex-1 sm:flex-initial rounded-lg px-4 text-[15px] font-bold font-mono transition-colors cursor-pointer whitespace-nowrap ${
+                  mode === "nrp"
+                    ? "bg-[var(--theme-accent-bg)] text-[var(--theme-accent-text)] shadow-sm"
+                    : "text-[var(--theme-text-secondary)] hover:bg-[var(--theme-card-bg)] hover:text-[var(--theme-text-primary)]"
+                }`}
+              >
+                123 NRP
+              </button>
+            </div>
 
-        <div className="flex shrink-0 items-stretch gap-2">
-          <button
-            id="global-search-submit-btn"
-            type="submit"
-            className="min-h-[52px] flex-1 sm:flex-initial rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 px-5 text-[15px] font-extrabold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
-          >
-            <Search className="w-5 h-5 shrink-0" />
-            <span>Cari</span>
-          </button>
+            <div className="relative flex min-w-0 flex-1 items-center rounded-xl border-2 border-[var(--theme-accent-border)]/70 bg-[var(--theme-inset-bg)] px-3.5 focus-within:border-[var(--theme-accent-border)] focus-within:ring-2 focus-within:ring-[var(--theme-focus-ring)]/40">
+              <Search className="w-5 h-5 text-[var(--theme-accent-soft-text)] shrink-0 mr-2.5 pointer-events-none" />
+              <input
+                ref={inputRef}
+                id="global-personnel-search-input"
+                type={mode === "nrp" ? "tel" : "search"}
+                inputMode={mode === "nrp" ? "numeric" : "search"}
+                pattern={mode === "nrp" ? "[0-9]*" : undefined}
+                enterKeyHint="search"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+                value={draftQuery}
+                onFocus={(e) => scrollInputIntoView(e.currentTarget)}
+                onKeyDown={handleKeyDown}
+                onChange={(e) => {
+                  const val =
+                    mode === "nrp"
+                      ? e.target.value.replace(/[^0-9]/g, "")
+                      : e.target.value;
+                  setDraftQuery(val);
+                }}
+                placeholder={
+                  mode === "nrp"
+                    ? "Ketik NRP personel... [Enter untuk mencari]"
+                    : "Ketik nama atau pangkat personel... [Enter untuk mencari]"
+                }
+                className="min-h-[48px] sm:min-h-[50px] w-full min-w-0 bg-transparent pr-2 text-[17px] sm:text-[18px] font-semibold text-[var(--theme-text-primary)] placeholder-[var(--theme-text-muted)] focus:outline-none tabular-nums"
+              />
+              {draftQuery && (
+                <button
+                  type="button"
+                  aria-label="Bersihkan teks pencarian"
+                  onClick={() => {
+                    setDraftQuery("");
+                    inputRef.current?.focus();
+                  }}
+                  className="ml-1 flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg bg-[var(--theme-card-bg)] text-[var(--theme-text-primary)] hover:opacity-85 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              )}
+            </div>
 
-          {hasQueryOrActive && (
-            <button
-              id="global-search-reset-btn"
-              type="button"
-              onClick={handleReset}
-              className="min-h-[52px] flex-1 sm:flex-initial rounded-xl border border-zinc-600 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 px-4 text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
-            >
-              <RotateCcw className="w-4 h-4 shrink-0" />
-              <span>Hapus / Reset</span>
-            </button>
-          )}
+            <div className="flex shrink-0 items-stretch gap-2">
+              <button
+                id="global-search-submit-btn"
+                type="submit"
+                className="min-h-[48px] sm:min-h-[50px] flex-1 sm:flex-initial rounded-xl bg-[var(--theme-accent-bg)] hover:bg-[var(--theme-accent-hover)] text-[var(--theme-accent-text)] px-5 text-[15px] font-extrabold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shadow-md"
+              >
+                <Search className="w-5 h-5 shrink-0" />
+                <span>Cari</span>
+              </button>
+
+              {hasQueryOrActive && (
+                <button
+                  id="global-search-reset-btn"
+                  type="button"
+                  onClick={handleReset}
+                  className="min-h-[48px] sm:min-h-[50px] flex-1 sm:flex-initial rounded-xl border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] hover:border-[var(--theme-accent-border)] text-[var(--theme-text-primary)] px-4 text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                >
+                  <RotateCcw className="w-4 h-4 shrink-0" />
+                  <span>Hapus / Reset</span>
+                </button>
+              )}
+            </div>
+          </form>
         </div>
-      </form>
-    </div>
+      </div>
+    </section>
   );
 }

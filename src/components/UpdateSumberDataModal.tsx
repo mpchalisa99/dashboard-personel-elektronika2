@@ -320,7 +320,7 @@ export default function UpdateSumberDataModal({
               <div className="flex items-start gap-2.5">
                 <Lock className="w-5 h-5 shrink-0 mt-0.5 text-amber-400" />
                 <span>
-                  Untuk menerapkan update data personel, buka akses <strong>Kasubdis Binproflek</strong> terlebih dahulu.
+                  Untuk menerapkan update data personel, buka akses <strong>Administrator</strong> terlebih dahulu.
                 </span>
               </div>
               <button
@@ -657,7 +657,7 @@ export default function UpdateSumberDataModal({
                   ? "Menyimpan..."
                   : isUnlocked
                     ? "Simpan Data Personel"
-                    : "Buka Akses Kasubdis untuk Simpan"}
+                    : "Buka Akses Administrator untuk Simpan"}
               </button>
             </form>
           ) : (
@@ -752,7 +752,7 @@ export default function UpdateSumberDataModal({
                     <span>Pemeliharaan Pustaka &amp; Cache Lokal</span>
                   </h3>
                   <p className="text-[14px] text-zinc-300 leading-relaxed">
-                    Khusus Kasubdis Binproflek terverifikasi. Setiap pembersihan meminta konfirmasi ganda dan dicatat di log audit.
+                    Khusus Administrator terverifikasi. Setiap pembersihan meminta konfirmasi ganda dan dicatat di log audit.
                   </p>
                 </div>
 

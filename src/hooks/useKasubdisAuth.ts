@@ -115,12 +115,12 @@ export function useKasubdisAuth(): KasubdisAuthState {
     if (!digest || digest !== LOCAL_FALLBACK_SHA256) {
       return {
         ok: false,
-        error: "Password Kasubdis Binproflek salah.",
+        error: "Password Administrator salah.",
       };
     }
     const exp = new Date(Date.now() + IDLE_LOCK_MS).toISOString();
     const sessionData: LocalFallbackSession = {
-      actor: "Kasubdis Binproflek",
+      actor: "Administrator",
       expiresAt: exp,
       mode: "local_404_fallback",
     };
@@ -140,7 +140,7 @@ export function useKasubdisAuth(): KasubdisAuthState {
     async (password: string) => {
       const normalizedPassword = String(password ?? "").trim();
       if (!normalizedPassword) {
-        return { ok: false, error: "Masukkan password Kasubdis Binproflek." };
+        return { ok: false, error: "Masukkan password Administrator." };
       }
 
       try {
@@ -175,7 +175,7 @@ export function useKasubdisAuth(): KasubdisAuthState {
               ok: false,
               error: formatSyncError(
                 payload?.error,
-                `Password Kasubdis Binproflek salah (HTTP ${res.status}).`
+                `Password Administrator salah (HTTP ${res.status}).`
               ),
             };
           }
@@ -209,7 +209,7 @@ export function useKasubdisAuth(): KasubdisAuthState {
         clearLocalSession();
         setIsLocalFallback(false);
         setToken(payload.token);
-        setActor(payload.actor || "Kasubdis Binproflek");
+        setActor(payload.actor || "Administrator");
         setExpiresAt(payload.expiresAt || null);
         return { ok: true, isLocalFallback: false };
       } catch (err) {
@@ -221,7 +221,7 @@ export function useKasubdisAuth(): KasubdisAuthState {
                 err,
                 "Tidak dapat terhubung ke endpoint autentikasi (/api/kasubdis/unlock)."
               )
-            : "Perangkat sedang offline. Sambungkan internet untuk verifikasi akses Kasubdis Binproflek.",
+            : "Perangkat sedang offline. Sambungkan internet untuk verifikasi akses Administrator.",
         };
       }
     },
@@ -238,7 +238,7 @@ export function useKasubdisAuth(): KasubdisAuthState {
       }
       const activeToken = tokenRef.current;
       if (!activeToken) {
-        return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
+        return { ok: false, error: "Buka akses Administrator terlebih dahulu." };
       }
       try {
         const res = await fetch("/api/kasubdis/change-password", {

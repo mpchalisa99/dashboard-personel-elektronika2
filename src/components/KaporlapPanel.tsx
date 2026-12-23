@@ -270,7 +270,7 @@ export default function KaporlapPanel({
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isUnlocked) {
-      setFeedback("Buka akses Kasubdis Binproflek untuk menyimpan perubahan Kaporlap.");
+      setFeedback("Buka akses Administrator untuk menyimpan perubahan Kaporlap.");
       onRequestUnlock?.();
       return;
     }
@@ -311,7 +311,7 @@ export default function KaporlapPanel({
 
   const handleDeleteRecord = async (nrp: string) => {
     if (!isUnlocked) {
-      setFeedback("Buka akses Kasubdis Binproflek untuk menghapus data Kaporlap.");
+      setFeedback("Buka akses Administrator untuk menghapus data Kaporlap.");
       onRequestUnlock?.();
       return;
     }

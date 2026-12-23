@@ -293,7 +293,7 @@ export function saveHubCustomPassword(hashHex: string, saltHex: string, actor = 
     category: "Akses",
     targetId: "kasubdis-pass",
     action: "UBAH_PASSWORD",
-    summary: "Password akses Kasubdis Binproflek diperbarui.",
+    summary: "Password akses Administrator diperbarui.",
     actor,
   });
   store.revision += 1;

@@ -17,7 +17,8 @@ import UpdateHubChooserModal from "./components/UpdateHubChooserModal";
 import AIAssistant from "./components/AIAssistant";
 import LoginScreen from "./components/LoginScreen";
 import { PWAInstallButton } from "./components/PWAInstallButton";
-import { LogoElektronika } from "./components/LogoElektronika";
+import ThemeSwitcher from "./components/ThemeSwitcher";
+import { DashboardTheme, applyTheme, getStoredTheme } from "./utils/theme";
 import { Personnel, mockPersonnelData } from "./mockData";
 import { UserProfile } from "./data/users";
 import { useKasubdisAuth } from "./hooks/useKasubdisAuth";
@@ -72,11 +73,50 @@ import {
   Upload,
   FileText,
   ChevronDown,
+  ShieldCheck,
+  KeyRound,
 } from "lucide-react";
 import BaganValidasiOrganisasi from "./components/BaganValidasiOrganisasi";
 import PejabatPatiTable from "./components/PejabatPatiTable";
 
 type FontScale = "100" | "115" | "130";
+
+function getTimeGreeting(date: Date): string {
+  const hour = date.getHours();
+  if (hour >= 4 && hour < 11) return "Selamat Pagi";
+  if (hour >= 11 && hour < 15) return "Selamat Siang";
+  if (hour >= 15 && hour < 18) return "Selamat Sore";
+  return "Selamat Malam";
+}
+
+function formatWibClock(date: Date): { time: string; dateLabel: string } {
+  try {
+    const time = new Intl.DateTimeFormat("id-ID", {
+      timeZone: "Asia/Jakarta",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    })
+      .format(date)
+      .replace(/\./g, ":");
+
+    const dateLabel = new Intl.DateTimeFormat("id-ID", {
+      timeZone: "Asia/Jakarta",
+      weekday: "long",
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    }).format(date);
+
+    return { time, dateLabel: `${dateLabel} WIB` };
+  } catch {
+    return {
+      time: date.toTimeString().slice(0, 8),
+      dateLabel: `${date.toLocaleDateString("id-ID")} WIB`,
+    };
+  }
+}
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(() => {
@@ -107,6 +147,20 @@ export default function App() {
       // ignore
     }
   }, [fontScale]);
+
+  const [theme, setTheme] = useState<DashboardTheme>(() => getStoredTheme());
+  const [clockNow, setClockNow] = useState<Date>(() => new Date());
+
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setClockNow(new Date());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const kasubdis = useKasubdisAuth();
 
@@ -503,7 +557,7 @@ export default function App() {
       sourceFileName: string;
     }) => {
       if (!kasubdis.isUnlocked) {
-        return { ok: false, error: "Akses Kasubdis Binproflek belum dibuka." };
+        return { ok: false, error: "Akses Administrator belum dibuka." };
       }
 
       // Perbarui IndexedDB lokal lebih dulu agar langsung terasa cepat
@@ -525,14 +579,14 @@ export default function App() {
           ...rec,
           kategori: params.category,
           updatedAt: now,
-          updatedBy: "Kasubdis Binproflek",
+          updatedBy: "Administrator",
         });
       }
       const nextLocal = Array.from(map.values());
       setData(nextLocal);
       await saveLocalPersonnel(nextLocal);
 
-      const pushRes = await pushAllPersonnelToFirestore(nextLocal, "Kasubdis Binproflek");
+      const pushRes = await pushAllPersonnelToFirestore(nextLocal, "Administrator");
       if (!pushRes.ok) {
         await enqueueOutboxMutation({
           op: "personnel_import",
@@ -568,7 +622,7 @@ export default function App() {
   const handleSaveSinglePersonnel = useCallback(
     async (record: LocalPersonnelRecord) => {
       if (!kasubdis.isUnlocked) {
-        return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
+        return { ok: false, error: "Buka akses Administrator terlebih dahulu." };
       }
       const nrp = String(record.NRP || "").trim();
       if (!nrp || !String(record.NAMA || "").trim()) {
@@ -580,7 +634,7 @@ export default function App() {
         NRP: nrp,
         kategori: record.kategori || inferPersonnelCategory(record.PANGKAT),
         updatedAt: now,
-        updatedBy: "Kasubdis Binproflek",
+        updatedBy: "Administrator",
       };
       const nextList = [nextRec, ...data.filter((p) => p.NRP !== nrp)];
       setData(nextList);
@@ -622,12 +676,12 @@ export default function App() {
   const handleSaveKaporlap = useCallback(
     async (record: KaporlapRecord) => {
       if (!kasubdis.isUnlocked) {
-        return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
+        return { ok: false, error: "Buka akses Administrator terlebih dahulu." };
       }
       const nextItem: LocalKaporlapRecord = {
         ...record,
         updatedAt: new Date().toISOString(),
-        updatedBy: "Kasubdis Binproflek",
+        updatedBy: "Administrator",
       };
       const nextList = [nextItem, ...kaporlapList.filter((k) => k.nrp !== record.nrp)];
       setKaporlapList(nextList);
@@ -663,7 +717,7 @@ export default function App() {
   const handleDeleteKaporlap = useCallback(
     async (nrp: string) => {
       if (!kasubdis.isUnlocked) {
-        return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
+        return { ok: false, error: "Buka akses Administrator terlebih dahulu." };
       }
       const nextList = kaporlapList.filter((k) => k.nrp !== nrp);
       setKaporlapList(nextList);
@@ -699,7 +753,7 @@ export default function App() {
   const handleSaveRegulation = useCallback(
     async (doc: Partial<LocalRegulationDoc> & { replaceOldId?: string }) => {
       if (!kasubdis.isUnlocked) {
-        return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
+        return { ok: false, error: "Buka akses Administrator terlebih dahulu." };
       }
 
       const now = new Date().toISOString();
@@ -725,7 +779,7 @@ export default function App() {
         replacedById: doc.replacedById,
         isSeedData: false,
         updatedAt: now,
-        updatedBy: "Kasubdis Binproflek",
+        updatedBy: "Administrator",
       };
       const updatedList = regulations.map((r) =>
         doc.replaceOldId && r.id === doc.replaceOldId
@@ -766,7 +820,7 @@ export default function App() {
   const handleDeleteRegulation = useCallback(
     async (id: string) => {
       if (!kasubdis.isUnlocked) {
-        return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
+        return { ok: false, error: "Buka akses Administrator terlebih dahulu." };
       }
       const nextList = regulations.filter((r) => r.id !== id);
       setRegulations(nextList);
@@ -814,7 +868,7 @@ export default function App() {
   const handleRestoreBackup = useCallback(
     async (pkg: BackupPackageV1, mode: "merge" | "replace") => {
       if (!kasubdis.isUnlocked) {
-        return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
+        return { ok: false, error: "Buka akses Administrator terlebih dahulu." };
       }
 
       let finalPersonnel = data;
@@ -900,7 +954,7 @@ export default function App() {
 
   const handleClearRegulations = useCallback(async () => {
     if (!kasubdis.isUnlocked) {
-      return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
+      return { ok: false, error: "Buka akses Administrator terlebih dahulu." };
     }
 
     const removed = regulations.length;
@@ -941,7 +995,7 @@ export default function App() {
   const handleResetLocalCache = useCallback(
     async (options: { includePersonnelAndKaporlap: boolean }) => {
       if (!kasubdis.isUnlocked) {
-        return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
+        return { ok: false, error: "Buka akses Administrator terlebih dahulu." };
       }
       const includeMaster = options.includePersonnelAndKaporlap === true;
 
@@ -999,44 +1053,103 @@ export default function App() {
     return <LoginScreen onLoginSuccess={(u) => setCurrentUser(u)} />;
   }
 
+  const wibClock = formatWibClock(clockNow);
+  const greetingText = getTimeGreeting(clockNow);
+
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 font-sans flex flex-col justify-between overflow-x-hidden">
+    <div className="min-h-screen theme-shell font-sans flex flex-col justify-between overflow-x-hidden">
       {/* Header: Scroll alami di HP, Sticky di Tablet/Desktop */}
-      <header className="w-full bg-zinc-900 text-white border-b border-zinc-800 shadow-lg md:sticky md:top-0 z-30">
-        <div className="max-w-[1720px] mx-auto px-3 sm:px-5 lg:px-6 py-3">
-          <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
-            {/* Identitas Utama */}
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-11 h-11 sm:w-12 sm:h-12 shrink-0 rounded-full overflow-hidden bg-zinc-950 border border-yellow-500/50 flex items-center justify-center">
-                <LogoElektronika className="w-full h-full object-contain p-0.5 shrink-0" />
-              </div>
-              <div className="min-w-0">
-                <h1 className="text-lg sm:text-xl lg:text-2xl font-extrabold tracking-tight text-yellow-400 leading-tight truncate">
-                  Dashboard Personel Elektronika
-                </h1>
-                <p className="text-[14px] text-zinc-300 leading-snug truncate">
-                  {currentUser.pangkatNama} · NRP {currentUser.nrp}
-                  {kasubdis.isUnlocked && (
-                    <>
-                      {" "}· <span className="text-emerald-300 font-bold">Akses Kasubdis Binproflek</span>
-                      {kasubdis.isLocalFallback && (
-                        <span className="text-sky-300 font-medium"> · Mode Lokal (API 404 fallback)</span>
-                      )}
-                    </>
-                  )}
-                </p>
+      <header className="w-full theme-header text-[var(--theme-text-primary)] border-b shadow-lg md:sticky md:top-0 z-30">
+        <div className="max-w-[1720px] mx-auto px-3 sm:px-5 lg:px-6 pt-3 pb-2.5 space-y-2.5">
+          {/* Baris Atas: Logo Swa Bhuwana Paksa + Logo Korps Lek + Judul + Jam WIB + Identitas User */}
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <div className="flex items-center gap-3 sm:gap-3.5 min-w-0">
+              <img
+                src="/tni_au.svg?v=12"
+                alt="Logo Swa Bhuwana Paksa TNI AU"
+                className="w-12 h-13 sm:w-14 sm:h-15 object-contain shrink-0 drop-shadow-[0_2px_10px_rgba(250,204,21,0.38)]"
+                referrerPolicy="no-referrer"
+              />
+
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="min-w-0">
+                  <h1 className="text-base sm:text-xl lg:text-2xl font-black tracking-wide uppercase leading-tight text-[var(--theme-text-primary)] truncate">
+                    SISTEM INFORMASI PERSONEL
+                  </h1>
+                  <p
+                    className="text-[12px] sm:text-[13px] font-extrabold tracking-wider uppercase leading-snug truncate"
+                    style={{ color: "var(--theme-brand-title)" }}
+                  >
+                    KORPS ELEKTRONIKA (LEK) TNI ANGKATAN UDARA
+                  </p>
+                </div>
+
+                <div
+                  className="w-11 h-11 sm:w-12 sm:h-12 shrink-0 rounded-full overflow-hidden bg-[#030712] border flex items-center justify-center shadow-[0_2px_10px_rgba(250,204,21,0.28)]"
+                  style={{ borderColor: "var(--theme-logo-border)" }}
+                >
+                  <img
+                    src="/assets/aistudio/1794622160588_bf320b0e-picsay__1__166e4b0f.png"
+                    alt="Logo Petir Korps Elektronika"
+                    className="w-full h-full object-cover scale-[1.08]"
+                    referrerPolicy="no-referrer"
+                  />
+                </div>
               </div>
             </div>
 
-            {/* Kontrol Aksesibilitas, Hak Akses Kasubdis & Update Data */}
+            {/* Jam WIB + Identitas Pejabat / Administrator */}
+            <div className="flex flex-wrap sm:flex-nowrap items-center justify-between lg:justify-end gap-3">
+              <div className="text-left sm:text-right shrink-0">
+                <div className="text-lg sm:text-xl font-black font-mono tracking-tight text-[var(--theme-text-primary)] tabular-nums leading-none">
+                  {wibClock.time}
+                </div>
+                <div className="text-[12px] font-medium text-[var(--theme-text-muted)] mt-1 tabular-nums">
+                  {wibClock.dateLabel}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5 rounded-xl border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] px-3.5 py-2 min-w-0 max-w-full">
+                <div className="w-9 h-9 rounded-full border border-[var(--theme-accent-border)]/45 bg-[var(--theme-accent-soft)] flex items-center justify-center shrink-0">
+                  {kasubdis.isUnlocked ? (
+                    <ShieldCheck className="w-5 h-5 text-emerald-400" />
+                  ) : (
+                    <KeyRound className="w-4 h-4 text-[var(--theme-brand-title)]" />
+                  )}
+                </div>
+                <div className="min-w-0 leading-tight">
+                  <div className="text-[11px] font-semibold text-[var(--theme-text-muted)]">
+                    {greetingText},
+                  </div>
+                  <div className="text-[13px] sm:text-[14px] font-extrabold text-[var(--theme-text-primary)] truncate">
+                    {currentUser.pangkatNama}
+                  </div>
+                  <div className="text-[11px] font-medium text-[var(--theme-text-secondary)] truncate tabular-nums">
+                    NRP {currentUser.nrp}
+                    {kasubdis.isUnlocked && (
+                      <span className="text-emerald-300 font-bold"> · Akses Administrator</span>
+                    )}
+                    {kasubdis.isUnlocked && kasubdis.isLocalFallback && (
+                      <span className="text-[var(--theme-accent-soft-text)]"> · Mode Lokal</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Baris Utilitas: Tema, Ukuran Teks, Hak Akses Administrator & Update Data */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--theme-card-border)]/70">
             <div className="flex flex-wrap items-center gap-2">
+              <ThemeSwitcher theme={theme} onChangeTheme={setTheme} />
+
               {/* Toggle Ukuran Teks */}
               <div
-                className="inline-flex items-center bg-zinc-950 border border-zinc-700 rounded-lg p-1 gap-1"
+                className="inline-flex items-center bg-[var(--theme-inset-bg)] border border-[var(--theme-card-border)] rounded-lg p-1 gap-1"
                 role="group"
                 aria-label="Pilih ukuran teks"
               >
-                <span className="px-2 text-zinc-300 flex items-center" aria-hidden="true">
+                <span className="px-2 text-[var(--theme-text-secondary)] flex items-center" aria-hidden="true">
                   <Type className="w-4 h-4" />
                 </span>
                 {(["100", "115", "130"] as FontScale[]).map((scale) => (
@@ -1046,31 +1159,33 @@ export default function App() {
                     type="button"
                     onClick={() => setFontScale(scale)}
                     aria-pressed={fontScale === scale}
-                    className={`min-h-[44px] sm:min-h-[48px] px-3 text-[15px] font-bold cursor-pointer whitespace-nowrap tabular-nums ${
+                    className={`min-h-[40px] sm:min-h-[44px] px-2.5 sm:px-3 text-[14px] font-bold cursor-pointer whitespace-nowrap tabular-nums ${
                       fontScale === scale
                         ? "btn-level-2-active"
-                        : "text-zinc-200 hover:text-white hover:bg-zinc-800"
+                        : "text-[var(--theme-text-secondary)] hover:text-[var(--theme-text-primary)] hover:bg-[var(--theme-card-bg)]"
                     }`}
                   >
                     {scale}%
                   </button>
                 ))}
               </div>
+            </div>
 
-              {/* Tombol Akses / Kunci Kasubdis Binproflek */}
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Tombol Akses / Kunci Administrator */}
               <button
                 id="btn-kasubdis-access"
                 type="button"
                 onClick={() => setShowKasubdisModal(true)}
-                className={`min-h-[52px] px-4 rounded-xl text-[15px] font-extrabold flex items-center gap-2 cursor-pointer whitespace-nowrap border transition-colors ${
+                className={`min-h-[48px] px-4 rounded-xl text-[14px] sm:text-[15px] font-extrabold flex items-center gap-2 cursor-pointer whitespace-nowrap border transition-colors ${
                   kasubdis.isUnlocked
                     ? "bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400"
-                    : "bg-zinc-950 hover:bg-zinc-800 text-amber-300 border-amber-500/50"
+                    : "bg-[var(--theme-inset-bg)] hover:bg-[var(--theme-card-bg)] text-amber-300 border-amber-500/50"
                 }`}
               >
-                {kasubdis.isUnlocked ? <Unlock className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
+                {kasubdis.isUnlocked ? <Unlock className="w-4 h-4 sm:w-5 sm:h-5" /> : <Lock className="w-4 h-4 sm:w-5 sm:h-5" />}
                 <span>
-                  {kasubdis.isUnlocked ? "Kasubdis Aktif / Kunci" : "Akses Kasubdis Binproflek"}
+                  {kasubdis.isUnlocked ? "Administrator Aktif / Kunci" : "Akses Administrator"}
                 </span>
               </button>
 
@@ -1081,9 +1196,9 @@ export default function App() {
                 onClick={() => setShowUpdateChooser(true)}
                 aria-haspopup="dialog"
                 aria-expanded={showUpdateChooser}
-                className="min-h-[48px] sm:min-h-[52px] px-4 btn-level-1 cursor-pointer flex items-center gap-2 text-[15px] font-bold whitespace-nowrap shrink-0"
+                className="min-h-[48px] px-4 btn-level-1 cursor-pointer flex items-center gap-2 text-[14px] sm:text-[15px] font-bold whitespace-nowrap shrink-0"
               >
-                <Upload className="w-5 h-5 shrink-0" />
+                <Upload className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
                 <span>Update Data &amp; Regulasi</span>
                 <ChevronDown className="w-4 h-4 shrink-0" />
               </button>
@@ -1094,10 +1209,10 @@ export default function App() {
                 id="btn-logout-officer"
                 type="button"
                 onClick={() => void handleLogout()}
-                className="min-h-[52px] px-4 btn-level-2-inactive cursor-pointer flex items-center gap-2 text-[15px] font-bold whitespace-nowrap"
+                className="min-h-[48px] px-3.5 sm:px-4 btn-level-2-inactive cursor-pointer flex items-center gap-2 text-[14px] sm:text-[15px] font-bold whitespace-nowrap"
                 title="Keluar dari sistem"
               >
-                <LogOut className="w-5 h-5" />
+                <LogOut className="w-4 h-4 sm:w-5 sm:h-5" />
                 <span>Keluar</span>
               </button>
             </div>
@@ -1107,7 +1222,7 @@ export default function App() {
 
       {/* Main Body Stage */}
       <main className="flex-1 w-full max-w-[1720px] mx-auto px-3 sm:px-5 lg:px-6 py-4 space-y-4">
-        {/* Status Mode Lokal Aman & Pencarian Anti-Jepit */}
+        {/* Panel HUD Sapaan, Status Mode Lokal Aman & Pencarian Anti-Jepit */}
         <PersonnelSearchAndSync
           onSearchSubmit={handleGlobalSearchSubmit}
           onResetSearch={handleGlobalSearchReset}
@@ -1128,6 +1243,9 @@ export default function App() {
             setShowUpdateDataModal(true);
           }}
           fontScale={Number(fontScale) / 100}
+          greetingTitle={greetingText}
+          userLabel={currentUser.pangkatNama}
+          isAdminUnlocked={kasubdis.isUnlocked}
         />
 
         {/* Navigasi Tab Utama */}
@@ -1224,15 +1342,15 @@ export default function App() {
         ) : activeTab === "eksisting" ? (
           <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start animate-fade-in">
             <div className="md:col-span-7 xl:col-span-8 space-y-3 min-w-0" id="personnel-table-section">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--theme-card-border)] pb-2">
                 <div className="flex items-center gap-2">
-                  <Search className="w-5 h-5 text-sky-400" />
-                  <h2 className="text-[17px] font-extrabold text-white">
+                  <Search className="w-5 h-5 text-[var(--theme-accent-soft-text)]" />
+                  <h2 className="text-[17px] font-extrabold text-[var(--theme-text-primary)]">
                     Pencarian &amp; Data Personel
                   </h2>
                 </div>
                 {globalSearchQuery && (
-                  <span className="text-[14px] font-semibold text-sky-300">
+                  <span className="text-[14px] font-semibold text-[var(--theme-accent-soft-text)]">
                     Hasil {globalSearchMode === "nrp" ? "NRP" : "Nama"}: &ldquo;{globalSearchQuery}&rdquo;
                   </span>
                 )}
@@ -1250,9 +1368,9 @@ export default function App() {
             </div>
 
             <div className="md:col-span-5 xl:col-span-4 space-y-3 min-w-0">
-              <div className="flex items-center gap-2 border-b border-zinc-800 pb-2">
-                <BarChart3 className="w-5 h-5 text-sky-400" />
-                <h2 className="text-[17px] font-extrabold text-white">
+              <div className="flex items-center gap-2 border-b border-[var(--theme-card-border)] pb-2">
+                <BarChart3 className="w-5 h-5 text-[var(--theme-accent-soft-text)]" />
+                <h2 className="text-[17px] font-extrabold text-[var(--theme-text-primary)]">
                   Ringkasan Kekuatan
                 </h2>
               </div>
@@ -1368,7 +1486,7 @@ export default function App() {
         />
       )}
 
-      <footer className="bg-zinc-900 border-t border-zinc-800 text-zinc-400 py-5 text-center text-[14px] font-medium">
+      <footer className="theme-header border-t text-[var(--theme-text-secondary)] py-5 text-center text-[14px] font-medium">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           &copy; {new Date().getFullYear()} Mabesau · Dinas Komunikasi dan Elektronika Angkatan Udara (DISKOMLEKAU)
         </div>
