@@ -31,7 +31,6 @@ import {
   clearLocalRegulationsDB,
   enqueueOutboxMutation,
   formatIndonesianTimestamp,
-  formatSyncError,
   getOutboxCount,
   inferPersonnelCategory,
   loadLocalHubState,
@@ -44,19 +43,23 @@ import {
   touchLocalCheckTimestamp,
 } from "./utils/localHubDb";
 import {
-  SyncEndpointConfig,
-  buildSyncApiUrl,
-  getSyncEndpointConfig,
-  isEndpointUnavailableResponse,
-  resetSyncEndpointConfig,
-  saveCustomSyncEndpoint,
-  setLocalOnlySyncMode,
-} from "./utils/syncConfig";
+  clearRegulationsInFirestore,
+  deleteKaporlapFromFirestore,
+  deleteRegulationFromFirestore,
+  fetchFirestoreStatus,
+  pullSnapshotFromFirestore,
+  pushAllPersonnelToFirestore,
+  replayOutboxItemToFirestore,
+  resetCacheInFirestore,
+  restoreBackupToFirestore,
+  upsertKaporlapToFirestore,
+  upsertRegulationToFirestore,
+  upsertSinglePersonnelToFirestore,
+} from "./utils/firestoreSync";
 import {
   BarChart3,
   Search,
   RefreshCw,
-  AlertTriangle,
   Users,
   Layers,
   LogOut,
@@ -122,14 +125,9 @@ export default function App() {
   const [syncStatus, setSyncStatus] = useState<SyncConnectionStatus>("idle");
   const [syncDetail, setSyncDetail] = useState<string>("");
   const [syncNotice, setSyncNotice] = useState<SyncNoticeMessage | null>(null);
-  const [syncEndpointConfig, setSyncEndpointConfig] = useState<SyncEndpointConfig>(() =>
-    getSyncEndpointConfig()
-  );
-  const [showEndpointPanel, setShowEndpointPanel] = useState<boolean>(false);
 
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<
     "eksisting" | "kaporlap" | "regulasi" | "satuan_baru" | "pejabat_pati"
   >("eksisting");
@@ -145,13 +143,19 @@ export default function App() {
     "upload" | "single" | "backup"
   >("upload");
   const [showUpdateRegulasiModal, setShowUpdateRegulasiModal] = useState<boolean>(false);
-  const [pendingUpdateTarget, setPendingUpdateTarget] = useState<
-    "data" | "regulasi" | "sync_config" | null
-  >(null);
+  const [pendingUpdateTarget, setPendingUpdateTarget] = useState<"data" | "regulasi" | null>(
+    null
+  );
   const [searchScrollNonce, setSearchScrollNonce] = useState<number>(0);
 
   const revisionRef = useRef<number>(0);
   revisionRef.current = hubRevision;
+  const dataRef = useRef<LocalPersonnelRecord[]>([]);
+  dataRef.current = data;
+  const kaporlapRef = useRef<LocalKaporlapRecord[]>([]);
+  kaporlapRef.current = kaporlapList;
+  const regulationsRef = useRef<LocalRegulationDoc[]>([]);
+  regulationsRef.current = regulations;
   const dataCountRef = useRef<number>(0);
   dataCountRef.current = data.length;
   const syncingRef = useRef(false);
@@ -168,19 +172,17 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const openUpdateTarget = useCallback((target: "data" | "regulasi" | "sync_config") => {
+  const openUpdateTarget = useCallback((target: "data" | "regulasi") => {
     if (target === "data") {
       setUpdateDataInitialSection("upload");
       setShowUpdateDataModal(true);
-    } else if (target === "regulasi") {
-      setShowUpdateRegulasiModal(true);
     } else {
-      setShowEndpointPanel(true);
+      setShowUpdateRegulasiModal(true);
     }
   }, []);
 
   const handleSelectUpdateTarget = useCallback(
-    (target: "data" | "regulasi" | "sync_config") => {
+    (target: "data" | "regulasi") => {
       setShowUpdateChooser(false);
       if (kasubdis.isUnlocked) {
         openUpdateTarget(target);
@@ -201,11 +203,10 @@ export default function App() {
     }
   }, [pendingUpdateTarget, openUpdateTarget]);
 
-  // Kirim antrean perubahan offline ke pos pusat jika koneksi & sesi Kasubdis server tersedia
+  // Kirim antrean perubahan offline di IndexedDB ke Firebase Firestore saat online
   const flushOutboxIfPossible = useCallback(async () => {
-    if (!kasubdis.isUnlocked || kasubdis.isLocalFallback) return;
-    const cfg = getSyncEndpointConfig();
-    if (cfg.mode === "local_only") return;
+    if (!kasubdis.isUnlocked) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
 
     const localState = await loadLocalHubState();
     if (localState.outbox.length === 0) {
@@ -214,225 +215,168 @@ export default function App() {
     }
 
     for (const item of localState.outbox) {
-      try {
-        const res = await fetch(buildSyncApiUrl(item.endpoint), {
-          method: item.method,
-          headers: {
-            "Content-Type": "application/json",
-            ...kasubdis.authHeaders(),
-          },
-          body: item.body !== undefined ? JSON.stringify(item.body) : undefined,
-        });
-        const contentType = res.headers.get("content-type") || "";
-        const isJson = contentType.includes("application/json");
-        if (isEndpointUnavailableResponse(res, isJson)) {
-          break;
-        }
-        if (res.ok) {
-          await removeOutboxItem(item.id);
-        } else if (res.status === 401 || res.status === 403) {
-          break;
-        }
-      } catch {
+      const res = await replayOutboxItemToFirestore(item, {
+        personnel: dataRef.current,
+        kaporlap: kaporlapRef.current,
+        regulations: regulationsRef.current,
+      });
+      if (res.ok) {
+        await removeOutboxItem(item.id);
+      } else {
         break;
       }
     }
     setPendingOutboxCount(await getOutboxCount());
-  }, [kasubdis]);
+  }, [kasubdis.isUnlocked]);
 
-  // Sinkronisasi dengan Pos Pusat (env/config + fallback eksplisit ke Mode Lokal Aman IndexedDB)
+  // Sinkronisasi Offline-First: IndexedDB utama + Firebase Firestore (tanpa error merah besar)
   const syncWithCentralHub = useCallback(
     async (forceFull = false, initiatedByUser = false) => {
       if (syncingRef.current) return;
       syncingRef.current = true;
       setSyncing(true);
-      setError(null);
-
-      const cfg = getSyncEndpointConfig();
-      setSyncEndpointConfig(cfg);
 
       try {
-        if (cfg.mode === "local_only") {
+        const online = typeof navigator !== "undefined" ? navigator.onLine : true;
+        setIsNetworkOnline(online);
+
+        if (!online) {
           const checkedIso = await touchLocalCheckTimestamp(dataCountRef.current);
           const outboxCnt = await getOutboxCount();
           setLastCheckedAt(checkedIso);
           setPendingOutboxCount(outboxCnt);
-          setSyncStatus("endpoint_unavailable");
-          setSyncDetail("Mode Lokal Eksplisit (tanpa server sync)");
+          setSyncStatus("offline");
+          setSyncDetail("Mode Lokal Aman · Offline");
           if (initiatedByUser) {
             setSyncNotice({
               type: "info",
-              text: `Cek lokal diperbarui (${formatIndonesianTimestamp(checkedIso)}). Mode Lokal Aman aktif dengan ${dataCountRef.current} personel di IndexedDB${outboxCnt > 0 ? ` dan ${outboxCnt} antrean perubahan tersimpan` : ""}. Gunakan "Atur Endpoint Sync" atau "Ekspor/Impor Paket JSON Lokal" untuk sinkronisasi antarperangkat.`,
+              text: `Perangkat offline — Mode Lokal Aman aktif (${formatIndonesianTimestamp(checkedIso)}). ${dataCountRef.current} personel${outboxCnt > 0 ? ` dan ${outboxCnt} antrean perubahan` : ""} tersimpan aman di IndexedDB.`,
             });
           }
           return;
         }
 
-        // 1. Jika Kasubdis server aktif & ada antrean offline, kirim dulu
-        if (kasubdis.isUnlocked && !kasubdis.isLocalFallback) {
+        // 1. Jika Kasubdis aktif & ada antrean lokal di IndexedDB, kirim ke Firestore dulu
+        if (kasubdis.isUnlocked) {
           await flushOutboxIfPossible();
         }
 
-        const sinceQuery = !forceFull && revisionRef.current > 0 ? `&sinceRevision=${revisionRef.current}` : "";
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 12000);
-
-        const res = await fetch(buildSyncApiUrl(`/api/hub/snapshot?_t=${Date.now()}${sinceQuery}`), {
-          method: "GET",
-          cache: "no-store",
-          signal: controller.signal,
-          headers: {
-            Accept: "application/json",
-            "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
-          },
-        });
-        clearTimeout(timeoutId);
-
-        const contentType = res.headers.get("content-type") || "";
-        const isJson = contentType.includes("application/json");
-
-        if (isEndpointUnavailableResponse(res, isJson)) {
+        const pullRes = await pullSnapshotFromFirestore(forceFull ? 0 : revisionRef.current);
+        if (!pullRes.ok) {
           const checkedIso = await touchLocalCheckTimestamp(dataCountRef.current);
           const outboxCnt = await getOutboxCount();
-          const detailText =
-            !isJson && res.ok
-              ? "Deployment statis (tanpa server API)"
-              : `HTTP ${res.status}`;
           setLastCheckedAt(checkedIso);
           setPendingOutboxCount(outboxCnt);
-          setSyncStatus("endpoint_unavailable");
-          setSyncDetail(detailText);
+          setSyncStatus("local_fallback");
+          setSyncDetail(pullRes.reason || "Mode Lokal Aman");
           if (initiatedByUser) {
             setSyncNotice({
               type: "info",
-              text: `Cek lokal diperbarui (${formatIndonesianTimestamp(checkedIso)}). Server sync belum aktif (${detailText}) — ${dataCountRef.current} personel tetap aman di IndexedDB${outboxCnt > 0 ? ` dan ${outboxCnt} antrean perubahan tersimpan di IndexedDB` : ""}. Gunakan "Atur Endpoint Sync" atau "Ekspor/Impor Paket JSON Lokal".`,
-            });
-          }
-          return;
-        }
-
-        if (!res.ok) {
-          const checkedIso = await touchLocalCheckTimestamp(dataCountRef.current);
-          const outboxCnt = await getOutboxCount();
-          setLastCheckedAt(checkedIso);
-          setPendingOutboxCount(outboxCnt);
-          setSyncStatus("error");
-          setSyncDetail(`HTTP ${res.status}`);
-          if (initiatedByUser) {
-            setSyncNotice({
-              type: "warning",
-              text: `Server sync mengembalikan HTTP ${res.status}. Cek lokal diperbarui (${formatIndonesianTimestamp(checkedIso)}); data lokal & ${outboxCnt} antrean IndexedDB tetap aman.`,
-            });
-          }
-          return;
-        }
-
-        const payload = await res.json();
-        if (!payload?.ok) {
-          const checkedIso = await touchLocalCheckTimestamp(dataCountRef.current);
-          const errText = formatSyncError(payload?.error, "Respons tidak valid");
-          setLastCheckedAt(checkedIso);
-          setSyncStatus("error");
-          setSyncDetail(errText);
-          if (initiatedByUser) {
-            setSyncNotice({
-              type: "warning",
-              text: `Sinkronisasi gagal (${errText}). Cek lokal diperbarui (${formatIndonesianTimestamp(checkedIso)}).`,
+              text: `Mode Lokal Aman aktif — cek lokal diperbarui (${formatIndonesianTimestamp(checkedIso)}). Data ${dataCountRef.current} personel${outboxCnt > 0 ? ` & ${outboxCnt} antrean lokal` : ""} tersimpan aman di IndexedDB.`,
             });
           }
           return;
         }
 
         setIsNetworkOnline(true);
-        setSyncStatus("synced");
-        setSyncDetail("");
 
-        const syncedIso = payload.syncedAt || new Date().toISOString();
-        setLastCheckedAt(syncedIso);
+        if (!pullRes.initialized) {
+          // Firestore belum memiliki snapshot awal; jaga data lokal IndexedDB tetap utuh
+          if (kasubdis.isUnlocked && initiatedByUser && dataRef.current.length > 0) {
+            const seedRes = await restoreBackupToFirestore({
+              mode: "replace",
+              personnel: dataRef.current,
+              kaporlap: kaporlapRef.current,
+              regulations: regulationsRef.current,
+            });
+            if (seedRes.ok && seedRes.meta) {
+              setHubRevision(seedRes.meta.revision);
+              setLastSyncedAt(seedRes.meta.syncedAt);
+              setLastCheckedAt(seedRes.meta.syncedAt);
+              setSyncStatus("synced");
+              setSyncDetail("");
+              setSyncNotice({
+                type: "success",
+                text: `Database Firestore berhasil disinkronkan (${formatIndonesianTimestamp(seedRes.meta.syncedAt)} · ${dataRef.current.length} personel).`,
+              });
+              return;
+            }
+          }
 
-        if (payload.unchanged) {
-          setLastSyncedAt(syncedIso);
-          await touchLocalCheckTimestamp(dataCountRef.current, syncedIso);
+          const checkedIso = await touchLocalCheckTimestamp(dataCountRef.current);
+          setLastCheckedAt(checkedIso);
+          setSyncStatus("synced");
+          setSyncDetail("");
           if (initiatedByUser) {
-            const outboxCnt = await getOutboxCount();
             setSyncNotice({
-              type: outboxCnt > 0 && kasubdis.isLocalFallback ? "warning" : "success",
-              text:
-                outboxCnt > 0 && kasubdis.isLocalFallback
-                  ? `Server sync terhubung (${formatIndonesianTimestamp(syncedIso)}). Kunci & buka ulang Akses Kasubdis untuk mengirim ${outboxCnt} antrean perubahan IndexedDB ke server.`
-                  : `Data sudah mutakhir dengan server sync (${formatIndonesianTimestamp(syncedIso)}).`,
+              type: "info",
+              text: `Firestore terhubung (${formatIndonesianTimestamp(checkedIso)}). Data lokal (${dataCountRef.current} personel) tetap terjaga di IndexedDB.`,
             });
           }
           return;
         }
 
-        const personnelRows: LocalPersonnelRecord[] = Array.isArray(payload.personnel)
-          ? payload.personnel
-          : [];
-        const kaporlapRows: LocalKaporlapRecord[] = Array.isArray(payload.kaporlap)
-          ? payload.kaporlap
-          : [];
-        const regRows: LocalRegulationDoc[] = Array.isArray(payload.regulations)
-          ? payload.regulations
-          : [];
-        const auditRows: LocalAuditEntry[] = Array.isArray(payload.auditLog)
-          ? payload.auditLog
-          : [];
+        setSyncStatus("synced");
+        setSyncDetail("");
+        const syncedIso = pullRes.syncedAt || new Date().toISOString();
+        setLastCheckedAt(syncedIso);
 
-        setData(personnelRows);
-        setKaporlapList(kaporlapRows);
-        setRegulations(regRows);
-        setAuditLog(auditRows);
-        setHubRevision(Number(payload.revision || 1));
+        if (pullRes.unchanged) {
+          setLastSyncedAt(syncedIso);
+          await touchLocalCheckTimestamp(dataCountRef.current, syncedIso);
+          if (initiatedByUser) {
+            const outboxCnt = await getOutboxCount();
+            setSyncNotice({
+              type: "success",
+              text:
+                outboxCnt > 0
+                  ? `Firestore terhubung (${formatIndonesianTimestamp(syncedIso)}). Buka akses Kasubdis untuk menyinkronkan ${outboxCnt} antrean lokal.`
+                  : `Data IndexedDB sudah mutakhir dengan Firestore (${formatIndonesianTimestamp(syncedIso)}).`,
+            });
+          }
+          return;
+        }
+
+        const nextPersonnel =
+          pullRes.personnel.length > 0 || pullRes.revision > revisionRef.current
+            ? pullRes.personnel
+            : dataRef.current;
+
+        setData(nextPersonnel);
+        setKaporlapList(pullRes.kaporlap);
+        setRegulations(pullRes.regulations);
+        setHubRevision(pullRes.revision);
         setLastSyncedAt(syncedIso);
 
         await saveSnapshotToLocalDB({
-          personnel: personnelRows,
-          kaporlap: kaporlapRows,
-          regulations: regRows,
-          auditLog: auditRows,
-          revision: Number(payload.revision || 1),
+          personnel: nextPersonnel,
+          kaporlap: pullRes.kaporlap,
+          regulations: pullRes.regulations,
+          revision: pullRes.revision,
           syncedAt: syncedIso,
-          lastUpdatedBy: payload.lastUpdatedBy || "Pos Pusat",
+          lastUpdatedBy: pullRes.lastUpdatedBy || "Firestore",
         });
 
         if (initiatedByUser) {
-          const outboxCnt = await getOutboxCount();
           setSyncNotice({
-            type: outboxCnt > 0 && kasubdis.isLocalFallback ? "warning" : "success",
-            text:
-              outboxCnt > 0 && kasubdis.isLocalFallback
-                ? `Snapshot berhasil dimuat (${personnelRows.length} personel). Masih ada ${outboxCnt} antrean lokal di IndexedDB — buka ulang Akses Kasubdis terhadap server untuk mengunggah antrean.`
-                : `Sinkronisasi berhasil (${formatIndonesianTimestamp(syncedIso)} · ${personnelRows.length} personel).`,
+            type: "success",
+            text: `Sinkronisasi Firestore berhasil (${formatIndonesianTimestamp(syncedIso)} · ${nextPersonnel.length} personel).`,
           });
         }
-      } catch (err) {
-        // Pisahkan status jaringan nyata dari Mode Lokal Aman
+      } catch {
         const online = typeof navigator !== "undefined" ? navigator.onLine : true;
         const checkedIso = await touchLocalCheckTimestamp(dataCountRef.current);
         const outboxCnt = await getOutboxCount();
         setLastCheckedAt(checkedIso);
         setPendingOutboxCount(outboxCnt);
         setIsNetworkOnline(online);
-        if (!online) {
-          setSyncStatus("offline");
-          setSyncDetail("Jaringan terputus");
-          if (initiatedByUser) {
-            setSyncNotice({
-              type: "warning",
-              text: `Perangkat sedang offline. Cek lokal diperbarui (${formatIndonesianTimestamp(checkedIso)}); ${dataCountRef.current} personel & ${outboxCnt} antrean perubahan tetap aman di IndexedDB.`,
-            });
-          }
-        } else {
-          const errMsg = formatSyncError(err, "Server tidak terjangkau");
-          setSyncStatus("error");
-          setSyncDetail(errMsg);
-          if (initiatedByUser) {
-            setSyncNotice({
-              type: "warning",
-              text: `Server sync belum terjangkau (${errMsg}). Cek lokal diperbarui (${formatIndonesianTimestamp(checkedIso)}); data & ${outboxCnt} antrean perubahan tetap aman di IndexedDB.`,
-            });
-          }
+        setSyncStatus(online ? "local_fallback" : "offline");
+        setSyncDetail("Mode Lokal Aman");
+        if (initiatedByUser) {
+          setSyncNotice({
+            type: "info",
+            text: `Mode Lokal Aman aktif — cek lokal diperbarui (${formatIndonesianTimestamp(checkedIso)}). Data ${dataCountRef.current} personel${outboxCnt > 0 ? ` dan ${outboxCnt} antrean lokal` : ""} tersimpan aman di IndexedDB.`,
+          });
         }
       } finally {
         setPendingOutboxCount(await getOutboxCount());
@@ -441,10 +385,10 @@ export default function App() {
         setLoading(false);
       }
     },
-    [kasubdis.isUnlocked, kasubdis.isLocalFallback, flushOutboxIfPossible]
+    [kasubdis.isUnlocked, flushOutboxIfPossible]
   );
 
-  // Boot Local-First: Muat segera dari IndexedDB lalu sinkronkan delta dengan Pos Pusat
+  // Boot Local-First: Muat segera dari IndexedDB lalu sinkronkan dengan Firestore
   useEffect(() => {
     if (!currentUser) return;
     let cancelled = false;
@@ -467,6 +411,8 @@ export default function App() {
           setLoading(false);
         } else {
           setData(mockPersonnelData);
+          await saveLocalPersonnel(mockPersonnelData);
+          setLoading(false);
         }
       }
       await syncWithCentralHub(true, false);
@@ -477,50 +423,30 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser]);
 
-  // Sinkronisasi otomatis antar-APK/PWA setiap 30 detik (cek revision ringan)
+  // Sinkronisasi otomatis antar-perangkat setiap 45 detik (1 read ringan pada hub_state)
   useEffect(() => {
     if (!currentUser) return;
     const interval = window.setInterval(async () => {
-      const cfg = getSyncEndpointConfig();
-      if (cfg.mode === "local_only") {
-        setSyncStatus("endpoint_unavailable");
-        return;
-      }
       if (typeof navigator !== "undefined" && !navigator.onLine) {
         setIsNetworkOnline(false);
         setSyncStatus("offline");
         return;
       }
-      try {
-        const res = await fetch(buildSyncApiUrl(`/api/hub/status?_t=${Date.now()}`), {
-          cache: "no-store",
-        });
-        const contentType = res.headers.get("content-type") || "";
-        const isJson = contentType.includes("application/json");
-        if (isEndpointUnavailableResponse(res, isJson)) {
-          setSyncStatus("endpoint_unavailable");
-          setSyncDetail(!isJson && res.ok ? "Deployment statis (tanpa server API)" : `HTTP ${res.status}`);
-          return;
-        }
-        if (!res.ok) {
-          setSyncStatus("error");
-          setSyncDetail(`HTTP ${res.status}`);
-          return;
-        }
-        const status = await res.json();
-        setIsNetworkOnline(true);
-        setSyncStatus("synced");
-        setSyncDetail("");
-        if (status?.ok && Number(status.revision) > revisionRef.current) {
-          await syncWithCentralHub(false, false);
-        }
-      } catch {
+      const status = await fetchFirestoreStatus();
+      if (!status.ok) {
         const online = typeof navigator !== "undefined" ? navigator.onLine : true;
         setIsNetworkOnline(online);
-        setSyncStatus(online ? "error" : "offline");
-        setSyncDetail(online ? "Server tidak terjangkau" : "Jaringan terputus");
+        setSyncStatus(online ? "local_fallback" : "offline");
+        setSyncDetail("Mode Lokal Aman");
+        return;
       }
-    }, 30 * 1000);
+      setIsNetworkOnline(true);
+      setSyncStatus("synced");
+      setSyncDetail("");
+      if (status.initialized && Number(status.revision || 0) > revisionRef.current) {
+        await syncWithCentralHub(false, false);
+      }
+    }, 45 * 1000);
     return () => window.clearInterval(interval);
   }, [currentUser, syncWithCentralHub]);
 
@@ -529,12 +455,12 @@ export default function App() {
     if (!currentUser) return;
     const onOnline = () => {
       setIsNetworkOnline(true);
-      void syncWithCentralHub(false);
+      void syncWithCentralHub(false, false);
     };
     const onOffline = () => {
       setIsNetworkOnline(false);
       setSyncStatus("offline");
-      setSyncDetail("Jaringan terputus");
+      setSyncDetail("Mode Lokal Aman · Offline");
     };
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
@@ -545,10 +471,10 @@ export default function App() {
   }, [currentUser, syncWithCentralHub]);
 
   useEffect(() => {
-    if (kasubdis.isUnlocked && !kasubdis.isLocalFallback && pendingOutboxCount > 0) {
-      void flushOutboxIfPossible().then(() => syncWithCentralHub(false));
+    if (kasubdis.isUnlocked && pendingOutboxCount > 0) {
+      void flushOutboxIfPossible().then(() => syncWithCentralHub(false, false));
     }
-  }, [kasubdis.isUnlocked, kasubdis.isLocalFallback, pendingOutboxCount, flushOutboxIfPossible, syncWithCentralHub]);
+  }, [kasubdis.isUnlocked, pendingOutboxCount, flushOutboxIfPossible, syncWithCentralHub]);
 
   const handleGlobalSearchSubmit = useCallback(
     (mode: SearchMode, query: string) => {
@@ -583,6 +509,8 @@ export default function App() {
       // Perbarui IndexedDB lokal lebih dulu agar langsung terasa cepat
       const now = new Date().toISOString();
       const map = new Map<string, LocalPersonnelRecord>();
+      let addedCount = 0;
+      let updatedCount = 0;
       for (const p of data) {
         const cat = p.kategori || inferPersonnelCategory(p.PANGKAT);
         if (params.mode === "replace" && cat === params.category) continue;
@@ -590,6 +518,8 @@ export default function App() {
       }
       for (const rec of params.records) {
         const existing = map.get(rec.NRP);
+        if (existing) updatedCount += 1;
+        else addedCount += 1;
         map.set(rec.NRP, {
           ...(existing || {}),
           ...rec,
@@ -602,63 +532,37 @@ export default function App() {
       setData(nextLocal);
       await saveLocalPersonnel(nextLocal);
 
-      const cfg = getSyncEndpointConfig();
-      const queueLocally = async (reason: string) => {
+      const pushRes = await pushAllPersonnelToFirestore(nextLocal, "Kasubdis Binproflek");
+      if (!pushRes.ok) {
         await enqueueOutboxMutation({
-          endpoint: "/api/hub/personnel/import",
-          method: "POST",
-          body: params,
+          op: "personnel_import",
+          body: { category: params.category, mode: params.mode, count: params.records.length },
           summary: `Impor ${params.category} (${params.records.length} baris)`,
         });
         setPendingOutboxCount(await getOutboxCount());
         setLastCheckedAt(await touchLocalCheckTimestamp(nextLocal.length));
+        setSyncStatus(
+          typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "local_fallback"
+        );
         return {
           ok: true,
-          summary: `Tersimpan di perangkat lokal (${params.records.length} baris, Kaporlap terjaga) dan masuk antrean IndexedDB · ${reason}`,
+          summary: `Tersimpan di Mode Lokal Aman (IndexedDB: ${params.records.length} baris, Kaporlap terjaga) & masuk antrean lokal untuk sinkronisasi Firestore.`,
         };
+      }
+
+      if (pushRes.meta) {
+        setHubRevision(pushRes.meta.revision);
+        setLastSyncedAt(pushRes.meta.syncedAt);
+        setLastCheckedAt(pushRes.meta.syncedAt);
+        await touchLocalCheckTimestamp(nextLocal.length, pushRes.meta.syncedAt);
+      }
+      setSyncStatus("synced");
+      return {
+        ok: true,
+        summary: `Berhasil: +${addedCount} baru, ${updatedCount} diperbarui (Kaporlap tetap terjaga) · Tersinkron ke Firebase Firestore.`,
       };
-
-      if (kasubdis.isLocalFallback || cfg.mode === "local_only") {
-        setSyncStatus("endpoint_unavailable");
-        return await queueLocally("Mode Lokal Aman (tanpa server sync).");
-      }
-
-      // Kirim ke Pos Sinkronisasi Pusat (atau antrekan ke outbox jika offline/server nonaktif)
-      try {
-        const res = await fetch(buildSyncApiUrl("/api/hub/personnel/import"), {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...kasubdis.authHeaders(),
-          },
-          body: JSON.stringify(params),
-        });
-        const contentType = res.headers.get("content-type") || "";
-        const isJson = contentType.includes("application/json");
-        if (isEndpointUnavailableResponse(res, isJson)) {
-          setSyncStatus("endpoint_unavailable");
-          return await queueLocally(`Mode Lokal Aman (HTTP ${res.status}).`);
-        }
-        const payload = isJson ? await res.json().catch(() => null) : null;
-        if (!res.ok || !payload?.ok) {
-          if (res.status === 401 || res.status === 403) {
-            await kasubdis.lock(true);
-            return { ok: false, error: formatSyncError(payload?.error, "Sesi Kasubdis telah berakhir.") };
-          }
-          throw new Error(formatSyncError(payload?.error, "Gagal menyinkronkan impor ke pos pusat."));
-        }
-        await syncWithCentralHub(true, false);
-        return {
-          ok: true,
-          summary: `Berhasil: +${payload.added} baru, ${payload.updated} diperbarui (Kaporlap tetap terjaga) · Tersinkron ke seluruh perangkat.`,
-        };
-      } catch {
-        setIsNetworkOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
-        setSyncStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
-        return await queueLocally("Akan disinkronkan otomatis saat server & koneksi tersedia.");
-      }
     },
-    [data, kasubdis, syncWithCentralHub]
+    [data, kasubdis.isUnlocked]
   );
 
   const handleSaveSinglePersonnel = useCallback(
@@ -682,59 +586,37 @@ export default function App() {
       setData(nextList);
       await saveLocalPersonnel(nextList);
 
-      const cfg = getSyncEndpointConfig();
-      const queueLocally = async (note: string) => {
+      const fsRes = await upsertSinglePersonnelToFirestore(nextRec, nextList);
+      if (!fsRes.ok) {
         await enqueueOutboxMutation({
-          endpoint: `/api/hub/personnel/${encodeURIComponent(nrp)}`,
-          method: "PUT",
+          op: "personnel_upsert",
           body: nextRec,
           summary: `Edit personel NRP ${nrp}`,
         });
         setPendingOutboxCount(await getOutboxCount());
         setLastCheckedAt(await touchLocalCheckTimestamp(nextList.length));
+        setSyncStatus(
+          typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "local_fallback"
+        );
         return {
           ok: true,
-          summary: `Data ${nextRec.PANGKAT} ${nextRec.NAMA} (NRP ${nrp}) disimpan di IndexedDB & masuk antrean lokal · ${note}`,
+          summary: `Data ${nextRec.PANGKAT} ${nextRec.NAMA} (NRP ${nrp}) disimpan di Mode Lokal Aman (IndexedDB) & masuk antrean lokal.`,
         };
+      }
+
+      if (fsRes.meta) {
+        setHubRevision(fsRes.meta.revision);
+        setLastSyncedAt(fsRes.meta.syncedAt);
+        setLastCheckedAt(fsRes.meta.syncedAt);
+        await touchLocalCheckTimestamp(nextList.length, fsRes.meta.syncedAt);
+      }
+      setSyncStatus("synced");
+      return {
+        ok: true,
+        summary: `Data ${nextRec.PANGKAT} ${nextRec.NAMA} (NRP ${nrp}) disimpan & disinkronkan ke Firestore.`,
       };
-
-      if (kasubdis.isLocalFallback || cfg.mode === "local_only") {
-        setSyncStatus("endpoint_unavailable");
-        return await queueLocally("Mode Lokal Aman.");
-      }
-
-      try {
-        const res = await fetch(buildSyncApiUrl(`/api/hub/personnel/${encodeURIComponent(nrp)}`), {
-          method: "PUT",
-          headers: {
-            "Content-Type": "application/json",
-            ...kasubdis.authHeaders(),
-          },
-          body: JSON.stringify(nextRec),
-        });
-        const contentType = res.headers.get("content-type") || "";
-        const isJson = contentType.includes("application/json");
-        if (isEndpointUnavailableResponse(res, isJson)) {
-          setSyncStatus("endpoint_unavailable");
-          return await queueLocally(`Mode Lokal Aman (HTTP ${res.status}).`);
-        }
-        const payload = isJson ? await res.json().catch(() => null) : null;
-        if (!res.ok || !payload?.ok) {
-          if (res.status === 401 || res.status === 403) {
-            await kasubdis.lock(true);
-            return { ok: false, error: formatSyncError(payload?.error, "Sesi Kasubdis telah berakhir.") };
-          }
-          throw new Error(formatSyncError(payload?.error));
-        }
-        await syncWithCentralHub(true, false);
-        return { ok: true, summary: `Data ${nextRec.PANGKAT} ${nextRec.NAMA} (NRP ${nrp}) disimpan & disinkronkan.` };
-      } catch {
-        setIsNetworkOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
-        setSyncStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
-        return await queueLocally("Menunggu koneksi & server sync.");
-      }
     },
-    [data, kasubdis, syncWithCentralHub]
+    [data, kasubdis.isUnlocked]
   );
 
   const handleSaveKaporlap = useCallback(
@@ -751,56 +633,31 @@ export default function App() {
       setKaporlapList(nextList);
       await saveLocalKaporlap(nextList);
 
-      const cfg = getSyncEndpointConfig();
-      const queueLocally = async () => {
+      const fsRes = await upsertKaporlapToFirestore(nextItem, nextList.length);
+      if (!fsRes.ok) {
         await enqueueOutboxMutation({
-          endpoint: `/api/hub/kaporlap/${encodeURIComponent(record.nrp)}`,
-          method: "PUT",
+          op: "kaporlap_upsert",
           body: nextItem,
           summary: `Kaporlap NRP ${record.nrp}`,
         });
         setPendingOutboxCount(await getOutboxCount());
         setLastCheckedAt(await touchLocalCheckTimestamp(dataCountRef.current));
+        setSyncStatus(
+          typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "local_fallback"
+        );
         return { ok: true };
-      };
-
-      if (kasubdis.isLocalFallback || cfg.mode === "local_only") {
-        setSyncStatus("endpoint_unavailable");
-        return await queueLocally();
       }
 
-      try {
-        const res = await fetch(buildSyncApiUrl(`/api/hub/kaporlap/${encodeURIComponent(record.nrp)}`), {
-          method: "PUT",
-          headers: {
-            "Content-Type": "application/json",
-            ...kasubdis.authHeaders(),
-          },
-          body: JSON.stringify(nextItem),
-        });
-        const contentType = res.headers.get("content-type") || "";
-        const isJson = contentType.includes("application/json");
-        if (isEndpointUnavailableResponse(res, isJson)) {
-          setSyncStatus("endpoint_unavailable");
-          return await queueLocally();
-        }
-        const payload = isJson ? await res.json().catch(() => null) : null;
-        if (!res.ok || !payload?.ok) {
-          if (res.status === 401 || res.status === 403) {
-            await kasubdis.lock(true);
-            return { ok: false, error: formatSyncError(payload?.error, "Sesi Kasubdis telah berakhir.") };
-          }
-          throw new Error(formatSyncError(payload?.error));
-        }
-        await syncWithCentralHub(true, false);
-        return { ok: true };
-      } catch {
-        setIsNetworkOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
-        setSyncStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
-        return await queueLocally();
+      if (fsRes.meta) {
+        setHubRevision(fsRes.meta.revision);
+        setLastSyncedAt(fsRes.meta.syncedAt);
+        setLastCheckedAt(fsRes.meta.syncedAt);
+        await touchLocalCheckTimestamp(dataCountRef.current, fsRes.meta.syncedAt);
       }
+      setSyncStatus("synced");
+      return { ok: true };
     },
-    [kasubdis, kaporlapList, syncWithCentralHub]
+    [kasubdis.isUnlocked, kaporlapList]
   );
 
   const handleDeleteKaporlap = useCallback(
@@ -812,47 +669,31 @@ export default function App() {
       setKaporlapList(nextList);
       await saveLocalKaporlap(nextList);
 
-      const cfg = getSyncEndpointConfig();
-      const queueLocally = async () => {
+      const fsRes = await deleteKaporlapFromFirestore(nrp, nextList.length);
+      if (!fsRes.ok) {
         await enqueueOutboxMutation({
-          endpoint: `/api/hub/kaporlap/${encodeURIComponent(nrp)}`,
-          method: "DELETE",
+          op: "kaporlap_delete",
+          body: { nrp },
           summary: `Hapus Kaporlap NRP ${nrp}`,
         });
         setPendingOutboxCount(await getOutboxCount());
         setLastCheckedAt(await touchLocalCheckTimestamp(dataCountRef.current));
+        setSyncStatus(
+          typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "local_fallback"
+        );
         return { ok: true };
-      };
-
-      if (kasubdis.isLocalFallback || cfg.mode === "local_only") {
-        setSyncStatus("endpoint_unavailable");
-        return await queueLocally();
       }
 
-      try {
-        const res = await fetch(buildSyncApiUrl(`/api/hub/kaporlap/${encodeURIComponent(nrp)}`), {
-          method: "DELETE",
-          headers: { ...kasubdis.authHeaders() },
-        });
-        const contentType = res.headers.get("content-type") || "";
-        const isJson = contentType.includes("application/json");
-        if (isEndpointUnavailableResponse(res, isJson)) {
-          setSyncStatus("endpoint_unavailable");
-          return await queueLocally();
-        }
-        if (res.status === 401 || res.status === 403) {
-          await kasubdis.lock(true);
-          return { ok: false, error: "Sesi Kasubdis telah berakhir." };
-        }
-        if (res.ok) await syncWithCentralHub(true, false);
-        return { ok: true };
-      } catch {
-        setIsNetworkOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
-        setSyncStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
-        return await queueLocally();
+      if (fsRes.meta) {
+        setHubRevision(fsRes.meta.revision);
+        setLastSyncedAt(fsRes.meta.syncedAt);
+        setLastCheckedAt(fsRes.meta.syncedAt);
+        await touchLocalCheckTimestamp(dataCountRef.current, fsRes.meta.syncedAt);
       }
+      setSyncStatus("synced");
+      return { ok: true };
     },
-    [kasubdis, kaporlapList, syncWithCentralHub]
+    [kasubdis.isUnlocked, kaporlapList]
   );
 
   const handleSaveRegulation = useCallback(
@@ -861,93 +702,65 @@ export default function App() {
         return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
       }
 
-      const saveLocalFallback = async (queueToOutbox: boolean) => {
-        const now = new Date().toISOString();
-        const fallbackId =
-          doc.id ||
-          `reg-${String(doc.nomorDokumen || Date.now()).toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
-        const localDoc: LocalRegulationDoc = {
-          id: fallbackId,
-          jenis: doc.jenis || "Peraturan",
-          nomorDokumen: doc.nomorDokumen || "",
-          judul: doc.judul || "",
-          tanggalTerbit: doc.tanggalTerbit || now.slice(0, 10),
-          effectiveDate: doc.effectiveDate || doc.tanggalTerbit || now.slice(0, 10),
-          tahun: doc.tahun || new Date().getFullYear(),
-          status: doc.status || "Berlaku",
-          version: doc.version || 1,
-          ringkasan: doc.ringkasan || "",
-          lampiranNama: doc.lampiranNama,
-          lampiranUrl: doc.lampiranUrl,
-          lampiranText: doc.lampiranText,
-          lampiranDataUrl: doc.lampiranDataUrl,
-          replacedById: doc.replacedById,
-          isSeedData: false,
-          updatedAt: now,
-          updatedBy: "Kasubdis Binproflek",
-        };
-        const updatedList = regulations.map((r) =>
-          doc.replaceOldId && r.id === doc.replaceOldId
-            ? { ...r, status: "Dicabut" as const, replacedById: fallbackId, updatedAt: now }
-            : r
-        );
-        const merged = [localDoc, ...updatedList.filter((r) => r.id !== fallbackId)];
-        setRegulations(merged);
-        await saveLocalRegulations(merged);
-        if (queueToOutbox) {
-          await enqueueOutboxMutation({
-            endpoint: doc.id ? `/api/hub/regulations/${encodeURIComponent(doc.id)}` : "/api/hub/regulations",
-            method: doc.id ? "PUT" : "POST",
-            body: doc,
-            summary: `Regulasi ${doc.nomorDokumen}`,
-          });
-          setPendingOutboxCount(await getOutboxCount());
-        }
-        setLastCheckedAt(await touchLocalCheckTimestamp(dataCountRef.current));
-        return { ok: true };
+      const now = new Date().toISOString();
+      const fallbackId =
+        doc.id ||
+        `reg-${String(doc.nomorDokumen || Date.now()).toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+      const localDoc: LocalRegulationDoc = {
+        id: fallbackId,
+        jenis: doc.jenis || "Peraturan",
+        nomorDokumen: doc.nomorDokumen || "",
+        judul: doc.judul || "",
+        tanggalTerbit: doc.tanggalTerbit || now.slice(0, 10),
+        effectiveDate: doc.effectiveDate || doc.tanggalTerbit || now.slice(0, 10),
+        tahun: doc.tahun || new Date().getFullYear(),
+        status: doc.status || "Berlaku",
+        version: doc.version || 1,
+        ringkasan: doc.ringkasan || "",
+        lampiranNama: doc.lampiranNama,
+        lampiranUrl: doc.lampiranUrl,
+        lampiranText: doc.lampiranText,
+        lampiranMime: doc.lampiranMime,
+        lampiranDataUrl: doc.lampiranDataUrl,
+        replacedById: doc.replacedById,
+        isSeedData: false,
+        updatedAt: now,
+        updatedBy: "Kasubdis Binproflek",
       };
+      const updatedList = regulations.map((r) =>
+        doc.replaceOldId && r.id === doc.replaceOldId
+          ? { ...r, status: "Dicabut" as const, replacedById: fallbackId, updatedAt: now }
+          : r
+      );
+      const merged = [localDoc, ...updatedList.filter((r) => r.id !== fallbackId)];
+      setRegulations(merged);
+      await saveLocalRegulations(merged);
 
-      const cfg = getSyncEndpointConfig();
-      if (kasubdis.isLocalFallback || cfg.mode === "local_only") {
-        setSyncStatus("endpoint_unavailable");
-        return await saveLocalFallback(true);
-      }
-
-      try {
-        const method = doc.id ? "PUT" : "POST";
-        const endpoint = doc.id
-          ? `/api/hub/regulations/${encodeURIComponent(doc.id)}`
-          : "/api/hub/regulations";
-        const res = await fetch(buildSyncApiUrl(endpoint), {
-          method,
-          headers: {
-            "Content-Type": "application/json",
-            ...kasubdis.authHeaders(),
-          },
-          body: JSON.stringify(doc),
+      const fsRes = await upsertRegulationToFirestore(localDoc, doc.replaceOldId, merged.length);
+      if (!fsRes.ok) {
+        await enqueueOutboxMutation({
+          op: "regulation_upsert",
+          body: { ...localDoc, replaceOldId: doc.replaceOldId },
+          summary: `Regulasi ${localDoc.nomorDokumen}`,
         });
-        const contentType = res.headers.get("content-type") || "";
-        const isJson = contentType.includes("application/json");
-        if (isEndpointUnavailableResponse(res, isJson)) {
-          setSyncStatus("endpoint_unavailable");
-          return await saveLocalFallback(true);
-        }
-        const payload = isJson ? await res.json().catch(() => null) : null;
-        if (!res.ok || !payload?.ok) {
-          if (res.status === 401 || res.status === 403) {
-            await kasubdis.lock(true);
-          }
-          return { ok: false, error: formatSyncError(payload?.error, "Gagal menyimpan regulasi.") };
-        }
-        await syncWithCentralHub(true, false);
+        setPendingOutboxCount(await getOutboxCount());
+        setLastCheckedAt(await touchLocalCheckTimestamp(dataCountRef.current));
+        setSyncStatus(
+          typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "local_fallback"
+        );
         return { ok: true };
-      } catch {
-        setIsNetworkOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
-        setSyncStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
-        return await saveLocalFallback(true);
       }
+
+      if (fsRes.meta) {
+        setHubRevision(fsRes.meta.revision);
+        setLastSyncedAt(fsRes.meta.syncedAt);
+        setLastCheckedAt(fsRes.meta.syncedAt);
+        await touchLocalCheckTimestamp(dataCountRef.current, fsRes.meta.syncedAt);
+      }
+      setSyncStatus("synced");
+      return { ok: true };
     },
-    [kasubdis, regulations, syncWithCentralHub]
+    [kasubdis.isUnlocked, regulations]
   );
 
   const handleDeleteRegulation = useCallback(
@@ -959,46 +772,31 @@ export default function App() {
       setRegulations(nextList);
       await saveLocalRegulations(nextList);
 
-      const cfg = getSyncEndpointConfig();
-      const queueLocally = async () => {
+      const fsRes = await deleteRegulationFromFirestore(id, nextList.length);
+      if (!fsRes.ok) {
         await enqueueOutboxMutation({
-          endpoint: `/api/hub/regulations/${encodeURIComponent(id)}`,
-          method: "DELETE",
+          op: "regulation_delete",
+          body: { id },
           summary: `Hapus regulasi ${id}`,
         });
         setPendingOutboxCount(await getOutboxCount());
         setLastCheckedAt(await touchLocalCheckTimestamp(dataCountRef.current));
+        setSyncStatus(
+          typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "local_fallback"
+        );
         return { ok: true };
-      };
+      }
 
-      if (kasubdis.isLocalFallback || cfg.mode === "local_only") {
-        setSyncStatus("endpoint_unavailable");
-        return await queueLocally();
+      if (fsRes.meta) {
+        setHubRevision(fsRes.meta.revision);
+        setLastSyncedAt(fsRes.meta.syncedAt);
+        setLastCheckedAt(fsRes.meta.syncedAt);
+        await touchLocalCheckTimestamp(dataCountRef.current, fsRes.meta.syncedAt);
       }
-      try {
-        const res = await fetch(buildSyncApiUrl(`/api/hub/regulations/${encodeURIComponent(id)}`), {
-          method: "DELETE",
-          headers: { ...kasubdis.authHeaders() },
-        });
-        const contentType = res.headers.get("content-type") || "";
-        const isJson = contentType.includes("application/json");
-        if (isEndpointUnavailableResponse(res, isJson)) {
-          setSyncStatus("endpoint_unavailable");
-          return await queueLocally();
-        }
-        if (res.status === 401 || res.status === 403) {
-          await kasubdis.lock(true);
-          return { ok: false, error: "Sesi Kasubdis telah berakhir." };
-        }
-        if (res.ok) await syncWithCentralHub(true, false);
-        return { ok: true };
-      } catch {
-        setIsNetworkOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
-        setSyncStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
-        return await queueLocally();
-      }
+      setSyncStatus("synced");
+      return { ok: true };
     },
-    [kasubdis, regulations, syncWithCentralHub]
+    [kasubdis.isUnlocked, regulations]
   );
 
   const handleBuildBackup = useCallback((): BackupPackageV1 => {
@@ -1018,87 +816,86 @@ export default function App() {
       if (!kasubdis.isUnlocked) {
         return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
       }
-      const restoreLocally = async () => {
-        if (pkg.personnel.length > 0) {
-          setData(pkg.personnel);
-          await saveLocalPersonnel(pkg.personnel);
-        }
-        if (pkg.kaporlap.length > 0) {
-          setKaporlapList(pkg.kaporlap);
-          await saveLocalKaporlap(pkg.kaporlap);
-        }
-        if (pkg.regulations.length > 0) {
-          setRegulations(pkg.regulations);
-          await saveLocalRegulations(pkg.regulations);
-        }
-      };
 
-      const queueRestore = async (note: string) => {
-        await restoreLocally();
+      let finalPersonnel = data;
+      if (pkg.personnel.length > 0 || mode === "replace") {
+        if (mode === "replace") {
+          finalPersonnel = pkg.personnel;
+        } else {
+          const map = new Map<string, LocalPersonnelRecord>();
+          for (const p of data) map.set(p.NRP, p);
+          for (const p of pkg.personnel) map.set(p.NRP, p);
+          finalPersonnel = Array.from(map.values());
+        }
+        setData(finalPersonnel);
+        await saveLocalPersonnel(finalPersonnel);
+      }
+
+      let finalKaporlap = kaporlapList;
+      if (pkg.kaporlap.length > 0 || mode === "replace") {
+        if (mode === "replace") {
+          finalKaporlap = pkg.kaporlap;
+        } else {
+          const map = new Map<string, LocalKaporlapRecord>();
+          for (const k of kaporlapList) map.set(k.nrp, k);
+          for (const k of pkg.kaporlap) map.set(k.nrp, k);
+          finalKaporlap = Array.from(map.values());
+        }
+        setKaporlapList(finalKaporlap);
+        await saveLocalKaporlap(finalKaporlap);
+      }
+
+      let finalRegs = regulations;
+      if (pkg.regulations.length > 0 || mode === "replace") {
+        if (mode === "replace") {
+          finalRegs = pkg.regulations;
+        } else {
+          const map = new Map<string, LocalRegulationDoc>();
+          for (const r of regulations) map.set(r.id, r);
+          for (const r of pkg.regulations) map.set(r.id, r);
+          finalRegs = Array.from(map.values());
+        }
+        setRegulations(finalRegs);
+        await saveLocalRegulations(finalRegs);
+      }
+
+      const fsRes = await restoreBackupToFirestore({
+        mode,
+        personnel: finalPersonnel,
+        kaporlap: finalKaporlap,
+        regulations: finalRegs,
+      });
+
+      if (!fsRes.ok) {
         await enqueueOutboxMutation({
-          endpoint: "/api/hub/restore",
-          method: "POST",
-          body: {
-            mode,
-            personnel: pkg.personnel,
-            kaporlap: pkg.kaporlap,
-            regulations: pkg.regulations,
-          },
+          op: "restore_backup",
+          body: { mode },
           summary: `Restore backup (${mode})`,
         });
         setPendingOutboxCount(await getOutboxCount());
-        setLastCheckedAt(await touchLocalCheckTimestamp(pkg.personnel.length || dataCountRef.current));
+        setLastCheckedAt(await touchLocalCheckTimestamp(finalPersonnel.length));
+        setSyncStatus(
+          typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "local_fallback"
+        );
         return {
           ok: true,
-          summary: `Backup dipulihkan ke IndexedDB (${pkg.personnel.length} personel, ${pkg.kaporlap.length} Kaporlap, ${pkg.regulations.length} regulasi) & masuk antrean lokal · ${note}`,
+          summary: `Backup dipulihkan ke Mode Lokal Aman IndexedDB (${pkg.personnel.length} personel, ${pkg.kaporlap.length} Kaporlap, ${pkg.regulations.length} regulasi) & masuk antrean lokal.`,
         };
+      }
+
+      if (fsRes.meta) {
+        setHubRevision(fsRes.meta.revision);
+        setLastSyncedAt(fsRes.meta.syncedAt);
+        setLastCheckedAt(fsRes.meta.syncedAt);
+        await touchLocalCheckTimestamp(finalPersonnel.length, fsRes.meta.syncedAt);
+      }
+      setSyncStatus("synced");
+      return {
+        ok: true,
+        summary: `Backup berhasil dipulihkan & disinkronkan ke Firestore (${pkg.personnel.length} personel, ${pkg.kaporlap.length} Kaporlap, ${pkg.regulations.length} regulasi).`,
       };
-
-      const cfg = getSyncEndpointConfig();
-      if (kasubdis.isLocalFallback || cfg.mode === "local_only") {
-        setSyncStatus("endpoint_unavailable");
-        return await queueRestore("Mode Lokal Aman.");
-      }
-
-      try {
-        const res = await fetch(buildSyncApiUrl("/api/hub/restore"), {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...kasubdis.authHeaders(),
-          },
-          body: JSON.stringify({
-            mode,
-            personnel: pkg.personnel,
-            kaporlap: pkg.kaporlap,
-            regulations: pkg.regulations,
-          }),
-        });
-        const contentType = res.headers.get("content-type") || "";
-        const isJson = contentType.includes("application/json");
-        if (isEndpointUnavailableResponse(res, isJson)) {
-          setSyncStatus("endpoint_unavailable");
-          return await queueRestore(`Mode Lokal Aman (HTTP ${res.status}).`);
-        }
-        const payload = isJson ? await res.json().catch(() => null) : null;
-        if (!res.ok || !payload?.ok) {
-          if (res.status === 401 || res.status === 403) {
-            await kasubdis.lock(true);
-          }
-          return { ok: false, error: formatSyncError(payload?.error, "Gagal memulihkan backup.") };
-        }
-        await syncWithCentralHub(true, false);
-        return {
-          ok: true,
-          summary: `Backup berhasil dipulihkan (${payload.restored?.personnel || 0} personel, ${payload.restored?.kaporlap || 0} Kaporlap, ${payload.restored?.regulations || 0} regulasi).`,
-        };
-      } catch {
-        setIsNetworkOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
-        setSyncStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
-        return await queueRestore("Menunggu koneksi & server sync.");
-      }
     },
-    [kasubdis, syncWithCentralHub]
+    [kasubdis.isUnlocked, data, kaporlapList, regulations]
   );
 
   const handleClearRegulations = useCallback(async () => {
@@ -1107,63 +904,39 @@ export default function App() {
     }
 
     const removed = regulations.length;
-    const queueClearLocally = async (note: string) => {
-      setRegulations([]);
-      await clearLocalRegulationsDB();
+    setRegulations([]);
+    await clearLocalRegulationsDB();
+
+    const fsRes = await clearRegulationsInFirestore();
+    if (!fsRes.ok) {
       await enqueueOutboxMutation({
-        endpoint: "/api/hub/regulations/clear",
-        method: "POST",
+        op: "regulations_clear",
         body: {},
         summary: "Kosongkan pustaka regulasi",
       });
       setPendingOutboxCount(await getOutboxCount());
       setLastCheckedAt(await touchLocalCheckTimestamp(dataCountRef.current));
+      setSyncStatus(
+        typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "local_fallback"
+      );
       return {
         ok: true,
-        summary: `Pustaka regulasi lokal dikosongkan (${removed} dokumen). Master Personel & Kaporlap tetap aman · ${note}`,
+        summary: `Pustaka regulasi lokal dikosongkan (${removed} dokumen). Master Personel & Kaporlap tetap aman · Mode Lokal Aman (antrean lokal).`,
       };
+    }
+
+    if (fsRes.meta) {
+      setHubRevision(fsRes.meta.revision);
+      setLastSyncedAt(fsRes.meta.syncedAt);
+      setLastCheckedAt(fsRes.meta.syncedAt);
+      await touchLocalCheckTimestamp(dataCountRef.current, fsRes.meta.syncedAt);
+    }
+    setSyncStatus("synced");
+    return {
+      ok: true,
+      summary: `Pustaka regulasi dikosongkan (${removed} dokumen) & disinkronkan ke Firestore. Master Personel & Kaporlap tetap aman.`,
     };
-
-    const cfg = getSyncEndpointConfig();
-    if (kasubdis.isLocalFallback || cfg.mode === "local_only") {
-      setSyncStatus("endpoint_unavailable");
-      return await queueClearLocally("Mode Lokal Aman.");
-    }
-
-    try {
-      const res = await fetch(buildSyncApiUrl("/api/hub/regulations/clear"), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...kasubdis.authHeaders(),
-        },
-      });
-      const contentType = res.headers.get("content-type") || "";
-      const isJson = contentType.includes("application/json");
-      if (isEndpointUnavailableResponse(res, isJson)) {
-        setSyncStatus("endpoint_unavailable");
-        return await queueClearLocally(`Mode Lokal Aman (HTTP ${res.status}).`);
-      }
-      const payload = isJson ? await res.json().catch(() => null) : null;
-      if (!res.ok || !payload?.ok) {
-        if (res.status === 401 || res.status === 403) {
-          await kasubdis.lock(true);
-        }
-        return { ok: false, error: formatSyncError(payload?.error, "Gagal mengosongkan pustaka regulasi.") };
-      }
-      setRegulations([]);
-      await clearLocalRegulationsDB();
-      await syncWithCentralHub(true, false);
-      return {
-        ok: true,
-        summary: `Pustaka regulasi dikosongkan (${payload.cleared ?? 0} dokumen dihapus). Master Personel & Kaporlap tetap aman.`,
-      };
-    } catch {
-      setIsNetworkOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
-      setSyncStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
-      return await queueClearLocally("Masuk antrean IndexedDB untuk disinkronkan.");
-    }
-  }, [kasubdis, regulations.length, syncWithCentralHub]);
+  }, [kasubdis.isUnlocked, regulations.length]);
 
   const handleResetLocalCache = useCallback(
     async (options: { includePersonnelAndKaporlap: boolean }) => {
@@ -1172,28 +945,32 @@ export default function App() {
       }
       const includeMaster = options.includePersonnelAndKaporlap === true;
 
-      const applyLocalReset = async () => {
-        await resetLocalCacheDB({
-          clearRegulations: true,
-          clearOutbox: true,
-          clearAudit: true,
-          clearPersonnel: includeMaster,
-          clearKaporlap: includeMaster,
-        });
-        setRegulations([]);
-        setAuditLog([]);
-        setPendingOutboxCount(0);
-        if (includeMaster) {
-          setData([]);
-          setKaporlapList([]);
-        }
-        setLastCheckedAt(await touchLocalCheckTimestamp(includeMaster ? 0 : dataCountRef.current));
-      };
+      await resetLocalCacheDB({
+        clearRegulations: true,
+        clearOutbox: true,
+        clearAudit: true,
+        clearPersonnel: includeMaster,
+        clearKaporlap: includeMaster,
+      });
+      setRegulations([]);
+      setAuditLog([]);
+      setPendingOutboxCount(0);
+      if (includeMaster) {
+        setData([]);
+        setKaporlapList([]);
+      }
+      setLastCheckedAt(await touchLocalCheckTimestamp(includeMaster ? 0 : dataCountRef.current));
 
-      const cfg = getSyncEndpointConfig();
-      if (kasubdis.isLocalFallback || cfg.mode === "local_only") {
-        await applyLocalReset();
-        setSyncStatus("endpoint_unavailable");
+      const fsRes = await resetCacheInFirestore({
+        clearRegulations: true,
+        clearPersonnel: includeMaster,
+        clearKaporlap: includeMaster,
+      });
+
+      if (!fsRes.ok) {
+        setSyncStatus(
+          typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "local_fallback"
+        );
         return {
           ok: true,
           summary: includeMaster
@@ -1202,98 +979,21 @@ export default function App() {
         };
       }
 
-      try {
-        const res = await fetch(buildSyncApiUrl("/api/hub/reset-cache"), {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...kasubdis.authHeaders(),
-          },
-          body: JSON.stringify({
-            clearRegulations: true,
-            clearAudit: true,
-            clearPersonnel: includeMaster,
-            clearKaporlap: includeMaster,
-          }),
-        });
-        const contentType = res.headers.get("content-type") || "";
-        const isJson = contentType.includes("application/json");
-        if (isEndpointUnavailableResponse(res, isJson)) {
-          await applyLocalReset();
-          setSyncStatus("endpoint_unavailable");
-          return {
-            ok: true,
-            summary: includeMaster
-              ? "Cache & IndexedDB lokal (termasuk personel & Kaporlap) telah dibersihkan · Mode Lokal Aman."
-              : "Cache lokal, regulasi, antrean offline, dan log audit lokal telah dibersihkan. Master Personel & Kaporlap tetap aman · Mode Lokal Aman.",
-          };
-        }
-        const payload = isJson ? await res.json().catch(() => null) : null;
-        if (!res.ok || !payload?.ok) {
-          if (res.status === 401 || res.status === 403) {
-            await kasubdis.lock(true);
-          }
-          return { ok: false, error: formatSyncError(payload?.error, "Gagal mereset cache pusat.") };
-        }
-
-        await applyLocalReset();
-        await syncWithCentralHub(true, false);
-        return {
-          ok: true,
-          summary: includeMaster
-            ? "Cache, regulasi, log audit uji coba, personel, dan Kaporlap berhasil direset."
-            : "Cache lokal, regulasi, antrean sinkronisasi, dan log audit uji coba berhasil direset. Master Personel & Kaporlap tetap terjaga.",
-        };
-      } catch {
-        await applyLocalReset();
-        setIsNetworkOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
-        setSyncStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
-        return {
-          ok: true,
-          summary: includeMaster
-            ? "Cache & IndexedDB lokal (termasuk personel & Kaporlap) telah dibersihkan."
-            : "Cache lokal, regulasi, antrean offline, dan log audit lokal telah dibersihkan. Master Personel & Kaporlap tetap aman.",
-        };
+      if (fsRes.meta) {
+        setHubRevision(fsRes.meta.revision);
+        setLastSyncedAt(fsRes.meta.syncedAt);
+        setLastCheckedAt(fsRes.meta.syncedAt);
       }
+      setSyncStatus("synced");
+      return {
+        ok: true,
+        summary: includeMaster
+          ? "Cache, regulasi, personel, dan Kaporlap berhasil direset pada IndexedDB & Firestore."
+          : "Cache lokal, regulasi, antrean sinkronisasi, dan log audit berhasil direset. Master Personel & Kaporlap tetap terjaga.",
+      };
     },
-    [kasubdis, syncWithCentralHub]
+    [kasubdis.isUnlocked]
   );
-
-  const handleSaveEndpointUrl = useCallback(
-    async (url: string) => {
-      if (!kasubdis.isUnlocked) {
-        return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
-      }
-      if (!url.trim()) {
-        const cfg = resetSyncEndpointConfig();
-        setSyncEndpointConfig(cfg);
-        await syncWithCentralHub(true, true);
-        return { ok: true, message: "Endpoint dikembalikan ke konfigurasi default & diuji." };
-      }
-      const saved = saveCustomSyncEndpoint(url);
-      if (!saved.ok || !saved.config) {
-        return { ok: false, error: saved.error || "URL endpoint tidak valid." };
-      }
-      setSyncEndpointConfig(saved.config);
-      await syncWithCentralHub(true, true);
-      return { ok: true, message: `Endpoint disimpan (${saved.config.baseUrl}) dan diuji.` };
-    },
-    [kasubdis.isUnlocked, syncWithCentralHub]
-  );
-
-  const handleSetLocalOnlySync = useCallback(async () => {
-    if (!kasubdis.isUnlocked) return;
-    const cfg = setLocalOnlySyncMode();
-    setSyncEndpointConfig(cfg);
-    await syncWithCentralHub(false, true);
-  }, [kasubdis.isUnlocked, syncWithCentralHub]);
-
-  const handleResetEndpointUrl = useCallback(async () => {
-    if (!kasubdis.isUnlocked) return;
-    const cfg = resetSyncEndpointConfig();
-    setSyncEndpointConfig(cfg);
-    await syncWithCentralHub(true, true);
-  }, [kasubdis.isUnlocked, syncWithCentralHub]);
 
   if (!currentUser) {
     return <LoginScreen onLoginSuccess={(u) => setCurrentUser(u)} />;
@@ -1423,16 +1123,6 @@ export default function App() {
           syncDetail={syncDetail}
           syncNotice={syncNotice}
           onDismissSyncNotice={() => setSyncNotice(null)}
-          syncEndpointConfig={syncEndpointConfig}
-          isKasubdisUnlocked={kasubdis.isUnlocked}
-          showEndpointPanel={showEndpointPanel}
-          onToggleEndpointPanel={(open) =>
-            setShowEndpointPanel((prev) => (typeof open === "boolean" ? open : !prev))
-          }
-          onRequestUnlockForSync={() => handleSelectUpdateTarget("sync_config")}
-          onSaveEndpointUrl={handleSaveEndpointUrl}
-          onSetLocalOnlySync={handleSetLocalOnlySync}
-          onResetEndpointUrl={handleResetEndpointUrl}
           onOpenLocalJsonTransfer={() => {
             setUpdateDataInitialSection("backup");
             setShowUpdateDataModal(true);
@@ -1519,24 +1209,6 @@ export default function App() {
             <span>Bagan Organisasi</span>
           </button>
         </nav>
-
-        {/* Error State */}
-        {error && (
-          <div className="bg-red-950/30 text-red-100 p-5 rounded-xl border border-red-700/70 flex flex-col sm:flex-row sm:items-center gap-4">
-            <AlertTriangle className="w-6 h-6 text-red-400 shrink-0" />
-            <div className="flex-1">
-              <h5 className="font-bold text-[17px] text-red-200">Catatan Data</h5>
-              <p className="text-[15px] text-red-300 mt-0.5">{formatSyncError(error)}</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => void syncWithCentralHub(true)}
-              className="min-h-[52px] px-5 btn-level-1 text-[16px] font-bold cursor-pointer"
-            >
-              Coba Lagi
-            </button>
-          </div>
-        )}
 
         {/* Loading State hanya jika belum ada data lokal sama sekali */}
         {loading && data.length === 0 ? (
@@ -1643,16 +1315,11 @@ export default function App() {
             ? "Update Data / Backup"
             : pendingUpdateTarget === "regulasi"
               ? "Update Regulasi"
-              : pendingUpdateTarget === "sync_config"
-                ? "Atur Endpoint Sync"
-                : null
+              : null
         }
         onUnlockSuccess={handleKasubdisUnlockSuccess}
         onUnlock={kasubdis.unlock}
-        onLock={() => {
-          setShowEndpointPanel(false);
-          return kasubdis.lock(false);
-        }}
+        onLock={() => kasubdis.lock(false)}
         onChangePassword={kasubdis.changePassword}
       />
 

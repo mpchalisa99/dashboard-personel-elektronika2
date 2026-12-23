@@ -85,10 +85,22 @@ export interface LocalAuditEntry {
   actor: string;
 }
 
+export type OutboxOpType =
+  | "personnel_import"
+  | "personnel_upsert"
+  | "kaporlap_upsert"
+  | "kaporlap_delete"
+  | "regulation_upsert"
+  | "regulation_delete"
+  | "regulations_clear"
+  | "restore_backup"
+  | "reset_cache";
+
 export interface OutboxMutation {
   id: string;
-  endpoint: string;
-  method: "POST" | "PUT" | "DELETE";
+  op?: OutboxOpType;
+  endpoint?: string;
+  method?: "POST" | "PUT" | "DELETE";
   body?: any;
   summary: string;
   createdAt: string;
