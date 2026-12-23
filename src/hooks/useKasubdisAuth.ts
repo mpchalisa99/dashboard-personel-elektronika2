@@ -1,5 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { formatSyncError } from "../utils/localHubDb";
+import {
+  buildSyncApiUrl,
+  getSyncEndpointConfig,
+  isEndpointUnavailableResponse,
+} from "../utils/syncConfig";
 
 const IDLE_LOCK_MS = 15 * 60 * 1000; // Auto-lock setelah 15 menit tidak ada aktivitas
 const LOCAL_SESSION_KEY = "diskomlekau_kasubdis_local_session";
@@ -96,16 +101,19 @@ export function useKasubdisAuth(): KasubdisAuthState {
     clearLocalSession();
 
     if (activeToken && !silent) {
-      try {
-        await fetch("/api/kasubdis/lock", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${activeToken}`,
-            "Content-Type": "application/json",
-          },
-        });
-      } catch {
-        // tetap terkunci di perangkat meski sedang offline
+      const cfg = getSyncEndpointConfig();
+      if (cfg.mode !== "local_only") {
+        try {
+          await fetch(buildSyncApiUrl("/api/kasubdis/lock"), {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${activeToken}`,
+              "Content-Type": "application/json",
+            },
+          });
+        } catch {
+          // tetap terkunci di perangkat meski sedang offline
+        }
       }
     }
   }, []);
@@ -143,8 +151,13 @@ export function useKasubdisAuth(): KasubdisAuthState {
         return { ok: false, error: "Masukkan password Kasubdis Binproflek." };
       }
 
+      const cfg = getSyncEndpointConfig();
+      if (cfg.mode === "local_only") {
+        return await tryLocal404Fallback(normalizedPassword);
+      }
+
       try {
-        const res = await fetch("/api/kasubdis/unlock", {
+        const res = await fetch(buildSyncApiUrl("/api/kasubdis/unlock"), {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -157,8 +170,8 @@ export function useKasubdisAuth(): KasubdisAuthState {
         const contentType = res.headers.get("content-type") || "";
         const isJson = contentType.includes("application/json");
 
-        // Fallback aman HANYA jika endpoint API belum tersedia (404/405/SPA HTML)
-        if (res.status === 404 || res.status === 405 || (!isJson && res.ok)) {
+        // Fallback aman HANYA jika endpoint API belum tersedia (404/405/501/SPA HTML)
+        if (isEndpointUnavailableResponse(res, isJson)) {
           return await tryLocal404Fallback(normalizedPassword);
         }
 
@@ -236,7 +249,7 @@ export function useKasubdisAuth(): KasubdisAuthState {
         return { ok: false, error: "Buka akses Kasubdis Binproflek terlebih dahulu." };
       }
       try {
-        const res = await fetch("/api/kasubdis/change-password", {
+        const res = await fetch(buildSyncApiUrl("/api/kasubdis/change-password"), {
           method: "POST",
           headers: {
             Authorization: `Bearer ${activeToken}`,

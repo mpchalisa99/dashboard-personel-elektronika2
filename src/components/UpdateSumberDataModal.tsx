@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Upload,
   X,
@@ -26,6 +26,7 @@ import {
 
 interface UpdateSumberDataModalProps {
   isOpen: boolean;
+  initialSection?: "upload" | "single" | "backup";
   onClose: () => void;
   isUnlocked: boolean;
   onRequestUnlock: () => void;
@@ -60,6 +61,7 @@ const CATEGORY_OPTIONS: Array<{ id: PersonnelCategory; label: string; desc: stri
 
 export default function UpdateSumberDataModal({
   isOpen,
+  initialSection = "upload",
   onClose,
   isUnlocked,
   onRequestUnlock,
@@ -73,7 +75,15 @@ export default function UpdateSumberDataModal({
   onClearRegulations,
   onResetLocalCache,
 }: UpdateSumberDataModalProps) {
-  const [section, setSection] = useState<"upload" | "single" | "backup">("upload");
+  const [section, setSection] = useState<"upload" | "single" | "backup">(initialSection);
+
+  useEffect(() => {
+    if (isOpen) {
+      setSection(initialSection);
+      setResultMsg(null);
+      setParseError(null);
+    }
+  }, [isOpen, initialSection]);
   const [confirmClearRegs, setConfirmClearRegs] = useState(false);
   const [confirmResetCache, setConfirmResetCache] = useState(false);
   const [resetIncludeMaster, setResetIncludeMaster] = useState(false);

@@ -97,6 +97,7 @@ export interface OutboxMutation {
 export interface LocalHubMeta {
   revision: number;
   lastSyncedAt: string;
+  lastCheckedAt?: string;
   lastUpdatedBy: string;
   totalPersonnel: number;
 }
@@ -221,6 +222,7 @@ export async function saveSnapshotToLocalDB(params: {
     const meta: LocalHubMeta = {
       revision: params.revision,
       lastSyncedAt: params.syncedAt,
+      lastCheckedAt: params.syncedAt,
       lastUpdatedBy: params.lastUpdatedBy || "Pos Pusat",
       totalPersonnel: params.personnel.length,
     };
@@ -237,6 +239,7 @@ export async function saveSnapshotToLocalDB(params: {
       JSON.stringify({
         revision: params.revision,
         lastSyncedAt: params.syncedAt,
+        lastCheckedAt: params.syncedAt,
         lastUpdatedBy: params.lastUpdatedBy || "Pos Pusat",
         totalPersonnel: params.personnel.length,
       })
@@ -245,6 +248,60 @@ export async function saveSnapshotToLocalDB(params: {
   } catch {
     // abaikan jika kuota localStorage penuh
   }
+}
+
+export async function touchLocalCheckTimestamp(
+  totalPersonnel?: number,
+  checkedIso?: string
+): Promise<string> {
+  const iso = checkedIso || new Date().toISOString();
+  let updatedMeta: LocalHubMeta = {
+    revision: 0,
+    lastSyncedAt: "",
+    lastCheckedAt: iso,
+    lastUpdatedBy: "Cek Lokal",
+    totalPersonnel: totalPersonnel ?? 0,
+  };
+
+  try {
+    const db = await openDB();
+    const existing = await new Promise<LocalHubMeta | null>((resolve) => {
+      const tx = db.transaction("meta", "readonly");
+      const req = tx.objectStore("meta").get("hub_meta");
+      req.onsuccess = () => resolve((req.result as LocalHubMeta) || null);
+      req.onerror = () => resolve(null);
+    });
+    if (existing) {
+      updatedMeta = {
+        ...existing,
+        lastCheckedAt: iso,
+        totalPersonnel: totalPersonnel ?? existing.totalPersonnel,
+      };
+    }
+    const tx = db.transaction("meta", "readwrite");
+    tx.objectStore("meta").put(updatedMeta, "hub_meta");
+    await txDone(tx);
+  } catch {
+    // fallback ke localStorage
+  }
+
+  try {
+    const raw = localStorage.getItem("diskomlekau_hub_meta_v2");
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<LocalHubMeta>;
+      updatedMeta = {
+        ...updatedMeta,
+        ...parsed,
+        lastCheckedAt: iso,
+        totalPersonnel: totalPersonnel ?? parsed.totalPersonnel ?? updatedMeta.totalPersonnel,
+      };
+    }
+    localStorage.setItem("diskomlekau_hub_meta_v2", JSON.stringify(updatedMeta));
+  } catch {
+    // abaikan
+  }
+
+  return iso;
 }
 
 export async function loadLocalHubState(): Promise<{
