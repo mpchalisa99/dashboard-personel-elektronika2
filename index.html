@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="id" data-font-scale="100">
+  <head>
+    <script>
+      // Force kill stale service workers and clear cache before any module loads
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.getRegistrations().then(function(regs) {
+          for (var i = 0; i < regs.length; i++) {
+            regs[i].unregister();
+          }
+        });
+      }
+      if (typeof caches !== 'undefined') {
+        caches.keys().then(function(keys) {
+          for (var i = 0; i < keys.length; i++) {
+            caches.delete(keys[i]);
+          }
+        });
+      }
+      // Restore saved font scale immediately to prevent layout flash
+      try {
+        var savedScale = localStorage.getItem('diskomlekau_font_scale');
+        if (savedScale === '100' || savedScale === '115' || savedScale === '130') {
+          document.documentElement.setAttribute('data-font-scale', savedScale);
+        }
+      } catch (e) {}
+    </script>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Dashboard Personel Elektronika TNI AU</title>
+    <meta name="description" content="Sistem informasi pembinaan profesi, kekuatan personel, Kaporlap, dan Pejabat Pati Korps Elektronika TNI AU yang responsif untuk HP dan tablet." />
+    <meta property="og:title" content="Dashboard Personel Elektronika TNI AU" />
+    <meta property="og:description" content="Sistem informasi pembinaan profesi, kekuatan personel, Kaporlap, dan Pejabat Pati Korps Elektronika TNI AU." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+    <link rel="shortcut icon" type="image/svg+xml" href="/logo.svg" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <link rel="manifest" href="/manifest.json" />
+    <meta name="theme-color" content="#09090b" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Data Lek AU" />
+  </head>
+  <body class="bg-zinc-950 text-zinc-100 antialiased selection:bg-sky-500 selection:text-zinc-950">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

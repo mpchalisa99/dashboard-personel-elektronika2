@@ -1,0 +1,21 @@
+{
+  "lastSyncTimestamp": "2026-10-19T05:52:13.515Z",
+  "syncStatus": "SUCCESS",
+  "source": "Dokumen Resmi Daftar Pejabat Perwira Tinggi (PATI) TNI Angkatan Udara (2 Bintang 4, 11 Bintang 3, 58 Bintang 2, 258 Bintang 1)",
+  "totalPatiRecords": 329,
+  "recentUpdatesCount": 329,
+  "verificationNotes": "Penyesuaian 100% presisi dengan dokumen resmi lampiran PATI TNI AU: 329 Perwira Tinggi aktif (Marsekal TNI: 2, Marsdya TNI: 11, Marsda TNI: 58, Marsma TNI: 258) mencakup nomor induk NRP resmi, jabatan aktual, TMT, dan riwayat Dikmilti/Dikumti.",
+  "changesSummary": [
+    "Penyesuaian total 329 data Pejabat PATI TNI AU sesuai dokumen resmi terlampir.",
+    "Validasi Bintang 4 (2 Pejabat): Kasau Marsekal TNI Mohamad Tonny Harjono & Wamenhan Marsekal TNI Yusuf Jauhari.",
+    "Validasi Bintang 3 (11 Pejabat): Pangkohanudnas, Dankodiklatau, Pangkoopsudnas, Kabasarnas, Pangkorpasgat, Irjenau, Dosen Unhan, Dansesko TNI, Pangkogabwilhan II, Wakasau, Staf Khusus Kasau.",
+    "Validasi Bintang 2 (58 Pejabat): Kas Koopsudnas, Deputi Kemenko Polkam, Aster Kasau, Pangkoopsau, Para Pangkodau, Danpuspomau, Dankoharmatau, Danseskoau, Gubernur AAU, dll.",
+    "Validasi Bintang 1 (258 Pejabat): Seluruh pejabat Marsma TNI di jajaran Mabesau, Koopsudnas, Kodiklatau, Koharmatau, Korpasgat, dan Luar Formasi TNI AU."
+  ],
+  "lastSyncTime": 1792389133515,
+  "nextSyncTime": 1792993933515,
+  "autoWeeklySyncEnabled": true,
+  "frequency": "Mingguan (Setiap 7 Hari Sekali)",
+  "intervalDays": 7,
+  "totalPatiCount": 329
+}

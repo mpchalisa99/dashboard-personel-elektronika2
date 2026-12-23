@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix Remix Remix Remix Dashboard Personel Elektronika TNI AU (September2026)v2",
+  "description": "Sistem Informasi Pembinaan Profesi Elektronika (Radar, Komunikasi, Avionik) TNI AU",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
