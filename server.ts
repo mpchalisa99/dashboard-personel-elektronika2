@@ -3263,7 +3263,7 @@ app.get("/api/drive-bridge/list", async (req, res) => {
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 16000);
+    const timer = setTimeout(() => controller.abort(), 30000);
     const upstream = await fetch(parsed.toString(), {
       method: "GET",
       redirect: "follow",
@@ -3288,53 +3288,13 @@ app.get("/api/drive-bridge/list", async (req, res) => {
     } catch {
       return res.status(502).json({
         ok: false,
-        error: "Respons dari Jembatan Apps Script bukan format JSON yang valid.",
+        error: "Respons dari Jembatan Apps Script bukan JSON valid (pastikan akses Web App 'Anyone' atau periksa batas ukuran base64).",
       });
     }
   } catch (err: any) {
     return res.status(502).json({
       ok: false,
       error: err?.name === "AbortError" ? "Timeout menghubungi Jembatan Apps Script." : "Gagal menghubungi Jembatan Apps Script.",
-    });
-  }
-});
-
-app.get("/api/drive-bridge/download", async (req, res) => {
-  try {
-    const rawUrl = String(req.query.url || "").trim();
-    const parsed = isAllowedGoogleBridgeUrl(rawUrl);
-    if (!parsed) {
-      return res.status(400).json({ ok: false, error: "URL unduhan Drive tidak valid atau tidak diizinkan." });
-    }
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25000);
-    const upstream = await fetch(parsed.toString(), {
-      method: "GET",
-      redirect: "follow",
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-
-    if (!upstream.ok) {
-      return res.status(upstream.status).json({
-        ok: false,
-        error: `Gagal mengunduh file dari Drive (${upstream.status}).`,
-      });
-    }
-
-    const arrayBuf = await upstream.arrayBuffer();
-    if (arrayBuf.byteLength > 25 * 1024 * 1024) {
-      return res.status(413).json({ ok: false, error: "Ukuran file melebihi batas aman 25 MB." });
-    }
-
-    const contentType = upstream.headers.get("content-type") || "application/octet-stream";
-    res.setHeader("Content-Type", contentType);
-    return res.send(Buffer.from(arrayBuf));
-  } catch (err: any) {
-    return res.status(502).json({
-      ok: false,
-      error: err?.name === "AbortError" ? "Timeout mengunduh berkas Drive." : "Gagal mengunduh berkas Drive.",
     });
   }
 });

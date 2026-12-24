@@ -25,7 +25,11 @@ export interface AppsScriptRemoteFile {
   name: string;
   mimeType: string;
   modifiedTime: string;
-  downloadUrl: string;
+}
+
+export interface DriveFailedFileInfo {
+  fileName: string;
+  reason: string;
 }
 
 export interface PendingEncryptedDriveFile {
@@ -45,6 +49,7 @@ export interface AppsScriptSyncResult {
   regulations: LocalRegulationDoc[];
   reports: DriveClassifiedItemReport[];
   pendingEncryptedFiles: PendingEncryptedDriveFile[];
+  failedFiles: DriveFailedFileInfo[];
   syncedAt: string;
 }
 
@@ -53,6 +58,7 @@ function buildBridgeListUrl(bridgeUrl: string, folderId: string): string {
   const fId = (folderId || DEFAULT_DRIVE_FOLDER_ID).trim();
   try {
     const u = new URL(base);
+    u.searchParams.delete("fileId");
     if (fId) {
       u.searchParams.set("folderId", fId);
     }
@@ -60,6 +66,40 @@ function buildBridgeListUrl(bridgeUrl: string, folderId: string): string {
   } catch {
     return base;
   }
+}
+
+function buildBridgeFileUrl(bridgeUrl: string, fileId: string): string {
+  const base = (bridgeUrl || DEFAULT_APPS_SCRIPT_BRIDGE_URL).trim();
+  try {
+    const u = new URL(base);
+    u.searchParams.delete("folderId");
+    u.searchParams.set("fileId", fileId);
+    return u.toString();
+  } catch {
+    const sep = base.includes("?") ? "&" : "?";
+    return `${base}${sep}fileId=${encodeURIComponent(fileId)}`;
+  }
+}
+
+function base64ToUint8Array(base64Input: string): Uint8Array {
+  let cleaned = base64Input.trim().replace(/\s+/g, "");
+  const commaIdx = cleaned.indexOf(",");
+  if (cleaned.startsWith("data:") && commaIdx !== -1) {
+    cleaned = cleaned.slice(commaIdx + 1);
+  }
+  cleaned = cleaned.replace(/-/g, "+").replace(/_/g, "/");
+  const mod = cleaned.length % 4;
+  if (mod > 0) {
+    cleaned += "=".repeat(4 - mod);
+  }
+
+  const binaryStr = atob(cleaned);
+  const len = binaryStr.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binaryStr.charCodeAt(i);
+  }
+  return bytes;
 }
 
 async function fetchAppsScriptListing(bridgeUrl: string, folderId: string): Promise<{
@@ -85,9 +125,6 @@ async function fetchAppsScriptListing(bridgeUrl: string, folderId: string): Prom
         name: String(f.name),
         mimeType: String(f.mimeType || "application/octet-stream"),
         modifiedTime: String(f.modifiedTime || ""),
-        downloadUrl: String(
-          f.downloadUrl || `https://drive.google.com/uc?export=download&id=${encodeURIComponent(String(f.id))}`
-        ),
       }));
     return { ok: true, files: normalized };
   };
@@ -95,7 +132,7 @@ async function fetchAppsScriptListing(bridgeUrl: string, folderId: string): Prom
   // 1. Coba fetch langsung ke URL Apps Script (/exec)
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 14000);
+    const timer = setTimeout(() => controller.abort(), 16000);
     const res = await fetch(targetUrl, {
       method: "GET",
       redirect: "follow",
@@ -114,7 +151,7 @@ async function fetchAppsScriptListing(bridgeUrl: string, folderId: string): Prom
   // 2. Fallback melalui server proxy (/api/drive-bridge/list) untuk melewati hambatan CORS redirect GAS
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 16000);
+    const timer = setTimeout(() => controller.abort(), 20000);
     const proxyRes = await fetch(
       `/api/drive-bridge/list?url=${encodeURIComponent(targetUrl)}`,
       {
@@ -144,46 +181,143 @@ async function fetchAppsScriptListing(bridgeUrl: string, folderId: string): Prom
   }
 }
 
-async function downloadRemoteDriveFile(meta: AppsScriptRemoteFile): Promise<File | null> {
-  const tryFetchBlob = async (url: string): Promise<Blob | null> => {
+async function fetchAppsScriptFileJson(
+  fileUrl: string
+): Promise<{ ok: boolean; json?: any; reason?: string }> {
+  let directHttpReason: string | null = null;
+
+  // 1. Fetch langsung ke ${APPS_SCRIPT_URL}?fileId=...
+  try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25000);
+    const timer = setTimeout(() => controller.abort(), 28000);
+    const res = await fetch(fileUrl, {
+      method: "GET",
+      redirect: "follow",
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    const text = await res.text();
     try {
-      const res = await fetch(url, {
-        method: "GET",
-        redirect: "follow",
-        signal: controller.signal,
-      });
-      if (!res.ok) return null;
-      const contentType = res.headers.get("content-type") || "";
-      const blob = await res.blob();
-      // Pastikan Google Drive download tidak mengembalikan halaman HTML virus-scan warning untuk file biner
-      if (
-        contentType.includes("text/html") &&
-        /\.(xlsx|xls|lekenc|docx|pdf|jpg|jpeg|png|webp)$/i.test(meta.name)
-      ) {
-        return null;
+      const json = JSON.parse(text);
+      if (json && json.ok === false) {
+        return {
+          ok: false,
+          reason: String(json.error || json.message || `Apps Script menolak unduhan (HTTP ${res.status}).`),
+        };
       }
-      return blob;
+      if (res.ok && json) {
+        return { ok: true, json };
+      }
+      directHttpReason = `HTTP ${res.status}`;
     } catch {
-      return null;
-    } finally {
-      clearTimeout(timer);
+      if (!res.ok) {
+        directHttpReason = `HTTP ${res.status}`;
+      }
     }
-  };
-
-  let blob = await tryFetchBlob(meta.downloadUrl);
-  if (!blob) {
-    blob = await tryFetchBlob(
-      `/api/drive-bridge/download?url=${encodeURIComponent(meta.downloadUrl)}&name=${encodeURIComponent(meta.name)}`
-    );
+  } catch {
+    // Kemungkinan CORS redirect GAS di WebView/browser — lanjutkan melalui proxy lokal
   }
-  if (!blob) return null;
 
-  return new File([blob], meta.name, {
-    type: meta.mimeType || blob.type || "application/octet-stream",
-    lastModified: meta.modifiedTime ? new Date(meta.modifiedTime).getTime() || Date.now() : Date.now(),
-  });
+  // 2. Fallback aman melalui server proxy (/api/drive-bridge/list?url=...)
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 32000);
+    const proxyRes = await fetch(
+      `/api/drive-bridge/list?url=${encodeURIComponent(fileUrl)}`,
+      {
+        method: "GET",
+        signal: controller.signal,
+      }
+    );
+    clearTimeout(timer);
+
+    const errOrJson = await proxyRes.json().catch(() => null);
+    if (!proxyRes.ok) {
+      return {
+        ok: false,
+        reason:
+          errOrJson?.error ||
+          directHttpReason ||
+          `Server proxy gagal mengunduh file (HTTP ${proxyRes.status}).`,
+      };
+    }
+    if (!errOrJson) {
+      return {
+        ok: false,
+        reason: "Respons kosong dari Jembatan Apps Script.",
+      };
+    }
+    if (errOrJson.ok === false) {
+      return {
+        ok: false,
+        reason: String(errOrJson.error || errOrJson.message || "Apps Script gagal membaca berkas."),
+      };
+    }
+    return { ok: true, json: errOrJson };
+  } catch (err: any) {
+    return {
+      ok: false,
+      reason:
+        err?.name === "AbortError"
+          ? "Waktu koneksi habis saat mengunduh berkas dari Apps Script."
+          : directHttpReason || "Gagal menghubungi endpoint Apps Script untuk unduhan berkas.",
+    };
+  }
+}
+
+async function downloadRemoteDriveFile(
+  bridgeUrl: string,
+  meta: AppsScriptRemoteFile
+): Promise<{ ok: boolean; file?: File; fileName?: string; reason?: string }> {
+  const fileUrl = buildBridgeFileUrl(bridgeUrl, meta.id);
+  const fetched = await fetchAppsScriptFileJson(fileUrl);
+  if (!fetched.ok) {
+    return {
+      ok: false,
+      fileName: meta.name,
+      reason: fetched.reason || "Gagal mengambil berkas dari Apps Script.",
+    };
+  }
+
+  const payload = fetched.json;
+  if (!payload || payload.ok === false) {
+    return {
+      ok: false,
+      fileName: meta.name,
+      reason: String(payload?.error || payload?.message || "Respons Apps Script tidak valid."),
+    };
+  }
+
+  const base64Str = typeof payload.base64 === "string" ? payload.base64 : "";
+  if (!base64Str.trim()) {
+    return {
+      ok: false,
+      fileName: meta.name,
+      reason: "Respons JSON Apps Script tidak memiliki data base64.",
+    };
+  }
+
+  try {
+    const bytes = base64ToUint8Array(base64Str);
+    const arrayBuffer = bytes.buffer.slice(
+      bytes.byteOffset,
+      bytes.byteOffset + bytes.byteLength
+    ) as ArrayBuffer;
+    const fileName = String(payload.name || meta.name);
+    const mimeType = String(payload.mimeType || meta.mimeType || "application/octet-stream");
+    const file = new File([arrayBuffer], fileName, {
+      type: mimeType,
+      lastModified: meta.modifiedTime ? new Date(meta.modifiedTime).getTime() || Date.now() : Date.now(),
+    });
+    return { ok: true, file };
+  } catch {
+    return {
+      ok: false,
+      fileName: meta.name,
+      reason: "Data base64 tidak dapat dikonversi menjadi berkas biner.",
+    };
+  }
 }
 
 function mergeClassifiedIntoExisting(params: {
@@ -238,9 +372,18 @@ function mergeClassifiedIntoExisting(params: {
   };
 }
 
+function formatFailureSummary(failedFiles: DriveFailedFileInfo[]): string {
+  if (failedFiles.length === 0) return "";
+  return failedFiles
+    .slice(0, 4)
+    .map((f) => `• ${f.fileName}: ${f.reason}`)
+    .join("\n");
+}
+
 /**
  * Sinkronisasi Inkemental Google Drive via Google Apps Script Web App (/exec).
- * Hanya mengunduh dan memproses file baru atau yang modifiedTime-nya berubah dibanding manifest IndexedDB.
+ * Daftar file diambil dari ?folderId=... dan tiap file baru/berubah diunduh via ?fileId=... (JSON base64).
+ * Bila ada 1 file gagal diunduh/dibaca, alasan dicatat jelas dan file lain tetap diproses.
  */
 export async function syncFromAppsScriptBridge(params: {
   existingPersonnel: LocalPersonnelRecord[];
@@ -267,6 +410,7 @@ export async function syncFromAppsScriptBridge(params: {
       regulations: params.existingRegulations,
       reports: [],
       pendingEncryptedFiles: [],
+      failedFiles: [],
       syncedAt: nowIso,
     };
   }
@@ -287,6 +431,7 @@ export async function syncFromAppsScriptBridge(params: {
       regulations: params.existingRegulations,
       reports: [],
       pendingEncryptedFiles: [],
+      failedFiles: [],
       syncedAt: nowIso,
     };
   }
@@ -324,23 +469,34 @@ export async function syncFromAppsScriptBridge(params: {
       regulations: params.existingRegulations,
       reports: [],
       pendingEncryptedFiles: [],
+      failedFiles: [],
       syncedAt: nowIso,
     };
   }
 
   const downloadedPairs: Array<{ meta: AppsScriptRemoteFile; file: File }> = [];
+  const failedFiles: DriveFailedFileInfo[] = [];
+
   for (const remoteMeta of changedFiles) {
-    const file = await downloadRemoteDriveFile(remoteMeta);
-    if (file) {
-      downloadedPairs.push({ meta: remoteMeta, file });
+    const dl = await downloadRemoteDriveFile(bridgeUrl, remoteMeta);
+    if (dl.ok && dl.file) {
+      downloadedPairs.push({ meta: remoteMeta, file: dl.file });
+    } else {
+      failedFiles.push({
+        fileName: dl.fileName || remoteMeta.name,
+        reason: dl.reason || "Gagal mengunduh berkas dari Apps Script.",
+      });
     }
   }
 
   if (downloadedPairs.length === 0) {
     await touchLocalCheckTimestamp(params.existingPersonnel.length, nowIso);
+    const detailText = formatFailureSummary(failedFiles);
     return {
       ok: false,
-      message: "Berkas baru terdeteksi namun gagal diunduh sementara. Cache lokal tetap dipertahankan.",
+      message: detailText
+        ? `Gagal mengunduh berkas dari Drive:\n${detailText}`
+        : "Berkas baru terdeteksi namun gagal diunduh dari Jembatan Apps Script.",
       downloadedCount: 0,
       totalRemoteFiles: eligibleFiles.length,
       personnel: params.existingPersonnel,
@@ -348,52 +504,69 @@ export async function syncFromAppsScriptBridge(params: {
       regulations: params.existingRegulations,
       reports: [],
       pendingEncryptedFiles: [],
+      failedFiles,
       syncedAt: nowIso,
     };
   }
 
+  const hasPassphrase = Boolean(params.passphrase?.trim());
   const plainPairs = downloadedPairs.filter((p) => !p.file.name.toLowerCase().endsWith(".lekenc"));
   const encryptedPairs = downloadedPairs.filter((p) => p.file.name.toLowerCase().endsWith(".lekenc"));
 
-  // Proses file non-.lekenc terlebih dahulu (atau termasuk .lekenc bila passphrase sudah diberikan)
-  const filesToProcess = params.passphrase?.trim()
-    ? downloadedPairs.map((p) => p.file)
-    : plainPairs.map((p) => p.file);
+  const pairsToProcess = hasPassphrase ? downloadedPairs : plainPairs;
 
-  let parsed = {
-    reports: [] as DriveClassifiedItemReport[],
-    personnel: [] as LocalPersonnelRecord[],
-    kaporlap: [] as LocalKaporlapRecord[],
-    regulations: [] as LocalRegulationDoc[],
-    auditLog: [] as any[],
-    needsPassphraseFiles: [] as string[],
-    mergedStats: {
-      totalFiles: 0,
-      personnelCount: 0,
-      kaporlapCount: 0,
-      regulationCount: 0,
-      dedupedNrpCount: 0,
-    },
-  };
+  const allReports: DriveClassifiedItemReport[] = [];
+  const incomingPersonnel: LocalPersonnelRecord[] = [];
+  const incomingKaporlap: LocalKaporlapRecord[] = [];
+  const incomingRegulations: LocalRegulationDoc[] = [];
+  const succeededPairs: Array<{ meta: AppsScriptRemoteFile; report?: DriveClassifiedItemReport }> = [];
 
-  if (filesToProcess.length > 0) {
-    parsed = await inspectAndClassifyDriveFiles({
-      files: filesToProcess,
-      passphrase: params.passphrase?.trim() || "",
-      enableImageAiVision: isOnline,
-    });
+  // Proses per-file agar kegagalan 1 berkas tidak menggagalkan berkas lainnya
+  for (const pair of pairsToProcess) {
+    try {
+      const singleRes = await inspectAndClassifyDriveFiles({
+        files: [pair.file],
+        passphrase: params.passphrase?.trim() || "",
+        enableImageAiVision: isOnline,
+      });
+
+      const reports = singleRes.reports;
+      const firstWarning = reports.find((r) => Boolean(r.warning))?.warning;
+      const totalRecords =
+        singleRes.personnel.length + singleRes.kaporlap.length + singleRes.regulations.length;
+
+      allReports.push(...reports);
+
+      if (totalRecords === 0 && firstWarning && singleRes.needsPassphraseFiles.length === 0) {
+        failedFiles.push({
+          fileName: pair.meta.name,
+          reason: firstWarning,
+        });
+        continue;
+      }
+
+      incomingPersonnel.push(...singleRes.personnel);
+      incomingKaporlap.push(...singleRes.kaporlap);
+      incomingRegulations.push(...singleRes.regulations);
+      succeededPairs.push({ meta: pair.meta, report: reports[0] });
+    } catch (err) {
+      failedFiles.push({
+        fileName: pair.meta.name,
+        reason: err instanceof Error ? err.message : "Format berkas gagal dibaca atau rusak.",
+      });
+    }
   }
 
   const merged = mergeClassifiedIntoExisting({
     existingPersonnel: params.existingPersonnel,
     existingKaporlap: params.existingKaporlap,
     existingRegulations: params.existingRegulations,
-    incomingPersonnel: parsed.personnel,
-    incomingKaporlap: parsed.kaporlap,
-    incomingRegulations: parsed.regulations,
+    incomingPersonnel,
+    incomingKaporlap,
+    incomingRegulations,
   });
 
-  if (filesToProcess.length > 0) {
+  if (succeededPairs.length > 0) {
     await saveSnapshotToLocalDB({
       personnel: merged.personnel,
       kaporlap: merged.kaporlap,
@@ -404,41 +577,55 @@ export async function syncFromAppsScriptBridge(params: {
     });
 
     const nextManifest: Record<string, SyncedDriveFileRecord> = { ...manifest };
-    const processedPairs = params.passphrase?.trim() ? downloadedPairs : plainPairs;
-    for (const pair of processedPairs) {
-      const reportForFile = parsed.reports.find((r) => r.fileName === pair.meta.name);
-      nextManifest[pair.meta.id] = {
-        id: pair.meta.id,
-        name: pair.meta.name,
-        mimeType: pair.meta.mimeType,
-        modifiedTime: pair.meta.modifiedTime,
+    for (const item of succeededPairs) {
+      nextManifest[item.meta.id] = {
+        id: item.meta.id,
+        name: item.meta.name,
+        mimeType: item.meta.mimeType,
+        modifiedTime: item.meta.modifiedTime,
         lastSyncedAt: nowIso,
-        classification: reportForFile?.classification,
+        classification: item.report?.classification,
       };
     }
     await saveDriveFileManifest(nextManifest);
+  } else {
+    await touchLocalCheckTimestamp(params.existingPersonnel.length, nowIso);
   }
 
-  const pendingEncryptedFiles: PendingEncryptedDriveFile[] = params.passphrase?.trim()
+  const pendingEncryptedFiles: PendingEncryptedDriveFile[] = hasPassphrase
     ? []
     : encryptedPairs.map((p) => ({ remoteMeta: p.meta, file: p.file }));
 
-  const processedCount = params.passphrase?.trim() ? downloadedPairs.length : plainPairs.length;
+  const processedCount = succeededPairs.length;
+  const failDetails = formatFailureSummary(failedFiles);
+
+  let message = "";
+  if (processedCount === 0 && pendingEncryptedFiles.length === 0 && failedFiles.length > 0) {
+    message = `Gagal memproses berkas Drive:\n${failDetails}`;
+  } else if (pendingEncryptedFiles.length > 0) {
+    message = `Sinkronisasi parsial: ${processedCount} file diproses, ${pendingEncryptedFiles.length} file .lekenc menunggu passphrase di memori.`;
+    if (failDetails) {
+      message += `\nKendala ${failedFiles.length} file:\n${failDetails}`;
+    }
+  } else {
+    message = `Sync Drive selesai: ${processedCount} file diproses (${merged.personnel.length} Personel, ${merged.regulations.length} Regulasi).`;
+    if (failDetails) {
+      message += `\nKendala ${failedFiles.length} file tetap dilewati agar data lain tetap masuk:\n${failDetails}`;
+    }
+  }
 
   return {
-    ok: true,
+    ok: processedCount > 0 || pendingEncryptedFiles.length > 0,
     upToDate: false,
-    message:
-      pendingEncryptedFiles.length > 0
-        ? `Sinkronisasi parsial: ${processedCount} file diproses, ${pendingEncryptedFiles.length} file .lekenc menunggu passphrase di memori.`
-        : `Sync Drive selesai: ${processedCount} file baru/berubah diproses (${merged.personnel.length} Personel, ${merged.regulations.length} Regulasi).`,
+    message,
     downloadedCount: processedCount,
     totalRemoteFiles: eligibleFiles.length,
     personnel: merged.personnel,
     kaporlap: merged.kaporlap,
     regulations: merged.regulations,
-    reports: parsed.reports,
+    reports: allReports,
     pendingEncryptedFiles,
+    failedFiles,
     syncedAt: nowIso,
   };
 }

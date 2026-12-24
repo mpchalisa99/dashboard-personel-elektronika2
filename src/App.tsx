@@ -529,9 +529,9 @@ export default function App() {
         if (!res.ok) {
           setSyncStatus("local_fallback");
           setSyncDetail("Cache Lokal IndexedDB");
-          if (initiatedByUser) {
+          if (initiatedByUser || res.failedFiles.length > 0) {
             setSyncNotice({
-              type: "info",
+              type: res.failedFiles.length > 0 ? "warning" : "info",
               text: res.message,
             });
           }
@@ -548,16 +548,32 @@ export default function App() {
         setRegulations(res.regulations);
         setLastSyncedAt(res.syncedAt);
         setSyncStatus("synced");
-        setSyncDetail(res.upToDate ? "Data sudah mutakhir (Sync OK)" : "Sync OK");
+        setSyncDetail(
+          res.failedFiles.length > 0
+            ? `Sync Parsial (${res.failedFiles.length} kendala)`
+            : res.upToDate
+              ? "Data sudah mutakhir (Sync OK)"
+              : "Sync OK"
+        );
 
         if (res.pendingEncryptedFiles.length > 0) {
           setVaultPassError(null);
           setPendingVaultFiles(res.pendingEncryptedFiles);
         }
 
-        if (initiatedByUser || !res.upToDate || res.pendingEncryptedFiles.length > 0) {
+        if (
+          initiatedByUser ||
+          !res.upToDate ||
+          res.pendingEncryptedFiles.length > 0 ||
+          res.failedFiles.length > 0
+        ) {
           setSyncNotice({
-            type: res.pendingEncryptedFiles.length > 0 ? "info" : "success",
+            type:
+              res.failedFiles.length > 0
+                ? "warning"
+                : res.pendingEncryptedFiles.length > 0
+                  ? "info"
+                  : "success",
             text: res.message,
           });
         }

@@ -258,7 +258,7 @@ export function PersonnelSearchAndSync({
                   : "border-sky-500/40 bg-sky-950/30 text-sky-100"
             }`}
           >
-            <span className="leading-snug">{syncNotice.text}</span>
+            <span className="leading-snug whitespace-pre-line">{syncNotice.text}</span>
             {onDismissSyncNotice && (
               <button
                 type="button"
