@@ -11,6 +11,7 @@ import {
   FileJson,
   Database,
   Lock,
+  FolderOpen,
 } from "lucide-react";
 import { scrollInputIntoView } from "../utils/scrollIntoView";
 import { formatIndonesianTimestamp } from "../utils/localHubDb";
@@ -44,6 +45,7 @@ interface PersonnelSearchAndSyncProps {
   syncNotice?: SyncNoticeMessage | null;
   onDismissSyncNotice?: () => void;
   onOpenLocalJsonTransfer?: () => void;
+  onOpenManualDriveReader?: () => void;
   fontScale?: number;
   greetingTitle?: string;
   userLabel?: string;
@@ -66,6 +68,7 @@ export function PersonnelSearchAndSync({
   syncNotice = null,
   onDismissSyncNotice,
   onOpenLocalJsonTransfer,
+  onOpenManualDriveReader,
   fontScale = 1,
   greetingTitle = "Selamat Bertugas",
   userLabel = "Personel Korps Lek",
@@ -167,15 +170,23 @@ export function PersonnelSearchAndSync({
               Personel
             </span>
 
-            {!isNetworkOnline ? (
+            {isSyncing ? (
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/45 bg-sky-950/40 px-2.5 py-1 text-[13px] font-bold text-sky-200">
+                <RefreshCw className="w-4 h-4 shrink-0 animate-spin text-sky-400" />
+                <span>Menyinkronkan data dari Google Drive...</span>
+              </span>
+            ) : !isNetworkOnline ? (
               <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-950/35 px-2.5 py-1 text-[13px] font-bold text-amber-200 tabular-nums">
                 <WifiOff className="w-4 h-4 shrink-0 text-amber-400" />
-                <span>Offline · Mode Lokal Aman</span>
+                <span>Offline · Cache IndexedDB</span>
               </span>
             ) : syncStatus === "synced" ? (
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-950/30 px-2.5 py-1 text-[13px] font-semibold text-emerald-200">
+              <span
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-950/30 px-2.5 py-1 text-[13px] font-semibold text-emerald-200"
+                title={syncDetail || "Data tersinkron dengan Folder Google Drive"}
+              >
                 <Wifi className="w-4 h-4 shrink-0 text-emerald-400" />
-                <span>Firestore Terhubung</span>
+                <span>{syncDetail || "Data sudah mutakhir (Sync OK)"}</span>
               </span>
             ) : syncStatus === "local_fallback" ? (
               <span
@@ -183,7 +194,7 @@ export function PersonnelSearchAndSync({
                 title={syncDetail || "Penyimpanan IndexedDB lokal aktif."}
               >
                 <Database className="w-4 h-4 shrink-0 text-[var(--theme-accent-soft-text)]" />
-                <span>IndexedDB Lokal Aktif</span>
+                <span>{syncDetail || "Cache Lokal IndexedDB"}</span>
               </span>
             ) : null}
 
@@ -196,6 +207,19 @@ export function PersonnelSearchAndSync({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onOpenManualDriveReader && (
+              <button
+                id="btn-syncbar-manual-drive"
+                type="button"
+                onClick={onOpenManualDriveReader}
+                className="min-h-[46px] shrink-0 rounded-xl border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] hover:border-sky-500/50 text-[var(--theme-text-primary)] px-3.5 text-[13.5px] font-bold transition-colors cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
+                title="Pilih berkas secara manual dari Google Drive atau penyimpanan perangkat"
+              >
+                <FolderOpen className="w-4 h-4 shrink-0 text-sky-400" />
+                <span>Hubungkan / Pilih Manual dari Drive</span>
+              </button>
+            )}
+
             {onOpenLocalJsonTransfer && (
               <button
                 id="btn-open-local-json-transfer"
@@ -217,7 +241,7 @@ export function PersonnelSearchAndSync({
               className="min-h-[46px] shrink-0 rounded-xl bg-[var(--theme-accent-strong)] hover:bg-[var(--theme-accent-strong-hover)] text-[var(--theme-accent-strong-text)] border border-[var(--theme-accent-border)] px-5 py-2 text-[14px] sm:text-[15px] font-bold disabled:opacity-60 transition-colors cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap"
             >
               <RefreshCw className={`w-4 h-4 ${isSyncing ? "animate-spin" : ""}`} />
-              <span>{isSyncing ? "Menyinkronkan..." : "Sinkronkan"}</span>
+              <span>{isSyncing ? "Menyinkronkan..." : "Sinkronkan Sekarang"}</span>
             </button>
           </div>
         </div>

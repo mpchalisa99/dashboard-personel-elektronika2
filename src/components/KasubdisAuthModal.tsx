@@ -14,6 +14,10 @@ import {
   LogOut,
   Mail,
   UserCheck,
+  FolderOpen,
+  Link2,
+  Trash2,
+  RotateCcw,
 } from "lucide-react";
 import { scrollInputIntoView } from "../utils/scrollIntoView";
 import {
@@ -21,6 +25,15 @@ import {
   formatIndonesianTimestamp,
   purgePwaCachesAndServiceWorker,
 } from "../utils/localHubDb";
+import {
+  DEFAULT_APPS_SCRIPT_BRIDGE_URL,
+  DEFAULT_DRIVE_FOLDER_ID,
+  getStoredAppsScriptUrl,
+  getStoredDriveFolderId,
+  resetDriveConnectionDefaults,
+  setStoredAppsScriptUrl,
+  setStoredDriveFolderId,
+} from "../utils/googleDriveVault";
 import type { FirebaseAdminVerification } from "../firebase";
 
 interface KasubdisAuthModalProps {
@@ -45,6 +58,9 @@ interface KasubdisAuthModalProps {
     currentPassword: string,
     newPassword: string
   ) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onSyncDriveNow?: () => Promise<void> | void;
+  onPurgeLocalCache?: () => Promise<void> | void;
+  isDriveSyncing?: boolean;
 }
 
 export default function KasubdisAuthModal({
@@ -66,6 +82,9 @@ export default function KasubdisAuthModal({
   onUnlock,
   onLock,
   onChangePassword,
+  onSyncDriveNow,
+  onPurgeLocalCache,
+  isDriveSyncing = false,
 }: KasubdisAuthModalProps) {
   const [password, setPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
@@ -76,7 +95,12 @@ export default function KasubdisAuthModal({
   const [showEmailLogin, setShowEmailLogin] = useState(false);
   const [fbEmail, setFbEmail] = useState("");
   const [fbPassword, setFbPassword] = useState("");
-  const [activeView, setActiveView] = useState<"status" | "audit" | "password">("status");
+  const [activeView, setActiveView] = useState<"status" | "drive" | "audit" | "password">("status");
+
+  const [driveFolderInput, setDriveFolderInput] = useState<string>(() => getStoredDriveFolderId());
+  const [appsScriptUrlInput, setAppsScriptUrlInput] = useState<string>(() => getStoredAppsScriptUrl());
+  const [driveSavedNotice, setDriveSavedNotice] = useState<string | null>(null);
+  const [confirmPurgeLocal, setConfirmPurgeLocal] = useState(false);
 
   const [currPass, setCurrPass] = useState("");
   const [newPass, setNewPass] = useState("");
@@ -437,6 +461,24 @@ export default function KasubdisAuthModal({
                   <span>Status Sesi</span>
                 </button>
                 <button
+                  id="tab-admin-drive-settings"
+                  type="button"
+                  onClick={() => {
+                    setDriveFolderInput(getStoredDriveFolderId());
+                    setAppsScriptUrlInput(getStoredAppsScriptUrl());
+                    setDriveSavedNotice(null);
+                    setActiveView("drive");
+                  }}
+                  className={`min-h-[48px] px-4 rounded-xl text-[15px] font-bold flex items-center gap-2 cursor-pointer ${
+                    activeView === "drive"
+                      ? "bg-sky-600 text-white"
+                      : "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+                  }`}
+                >
+                  <FolderOpen className="w-4 h-4" />
+                  <span>Pengaturan Drive</span>
+                </button>
+                <button
                   type="button"
                   onClick={() => setActiveView("audit")}
                   className={`min-h-[48px] px-4 rounded-xl text-[15px] font-bold flex items-center gap-2 cursor-pointer ${
@@ -461,6 +503,161 @@ export default function KasubdisAuthModal({
                   <span>Ubah Password</span>
                 </button>
               </div>
+
+              {activeView === "drive" && (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-sky-500/35 bg-zinc-950 p-4 space-y-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Link2 className="w-4 h-4 text-sky-400 shrink-0" />
+                        <h3 className="text-[15px] font-extrabold text-white">
+                          Koneksi Auto-Sync Google Drive (Apps Script Web App)
+                        </h3>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label htmlFor="admin-drive-folder-id" className="block text-[13.5px] font-bold text-zinc-200">
+                        Folder ID Google Drive
+                      </label>
+                      <input
+                        id="admin-drive-folder-id"
+                        type="text"
+                        value={driveFolderInput}
+                        onFocus={(e) => scrollInputIntoView(e.currentTarget)}
+                        onChange={(e) => {
+                          setDriveFolderInput(e.target.value);
+                          setDriveSavedNotice(null);
+                        }}
+                        placeholder={DEFAULT_DRIVE_FOLDER_ID}
+                        className="w-full min-h-[48px] rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 text-[14px] font-mono text-white"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label htmlFor="admin-apps-script-url" className="block text-[13.5px] font-bold text-zinc-200">
+                        URL Jembatan Apps Script (/exec)
+                      </label>
+                      <input
+                        id="admin-apps-script-url"
+                        type="url"
+                        value={appsScriptUrlInput}
+                        onFocus={(e) => scrollInputIntoView(e.currentTarget)}
+                        onChange={(e) => {
+                          setAppsScriptUrlInput(e.target.value);
+                          setDriveSavedNotice(null);
+                        }}
+                        placeholder={DEFAULT_APPS_SCRIPT_BRIDGE_URL}
+                        className="w-full min-h-[48px] rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 text-[13.5px] font-mono text-white"
+                      />
+                      <p className="text-[12px] text-zinc-400 leading-relaxed">
+                        Aplikasi mengunduh hanya file baru atau yang waktu modifikasinya berubah dibanding cache IndexedDB. Passphrase file <code className="text-sky-300">.lekenc</code> tidak pernah disimpan.
+                      </p>
+                    </div>
+
+                    {driveSavedNotice && (
+                      <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-3.5 py-2 text-[13px] font-semibold text-emerald-200 flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                        <span>{driveSavedNotice}</span>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap gap-2.5 pt-1">
+                      <button
+                        id="btn-save-drive-bridge-config"
+                        type="button"
+                        onClick={() => {
+                          setStoredDriveFolderId(driveFolderInput);
+                          setStoredAppsScriptUrl(appsScriptUrlInput);
+                          setDriveSavedNotice("Pengaturan Folder ID & URL Jembatan Apps Script tersimpan.");
+                        }}
+                        className="min-h-[46px] px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-[14px] font-extrabold cursor-pointer"
+                      >
+                        Simpan Pengaturan
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resetDriveConnectionDefaults();
+                          setDriveFolderInput(DEFAULT_DRIVE_FOLDER_ID);
+                          setAppsScriptUrlInput(DEFAULT_APPS_SCRIPT_BRIDGE_URL);
+                          setDriveSavedNotice("Dikembalikan ke URL & Folder ID default resmi.");
+                        }}
+                        className="min-h-[46px] px-4 rounded-xl border border-zinc-600 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-[14px] font-bold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RotateCcw className="w-4 h-4" />
+                        <span>Reset Default</span>
+                      </button>
+
+                      {onSyncDriveNow && (
+                        <button
+                          id="btn-admin-sync-drive-now"
+                          type="button"
+                          disabled={isDriveSyncing}
+                          onClick={() => {
+                            setStoredDriveFolderId(driveFolderInput);
+                            setStoredAppsScriptUrl(appsScriptUrlInput);
+                            void onSyncDriveNow();
+                            onClose();
+                          }}
+                          className="min-h-[46px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[14px] font-extrabold flex items-center gap-2 cursor-pointer"
+                        >
+                          <RefreshCw className={`w-4 h-4 ${isDriveSyncing ? "animate-spin" : ""}`} />
+                          <span>{isDriveSyncing ? "Menyinkronkan..." : "Sinkronkan Sekarang"}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {onPurgeLocalCache && (
+                    <div className="rounded-xl border border-rose-500/35 bg-rose-950/15 p-4 space-y-3">
+                      <div className="space-y-1">
+                        <div className="text-[14.5px] font-extrabold text-rose-200">
+                          Kosongkan Cache Lokal (1-Klik Reset HP)
+                        </div>
+                        <p className="text-[13px] text-zinc-300 leading-relaxed">
+                          Menghapus seluruh data personel, regulasi, Kaporlap, dan catatan sinkronisasi di IndexedDB agar memori perangkat kembali bersih (0 data).
+                        </p>
+                      </div>
+
+                      {!confirmPurgeLocal ? (
+                        <button
+                          id="btn-admin-purge-local-cache"
+                          type="button"
+                          onClick={() => setConfirmPurgeLocal(true)}
+                          className="min-h-[46px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[14px] font-extrabold inline-flex items-center gap-2 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                          <span>Kosongkan Cache Lokal</span>
+                        </button>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            id="btn-admin-confirm-purge-local"
+                            type="button"
+                            onClick={async () => {
+                              setConfirmPurgeLocal(false);
+                              await onPurgeLocalCache();
+                              onClose();
+                            }}
+                            className="min-h-[44px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[13.5px] font-extrabold cursor-pointer"
+                          >
+                            Ya, Kosongkan Sekarang
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmPurgeLocal(false)}
+                            className="min-h-[44px] px-4 rounded-xl border border-zinc-600 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[13.5px] font-bold cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {activeView === "status" && (
                 <div className="space-y-4">

@@ -87,12 +87,21 @@ import {
   ExternalLink,
   Trash2,
   Sparkles,
+  X,
+  Eye,
+  EyeOff,
+  AlertCircle,
 } from "lucide-react";
 import BaganValidasiOrganisasi from "./components/BaganValidasiOrganisasi";
 import PejabatPatiTable from "./components/PejabatPatiTable";
 import DriveReaderModal from "./components/DriveReaderModal";
 import SmartAnalyzerPanel from "./components/SmartAnalyzerPanel";
 import { purgeAllLocalCollectionsData } from "./utils/localHubDb";
+import {
+  syncFromAppsScriptBridge,
+  decryptPendingDriveVaultFiles,
+  type PendingEncryptedDriveFile,
+} from "./utils/driveBridgeSync";
 
 type FontScale = "100" | "115" | "130";
 
@@ -215,6 +224,11 @@ export default function App() {
   const [showUpdateRegulasiModal, setShowUpdateRegulasiModal] = useState<boolean>(false);
   const [showDriveReaderModal, setShowDriveReaderModal] = useState<boolean>(false);
   const [showResetConfirmModal, setShowResetConfirmModal] = useState<boolean>(false);
+  const [pendingVaultFiles, setPendingVaultFiles] = useState<PendingEncryptedDriveFile[]>([]);
+  const [vaultPassInput, setVaultPassInput] = useState("");
+  const [showVaultPass, setShowVaultPass] = useState(false);
+  const [vaultPassBusy, setVaultPassBusy] = useState(false);
+  const [vaultPassError, setVaultPassError] = useState<string | null>(null);
   const [pendingUpdateTarget, setPendingUpdateTarget] = useState<
     "smart" | "data" | "regulasi" | null
   >(null);
@@ -478,64 +492,151 @@ export default function App() {
     [kasubdis.isUnlocked, flushOutboxIfPossible]
   );
 
-  // Boot Local-First: Muat segera dari IndexedDB lalu sinkronkan dengan Firestore
+  // Auto-Sync Google Drive via Google Apps Script Web App (/exec) dengan perbandingan id + modifiedTime di IndexedDB
+  const runAppsScriptDriveSync = useCallback(
+    async (initiatedByUser = false, forceFullResync = false) => {
+      if (syncingRef.current) return;
+      syncingRef.current = true;
+      setSyncing(true);
+      setSyncStatus("syncing");
+      setSyncDetail("Menyinkronkan data dari Google Drive...");
+
+      try {
+        const res = await syncFromAppsScriptBridge({
+          existingPersonnel: dataRef.current,
+          existingKaporlap: kaporlapRef.current,
+          existingRegulations: regulationsRef.current,
+          forceFullResync,
+        });
+
+        setLastCheckedAt(res.syncedAt);
+
+        if (res.offline) {
+          setIsNetworkOnline(false);
+          setSyncStatus("offline");
+          setSyncDetail("Offline · Cache IndexedDB");
+          if (initiatedByUser) {
+            setSyncNotice({
+              type: "info",
+              text: `${res.message} (${dataRef.current.length} Personel, ${regulationsRef.current.length} Regulasi).`,
+            });
+          }
+          return;
+        }
+
+        setIsNetworkOnline(true);
+
+        if (!res.ok) {
+          setSyncStatus("local_fallback");
+          setSyncDetail("Cache Lokal IndexedDB");
+          if (initiatedByUser) {
+            setSyncNotice({
+              type: "info",
+              text: res.message,
+            });
+          }
+          return;
+        }
+
+        dataRef.current = res.personnel;
+        kaporlapRef.current = res.kaporlap;
+        regulationsRef.current = res.regulations;
+        dataCountRef.current = res.personnel.length;
+
+        setData(res.personnel);
+        setKaporlapList(res.kaporlap);
+        setRegulations(res.regulations);
+        setLastSyncedAt(res.syncedAt);
+        setSyncStatus("synced");
+        setSyncDetail(res.upToDate ? "Data sudah mutakhir (Sync OK)" : "Sync OK");
+
+        if (res.pendingEncryptedFiles.length > 0) {
+          setVaultPassError(null);
+          setPendingVaultFiles(res.pendingEncryptedFiles);
+        }
+
+        if (initiatedByUser || !res.upToDate || res.pendingEncryptedFiles.length > 0) {
+          setSyncNotice({
+            type: res.pendingEncryptedFiles.length > 0 ? "info" : "success",
+            text: res.message,
+          });
+        }
+      } catch {
+        const online = typeof navigator !== "undefined" ? navigator.onLine : true;
+        const checkedIso = await touchLocalCheckTimestamp(dataCountRef.current);
+        setLastCheckedAt(checkedIso);
+        setIsNetworkOnline(online);
+        setSyncStatus(online ? "local_fallback" : "offline");
+        setSyncDetail(online ? "Cache Lokal IndexedDB" : "Offline · Cache IndexedDB");
+        if (initiatedByUser) {
+          setSyncNotice({
+            type: "info",
+            text: "Menggunakan cache IndexedDB terakhir. Anda juga dapat memilih berkas manual dari Drive.",
+          });
+        }
+      } finally {
+        syncingRef.current = false;
+        setSyncing(false);
+        setLoading(false);
+      }
+    },
+    []
+  );
+
+  // Boot Local-First: Muat segera dari IndexedDB (non-blocking), lalu auto-sync inkremental via Apps Script (/exec)
   useEffect(() => {
     if (!currentUser) return;
     let cancelled = false;
     (async () => {
       const local = await loadLocalHubState();
-      if (!cancelled) {
-        if (local.personnel.length > 0) {
-          setData(local.personnel);
-          setKaporlapList(local.kaporlap);
-          setRegulations(local.regulations);
-          setAuditLog(local.auditLog);
-          setPendingOutboxCount(local.outbox.length);
-          if (local.meta) {
-            setHubRevision(local.meta.revision);
-            setLastSyncedAt(local.meta.lastSyncedAt);
-            if (local.meta.lastCheckedAt || local.meta.lastSyncedAt) {
-              setLastCheckedAt(local.meta.lastCheckedAt || local.meta.lastSyncedAt);
-            }
+      if (cancelled) return;
+
+      dataRef.current = local.personnel;
+      kaporlapRef.current = local.kaporlap;
+      regulationsRef.current = local.regulations;
+      dataCountRef.current = local.personnel.length;
+
+      if (local.personnel.length > 0 || local.regulations.length > 0 || local.kaporlap.length > 0) {
+        setData(local.personnel);
+        setKaporlapList(local.kaporlap);
+        setRegulations(local.regulations);
+        setAuditLog(local.auditLog);
+        setPendingOutboxCount(local.outbox.length);
+        if (local.meta) {
+          setHubRevision(local.meta.revision);
+          setLastSyncedAt(local.meta.lastSyncedAt);
+          if (local.meta.lastCheckedAt || local.meta.lastSyncedAt) {
+            setLastCheckedAt(local.meta.lastCheckedAt || local.meta.lastSyncedAt);
           }
-          setLoading(false);
-        } else {
-          setData([]);
-          setKaporlapList([]);
-          setRegulations([]);
-          setAuditLog([]);
-          setPendingOutboxCount(0);
-          setLoading(false);
         }
+      } else {
+        setData([]);
+        setKaporlapList([]);
+        setRegulations([]);
+        setAuditLog([]);
+        setPendingOutboxCount(0);
       }
+      setLoading(false);
+
+      // Jalankan Auto-Sync non-blocking setelah cache lokal tampil
+      void runAppsScriptDriveSync(false);
     })();
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentUser]);
+  }, [currentUser, runAppsScriptDriveSync]);
 
-  // Mode Pembaca Ringan (Drive-Only Smart Analyzer): Tidak menggunakan polling berkala di latar belakang agar HP super ringan
-  useEffect(() => {
-    if (!currentUser) return;
-    const online = typeof navigator !== "undefined" ? navigator.onLine : true;
-    setIsNetworkOnline(online);
-    setSyncStatus(online ? "local_fallback" : "offline");
-    setSyncDetail(online ? "Mode Drive Online · Siap Analisis AI" : "Mode Lokal Aman · Offline");
-  }, [currentUser]);
-
-  // Pantau status jaringan nyata (navigator.onLine) secara real-time tanpa menarik snapshot Firestore otomatis
+  // Pantau status jaringan nyata (navigator.onLine) & picu auto-sync saat online kembali
   useEffect(() => {
     if (!currentUser) return;
     const onOnline = () => {
       setIsNetworkOnline(true);
-      setSyncStatus("local_fallback");
-      setSyncDetail("Mode Drive Online · Siap Analisis AI");
+      void runAppsScriptDriveSync(false);
     };
     const onOffline = () => {
       setIsNetworkOnline(false);
       setSyncStatus("offline");
-      setSyncDetail("Mode Lokal Aman · Offline");
+      setSyncDetail("Offline · Cache IndexedDB");
     };
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
@@ -543,7 +644,7 @@ export default function App() {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
-  }, [currentUser]);
+  }, [currentUser, runAppsScriptDriveSync]);
 
   useEffect(() => {
     if (kasubdis.isUnlocked && pendingOutboxCount > 0) {
@@ -1261,17 +1362,27 @@ export default function App() {
 
   const handlePurgeAllLocalData = useCallback(async () => {
     await purgeAllLocalCollectionsData();
+    dataRef.current = [];
+    kaporlapRef.current = [];
+    regulationsRef.current = [];
+    dataCountRef.current = 0;
     setData([]);
     setKaporlapList([]);
     setRegulations([]);
     setAuditLog([]);
     setPendingOutboxCount(0);
+    setPendingVaultFiles([]);
+    setVaultPassInput("");
+    setVaultPassError(null);
     setHubRevision(1);
     setLastSyncedAt("");
     setLastCheckedAt("");
+    const online = typeof navigator !== "undefined" ? navigator.onLine : true;
+    setSyncStatus(online ? "local_fallback" : "offline");
+    setSyncDetail(online ? "Cache Lokal Bersih (0 Data)" : "Offline · Cache IndexedDB");
     setSyncNotice({
       type: "success",
-      text: "Seluruh data lokal berhasil dikosongkan. Aplikasi siap diisi ulang.",
+      text: "Seluruh data lokal & manifest Drive berhasil dikosongkan. Aplikasi siap disinkronkan ulang.",
     });
     return { ok: true, summary: "Seluruh data lokal berhasil dikosongkan." };
   }, []);
@@ -1544,7 +1655,7 @@ export default function App() {
           onSearchSubmit={handleGlobalSearchSubmit}
           onResetSearch={handleGlobalSearchReset}
           activeQuery={globalSearchQuery}
-          onSyncNow={() => syncWithCentralHub(true, true)}
+          onSyncNow={() => runAppsScriptDriveSync(true)}
           totalPersonnel={data.length}
           lastSyncedAt={lastSyncedAt}
           lastCheckedAt={lastCheckedAt}
@@ -1559,6 +1670,7 @@ export default function App() {
             setUpdateDataInitialSection("backup");
             setShowUpdateDataModal(true);
           }}
+          onOpenManualDriveReader={() => setShowDriveReaderModal(true)}
           fontScale={Number(fontScale) / 100}
           greetingTitle={greetingText}
           userLabel={currentUser.pangkatNama}
@@ -1836,6 +1948,11 @@ export default function App() {
         onUnlock={kasubdis.unlock}
         onLock={(alsoSignOut) => kasubdis.lock(false, alsoSignOut)}
         onChangePassword={kasubdis.changePassword}
+        onSyncDriveNow={() => runAppsScriptDriveSync(true)}
+        onPurgeLocalCache={async () => {
+          await handlePurgeAllLocalData();
+        }}
+        isDriveSyncing={syncing}
       />
 
       <UpdateSumberDataModal
@@ -1887,6 +2004,11 @@ export default function App() {
         existingKaporlap={kaporlapList}
         existingRegulations={regulations}
         onDataLoaded={(result) => {
+          const nowIso = new Date().toISOString();
+          dataRef.current = result.personnel;
+          kaporlapRef.current = result.kaporlap;
+          regulationsRef.current = result.regulations;
+          dataCountRef.current = result.personnel.length;
           setData(result.personnel);
           setKaporlapList(result.kaporlap);
           setRegulations(result.regulations);
@@ -1894,12 +2016,156 @@ export default function App() {
             type: "success",
             text: result.summary,
           });
-          setLastSyncedAt(new Date().toLocaleTimeString("id-ID"));
+          setLastSyncedAt(nowIso);
+          setLastCheckedAt(nowIso);
+          setSyncStatus("synced");
+          setSyncDetail("Data dimuat manual (Sync OK)");
           if (result.openAnalyzerAfter) {
             setActiveTab("analisis_cerdas");
           }
         }}
       />
+
+      {/* Modal Passphrase AES-256-GCM In-Memory untuk File .lekenc Hasil Auto-Sync */}
+      {pendingVaultFiles.length > 0 && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-fade-in"
+        >
+          <div className="relative w-full max-w-md rounded-2xl border border-emerald-500/40 bg-[var(--theme-card-bg)] p-6 shadow-2xl text-[var(--theme-text-primary)] space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 shrink-0">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-lg font-black text-[var(--theme-text-primary)]">
+                    Dekripsi Brankas Drive (.lekenc)
+                  </h3>
+                  <p className="text-[13px] text-[var(--theme-text-muted)]">
+                    Ditemukan <strong>{pendingVaultFiles.length}</strong> berkas terenkripsi AES-256-GCM dari sinkronisasi Google Drive. Passphrase hanya digunakan di memori dan tidak pernah disimpan.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingVaultFiles([]);
+                  setVaultPassInput("");
+                  setVaultPassError(null);
+                }}
+                className="p-2 rounded-lg text-[var(--theme-text-muted)] hover:text-white cursor-pointer"
+                aria-label="Tutup"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] p-3 text-[12.5px] text-[var(--theme-text-secondary)] space-y-1 max-h-28 overflow-y-auto">
+              {pendingVaultFiles.map((item) => (
+                <div key={item.remoteMeta.id} className="font-mono truncate">
+                  • {item.remoteMeta.name}
+                </div>
+              ))}
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!vaultPassInput.trim() || vaultPassBusy) return;
+                setVaultPassBusy(true);
+                setVaultPassError(null);
+                try {
+                  const dec = await decryptPendingDriveVaultFiles({
+                    pendingFiles: pendingVaultFiles,
+                    passphrase: vaultPassInput,
+                    existingPersonnel: dataRef.current,
+                    existingKaporlap: kaporlapRef.current,
+                    existingRegulations: regulationsRef.current,
+                  });
+                  const nowIso = new Date().toISOString();
+                  dataRef.current = dec.personnel;
+                  kaporlapRef.current = dec.kaporlap;
+                  regulationsRef.current = dec.regulations;
+                  dataCountRef.current = dec.personnel.length;
+                  setData(dec.personnel);
+                  setKaporlapList(dec.kaporlap);
+                  setRegulations(dec.regulations);
+                  setLastSyncedAt(nowIso);
+                  setLastCheckedAt(nowIso);
+                  setSyncStatus("synced");
+                  setSyncDetail("Data sudah mutakhir (Sync OK)");
+                  setSyncNotice({ type: "success", text: dec.message });
+                  setPendingVaultFiles([]);
+                  setVaultPassInput("");
+                } catch (err) {
+                  setVaultPassError(
+                    err instanceof Error
+                      ? err.message
+                      : "Passphrase tidak cocok atau berkas .lekenc gagal didekripsi."
+                  );
+                } finally {
+                  setVaultPassBusy(false);
+                }
+              }}
+              className="space-y-3"
+            >
+              <div className="relative">
+                <input
+                  type={showVaultPass ? "text" : "password"}
+                  value={vaultPassInput}
+                  onChange={(e) => setVaultPassInput(e.target.value)}
+                  placeholder="Masukkan passphrase AES-256-GCM..."
+                  autoFocus
+                  className="w-full min-h-[46px] rounded-xl border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] pl-4 pr-11 text-[14.5px] font-semibold text-[var(--theme-text-primary)] focus:outline-none focus:border-emerald-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowVaultPass((v) => !v)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--theme-text-muted)] hover:text-white cursor-pointer"
+                  aria-label={showVaultPass ? "Sembunyikan passphrase" : "Tampilkan passphrase"}
+                >
+                  {showVaultPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+
+              {vaultPassError && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-[13px] font-semibold text-amber-200">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                  <span>{vaultPassError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[var(--theme-card-border)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingVaultFiles([]);
+                    setVaultPassInput("");
+                    setVaultPassError(null);
+                  }}
+                  className="min-h-[44px] px-4 rounded-xl border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] text-[var(--theme-text-secondary)] font-bold text-[14px] cursor-pointer"
+                >
+                  Nanti Saja
+                </button>
+                <button
+                  type="submit"
+                  disabled={vaultPassBusy || !vaultPassInput.trim()}
+                  className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-extrabold text-[14px] flex items-center gap-2 cursor-pointer"
+                >
+                  {vaultPassBusy ? (
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Unlock className="w-4 h-4" />
+                  )}
+                  <span>{vaultPassBusy ? "Mendekripsi..." : "Dekripsi di Memori"}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Modal Konfirmasi Kosongkan Memori HP */}
       {showResetConfirmModal && (

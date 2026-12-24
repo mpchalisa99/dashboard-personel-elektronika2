@@ -3236,6 +3236,109 @@ app.post("/api/drive-analyzer/extract-image", async (req, res) => {
   }
 });
 
+function isAllowedGoogleBridgeUrl(rawUrl: string): URL | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return null;
+    const host = parsed.hostname.toLowerCase();
+    const allowed =
+      host === "script.google.com" ||
+      host === "script.googleusercontent.com" ||
+      host === "drive.google.com" ||
+      host === "drive.usercontent.google.com" ||
+      host === "docs.google.com" ||
+      host.endsWith(".googleusercontent.com");
+    return allowed ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+app.get("/api/drive-bridge/list", async (req, res) => {
+  try {
+    const rawUrl = String(req.query.url || "").trim();
+    const parsed = isAllowedGoogleBridgeUrl(rawUrl);
+    if (!parsed) {
+      return res.status(400).json({ ok: false, error: "URL Jembatan Apps Script tidak valid atau tidak diizinkan." });
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 16000);
+    const upstream = await fetch(parsed.toString(), {
+      method: "GET",
+      redirect: "follow",
+      signal: controller.signal,
+      headers: {
+        Accept: "application/json",
+      },
+    });
+    clearTimeout(timer);
+
+    if (!upstream.ok) {
+      return res.status(upstream.status).json({
+        ok: false,
+        error: `Apps Script mengembalikan status ${upstream.status}.`,
+      });
+    }
+
+    const text = await upstream.text();
+    try {
+      const json = JSON.parse(text);
+      return res.json(json);
+    } catch {
+      return res.status(502).json({
+        ok: false,
+        error: "Respons dari Jembatan Apps Script bukan format JSON yang valid.",
+      });
+    }
+  } catch (err: any) {
+    return res.status(502).json({
+      ok: false,
+      error: err?.name === "AbortError" ? "Timeout menghubungi Jembatan Apps Script." : "Gagal menghubungi Jembatan Apps Script.",
+    });
+  }
+});
+
+app.get("/api/drive-bridge/download", async (req, res) => {
+  try {
+    const rawUrl = String(req.query.url || "").trim();
+    const parsed = isAllowedGoogleBridgeUrl(rawUrl);
+    if (!parsed) {
+      return res.status(400).json({ ok: false, error: "URL unduhan Drive tidak valid atau tidak diizinkan." });
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+    const upstream = await fetch(parsed.toString(), {
+      method: "GET",
+      redirect: "follow",
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (!upstream.ok) {
+      return res.status(upstream.status).json({
+        ok: false,
+        error: `Gagal mengunduh file dari Drive (${upstream.status}).`,
+      });
+    }
+
+    const arrayBuf = await upstream.arrayBuffer();
+    if (arrayBuf.byteLength > 25 * 1024 * 1024) {
+      return res.status(413).json({ ok: false, error: "Ukuran file melebihi batas aman 25 MB." });
+    }
+
+    const contentType = upstream.headers.get("content-type") || "application/octet-stream";
+    res.setHeader("Content-Type", contentType);
+    return res.send(Buffer.from(arrayBuf));
+  } catch (err: any) {
+    return res.status(502).json({
+      ok: false,
+      error: err?.name === "AbortError" ? "Timeout mengunduh berkas Drive." : "Gagal mengunduh berkas Drive.",
+    });
+  }
+});
+
 // Serve frontend with Vite in dev, static files in prod
 async function startServer() {
   try {

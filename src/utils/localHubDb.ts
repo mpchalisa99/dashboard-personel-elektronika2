@@ -123,6 +123,15 @@ export interface LocalHubMeta {
   totalPersonnel: number;
 }
 
+export interface SyncedDriveFileRecord {
+  id: string;
+  name: string;
+  mimeType: string;
+  modifiedTime: string;
+  lastSyncedAt: string;
+  classification?: string;
+}
+
 export interface BackupPackageV1 {
   format: "diskomlekau_backup_v1";
   exportedAt: string;
@@ -544,12 +553,13 @@ export async function purgeAllLocalCollectionsData(): Promise<void> {
     console.warn("Gagal membersihkan IndexedDB:", err);
   }
 
-  // Bersihkan data cache di localStorage (pertahankan tema, font scale, Google Drive Folder ID, dan info login)
+  // Bersihkan data cache di localStorage (pertahankan tema, font scale, Google Drive Folder ID, URL Apps Script, dan info login)
   try {
     const PRESERVED_KEYS = new Set([
       "diskomlekau_theme",
       "diskomlekau_font_scale",
       "diskomlekau_drive_folder_id_v1",
+      "diskomlekau_apps_script_url_v1",
       "diskomlekau_auth_user",
     ]);
 
@@ -604,6 +614,69 @@ export async function purgePwaCachesAndServiceWorker(): Promise<{
   }
 
   return { clearedCaches, unregisteredSW };
+}
+
+const DRIVE_MANIFEST_META_KEY = "drive_file_manifest_v1";
+const DRIVE_MANIFEST_LS_KEY = "diskomlekau_drive_manifest_v1";
+
+export async function loadDriveFileManifest(): Promise<Record<string, SyncedDriveFileRecord>> {
+  try {
+    const db = await openDB();
+    const res = await new Promise<Record<string, SyncedDriveFileRecord> | null>((resolve) => {
+      const tx = db.transaction("meta", "readonly");
+      const req = tx.objectStore("meta").get(DRIVE_MANIFEST_META_KEY);
+      req.onsuccess = () => resolve((req.result as Record<string, SyncedDriveFileRecord>) || null);
+      req.onerror = () => resolve(null);
+    });
+    if (res && typeof res === "object") return res;
+  } catch {
+    // fallback ke localStorage
+  }
+
+  try {
+    const raw = localStorage.getItem(DRIVE_MANIFEST_LS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+export async function saveDriveFileManifest(
+  manifest: Record<string, SyncedDriveFileRecord>
+): Promise<void> {
+  try {
+    const db = await openDB();
+    const tx = db.transaction("meta", "readwrite");
+    tx.objectStore("meta").put(manifest, DRIVE_MANIFEST_META_KEY);
+    await txDone(tx);
+  } catch {
+    // ignore
+  }
+  try {
+    localStorage.setItem(DRIVE_MANIFEST_LS_KEY, JSON.stringify(manifest));
+  } catch {
+    // ignore
+  }
+}
+
+export async function clearDriveFileManifest(): Promise<void> {
+  try {
+    const db = await openDB();
+    const tx = db.transaction("meta", "readwrite");
+    tx.objectStore("meta").delete(DRIVE_MANIFEST_META_KEY);
+    await txDone(tx);
+  } catch {
+    // ignore
+  }
+  try {
+    localStorage.removeItem(DRIVE_MANIFEST_LS_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 export async function enqueueOutboxMutation(

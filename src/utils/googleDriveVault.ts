@@ -4,7 +4,11 @@ import { loadLocalHubState, saveSnapshotToLocalDB, type LocalPersonnelRecord, ty
 export { COLLECTIONS };
 
 export const DEFAULT_DRIVE_FOLDER_ID = "1oyescsEcNceqehTryKl5ZVC7Y8Kpc6sp";
+export const DEFAULT_APPS_SCRIPT_BRIDGE_URL =
+  "https://script.google.com/macros/s/AKfycbx9dQsDA1i93jX-OfYHOmOttanwjU0JdpXEw2TOkGTMzxpUqe18VwnLAfA1IQ096dOX/exec";
+
 const DRIVE_FOLDER_KEY = "diskomlekau_drive_folder_id_v1";
+const APPS_SCRIPT_URL_KEY = "diskomlekau_apps_script_url_v1";
 
 export function getStoredDriveFolderId(): string {
   if (typeof window === "undefined") return DEFAULT_DRIVE_FOLDER_ID;
@@ -14,6 +18,27 @@ export function getStoredDriveFolderId(): string {
 export function setStoredDriveFolderId(folderId: string): void {
   if (typeof window === "undefined") return;
   localStorage.setItem(DRIVE_FOLDER_KEY, folderId.trim() || DEFAULT_DRIVE_FOLDER_ID);
+}
+
+export function getStoredAppsScriptUrl(): string {
+  if (typeof window === "undefined") return DEFAULT_APPS_SCRIPT_BRIDGE_URL;
+  return localStorage.getItem(APPS_SCRIPT_URL_KEY) || DEFAULT_APPS_SCRIPT_BRIDGE_URL;
+}
+
+export function setStoredAppsScriptUrl(url: string): void {
+  if (typeof window === "undefined") return;
+  const cleaned = url.trim();
+  if (!cleaned) {
+    localStorage.setItem(APPS_SCRIPT_URL_KEY, DEFAULT_APPS_SCRIPT_BRIDGE_URL);
+    return;
+  }
+  localStorage.setItem(APPS_SCRIPT_URL_KEY, cleaned);
+}
+
+export function resetDriveConnectionDefaults(): void {
+  if (typeof window === "undefined") return;
+  localStorage.setItem(DRIVE_FOLDER_KEY, DEFAULT_DRIVE_FOLDER_ID);
+  localStorage.setItem(APPS_SCRIPT_URL_KEY, DEFAULT_APPS_SCRIPT_BRIDGE_URL);
 }
 
 async function deriveKeyFromPassphrase(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
