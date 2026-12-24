@@ -15,6 +15,8 @@ import {
 } from "./anomalyDetector";
 import { comparePersonnelByRankAndNrp, getRankOrder } from "./rankHierarchy";
 import {
+  calculateMDPInfo,
+  classifyAcademicQualification,
   normalizeKategoriByPangkat,
   toLocalDateFromFlexible,
 } from "./personnelNormalizer";
@@ -208,37 +210,40 @@ export function buildCrossAnalysisReport(
       const target = nextOfficerRank(p.PANGKAT);
       const pLower = p.PANGKAT.trim().toLowerCase();
       if (target !== "-" && !pLower.startsWith("mars")) {
-        const ukpDetail = calculateUKPEligibilityDetails(
-          p.PANGKAT,
-          p.SUMBER_PA || p.sumber_masuk || "",
-          p.TAHUN_LULUS || p.tahun_lulus || 0,
-          p.DIKBANG || "",
-          p.TMT_PANGKAT
-        );
-        const eligDate = toLocalDateFromFlexible(p.UKP_ELIGIBLE_DATE || ukpDetail.eligibleDate);
-        const mdpReq = p.MDP_DIBUTUHKAN || ukpDetail.mdpDibutuhkan;
-        const mddpOk = mddp >= 1.0 || !p.TMT_PANGKAT;
+        const mdpInfo = calculateMDPInfo(p);
+        if (mdpInfo.hasValidTmt) {
+          const ukpDetail = calculateUKPEligibilityDetails(
+            p.PANGKAT,
+            p.SUMBER_PA || p.sumber_masuk || "",
+            mdpInfo.tahunMulaiPa,
+            p.DIKBANG || "",
+            p.TMT_PANGKAT
+          );
+          const eligDate = toLocalDateFromFlexible(p.UKP_ELIGIBLE_DATE || ukpDetail.eligibleDate);
+          const mdpReq = p.MDP_DIBUTUHKAN || ukpDetail.mdpDibutuhkan;
+          const mddpOk = mddp >= 1.0 || !p.TMT_PANGKAT;
 
-        let status: UkpAnalysisItem["status"] = "belum";
-        if (eligDate && eligDate <= now && mddp >= 1.0) {
-          status = "siap_ukp";
-          readyUkpOfficers++;
-        } else if (eligDate && eligDate <= next12m && mddpOk) {
-          status = "mendekati_ukp";
-        }
+          let status: UkpAnalysisItem["status"] = "belum";
+          if (eligDate && eligDate <= now && mddp >= 1.0) {
+            status = "siap_ukp";
+            readyUkpOfficers++;
+          } else if (eligDate && eligDate <= next12m && mddpOk) {
+            status = "mendekati_ukp";
+          }
 
-        if (status === "siap_ukp" || status === "mendekati_ukp") {
-          ukpItems.push({
-            person: p,
-            kategori: "perwira",
-            currentRank: p.PANGKAT,
-            targetRank: target,
-            mddpYears: mddp,
-            requiredMdpOrMddp: mdpReq,
-            eligibleDate: p.UKP_ELIGIBLE_DATE || ukpDetail.eligibleDate,
-            status,
-            keterangan: ukpDetail.keterangan,
-          });
+          if (status === "siap_ukp" || status === "mendekati_ukp") {
+            ukpItems.push({
+              person: p,
+              kategori: "perwira",
+              currentRank: p.PANGKAT,
+              targetRank: target,
+              mddpYears: mddp,
+              requiredMdpOrMddp: mdpReq,
+              eligibleDate: p.UKP_ELIGIBLE_DATE || ukpDetail.eligibleDate,
+              status,
+              keterangan: ukpDetail.keterangan,
+            });
+          }
         }
       }
     } else {
@@ -311,11 +316,15 @@ export function buildCrossAnalysisReport(
     }
 
     // --- Education & Dikbang Stats (No false-positive on non-Sesko/non-Lemhannas!) ---
-    const dikumRaw = `${p.PENDIDIKAN || ""} ${(p as any).DIKUMTI || ""}`.toUpperCase();
-    if (/\bS-?3\b|DOKTOR/.test(dikumRaw)) dikumCounts.s3++;
-    else if (/\bS-?2\b|MAGISTER|PASCA/.test(dikumRaw)) dikumCounts.s2++;
-    else if (/\bS-?1\b|SARJANA|\bD-?4\b/.test(dikumRaw)) dikumCounts.s1++;
-    else if (/\bD-?3\b|DIPLOMA/.test(dikumRaw)) dikumCounts.d3++;
+    const academicLevel = classifyAcademicQualification({
+      PENDIDIKAN: p.PENDIDIKAN,
+      DIKUMTI: (p as any).DIKUMTI || (p as any).dikumti,
+      NAMA: p.NAMA,
+    });
+    if (academicLevel === "S3") dikumCounts.s3++;
+    else if (academicLevel === "S2") dikumCounts.s2++;
+    else if (academicLevel === "S1") dikumCounts.s1++;
+    else if (academicLevel === "D3") dikumCounts.d3++;
     else dikumCounts.sltaOrOther++;
 
     const dikbangRaw = `${p.DIKBANG || ""} ${(p as any).DIKMILTI || ""} ${(p as any).DIKBANGUM || ""}`.toLowerCase();

@@ -14,6 +14,8 @@ export interface Personnel {
   TEMPAT_LAHIR?: string;
   TGL_LAHIR: string;
   TMT_PANGKAT: string;
+  TMT_PERWIRA?: string;
+  TMT_LETDA?: string;
   TMT_JABATAN?: string;
   TGL_SKEP?: string;
   SUMBER_PA: string;

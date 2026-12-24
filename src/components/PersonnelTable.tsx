@@ -64,6 +64,9 @@ import {
   isLulusanLemhannas
 } from "../utils/criteriaChecker";
 import {
+  calculateMDPInfo,
+  classifyAcademicQualification,
+  classifySubKorps,
   formatIndonesianDateDisplay,
   getSafeBirthAge,
   normalizeNrp,
@@ -145,7 +148,7 @@ export default function PersonnelTable({
     externalSearchMode || (searchInputMode === "nrp" ? "nrp" : "name");
   const [activeFilter, setActiveFilter] = useState<FilterType>("Semua");
   const [golonganFilter, setGolonganFilter] = useState<"Semua" | "Perwira" | "Bintara" | "Tamtama">("Semua");
-  const [profesiFilter, setProfesiFilter] = useState<"Semua" | "Radar" | "Komunikasi" | "Avionik">("Semua");
+  const [profesiFilter, setProfesiFilter] = useState<"Semua" | "Radar" | "Komunikasi" | "Avionik" | "Belum Terpetakan">("Semua");
   const [pangkatFilter, setPangkatFilter] = useState<string[]>([]);
   const [pendidikanFilter, setPendidikanFilter] = useState<string[]>([]);
   const [satuanFilter, setSatuanFilter] = useState<string[]>([]);
@@ -417,16 +420,23 @@ export default function PersonnelTable({
     return { Semua: data.length, Perwira: pa, Bintara: ba, Tamtama: ta };
   }, [data]);
 
-  // Sub Korp / Profesi counts (Radar, Komunikasi, Avionik)
+  // Sub Korp / Profesi counts (Radar, Komunikasi, Avionik, Belum Terpetakan — total selalu 100%)
   const profesiCounts = useMemo(() => {
-    let rad = 0, kom = 0, avi = 0;
+    let rad = 0, kom = 0, avi = 0, unmapped = 0;
     data.forEach((p) => {
-      const prof = (p.PROFESI || p.SUB_KORPS || "").toLowerCase();
-      if (prof.includes("rad")) rad++;
-      else if (prof.includes("kom")) kom++;
-      else if (prof.includes("avi") || prof.includes("alnav")) avi++;
+      const sub = classifySubKorps(p);
+      if (sub === "Radar") rad++;
+      else if (sub === "Komunikasi") kom++;
+      else if (sub === "Avionik") avi++;
+      else unmapped++;
     });
-    return { Semua: data.length, Radar: rad, Komunikasi: kom, Avionik: avi };
+    return {
+      Semua: data.length,
+      Radar: rad,
+      Komunikasi: kom,
+      Avionik: avi,
+      BelumTerpetakan: unmapped,
+    };
   }, [data]);
 
   // Masa Jabatan / Durasi SKEP counts (> 2 thn, > 3 thn, > 4 thn)
@@ -737,14 +747,9 @@ export default function PersonnelTable({
       const checkProf = String(row.PROFESI || row.SUB_KORPS || "").toLowerCase();
       if (checkProf.includes("informatika") || checkProf === "it") return false;
 
-      // Filter Kategori Sub Korp / Profesi (Radar, Komunikasi, Avionik)
-      // Ketentuan: Alnavud / Albanav masuk sub korp / profesi Avionik
+      // Filter Kategori Sub Korp / Profesi (Radar, Komunikasi, Avionik, Belum Terpetakan)
       if (profesiFilter !== "Semua") {
-        if (profesiFilter.toLowerCase() === "avionik") {
-          if (!checkProf.includes("avionik") && !checkProf.includes("avi") && !checkProf.includes("alnav")) return false;
-        } else {
-          if (!checkProf.includes(profesiFilter.toLowerCase())) return false;
-        }
+        if (classifySubKorps(row) !== profesiFilter) return false;
       }
 
       // Multi-select Golongan Kepangkatan (Perwira, Bintara, Tamtama)
@@ -758,9 +763,14 @@ export default function PersonnelTable({
         if (!pangkatFilter.includes(stdRank) && !pangkatFilter.includes(row.PANGKAT)) return false;
       }
 
-      // Multi-select Pendidikan
+      // Multi-select Pendidikan (seragam S3/S2/S1/D3/SMA termasuk gelar di NAMA & tanda hubung/spasi)
       if (pendidikanFilter.length > 0) {
-        if (!pendidikanFilter.includes(row.PENDIDIKAN)) return false;
+        const rowEdu = classifyAcademicQualification({
+          PENDIDIKAN: row.PENDIDIKAN,
+          DIKUMTI: row.DIKUMTI || row.dikumti,
+          NAMA: row.NAMA,
+        });
+        if (!pendidikanFilter.includes(rowEdu)) return false;
       }
       
       // Filter Satrad jika tombol Akses Cepat Satrad sedang aktif
@@ -1547,7 +1557,7 @@ export default function PersonnelTable({
         {/* Kategori Sub Korp / Profesi Filter Bar (Radar, Komunikasi, Avionik) */}
         <div className="flex flex-col gap-1.5 p-2 bg-zinc-950/60 rounded-md border border-zinc-850">
           <div className="flex items-center justify-between flex-wrap gap-1">
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <div className="p-0.5 rounded bg-blue-500/10 border border-blue-500/20 text-blue-400">
                 <Shield className="w-2.5 h-2.5" />
               </div>
@@ -1557,6 +1567,23 @@ export default function PersonnelTable({
               <span className="text-[8px] text-zinc-500 font-medium">
                 (Radar, Komunikasi, Avionik)
               </span>
+              {profesiCounts.BelumTerpetakan > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfesiFilter(profesiFilter === "Belum Terpetakan" ? "Semua" : "Belum Terpetakan");
+                    setCurrentPage(1);
+                  }}
+                  title="Tampilkan personel yang Sub-Korps / Profesinya belum terpetakan"
+                  className={`text-[8px] px-1.5 py-0.5 rounded font-bold border transition-all cursor-pointer tabular-nums ${
+                    profesiFilter === "Belum Terpetakan"
+                      ? "bg-amber-600 text-white border-amber-400"
+                      : "bg-amber-950/50 text-amber-300 border-amber-500/40 hover:bg-amber-900/60"
+                  }`}
+                >
+                  Belum Terpetakan: {profesiCounts.BelumTerpetakan}
+                </button>
+              )}
             </div>
             {profesiFilter !== "Semua" && (
               <button
@@ -4088,18 +4115,30 @@ export default function PersonnelTable({
                     <span className="text-zinc-500">TMT Pangkat:</span>
                     <span className="text-zinc-300 font-mono text-[10.5px]">{formatDate(selectedPerson.TMT_PANGKAT)} ({calculateMDDP(selectedPerson.TMT_PANGKAT)} Th)</span>
                   </div>
-                  {["letda", "lettu", "kapten", "mayor", "letkol", "kolonel", "marsma", "marsda", "marsdya", "marsekal"].some(r => (selectedPerson.PANGKAT || "").toLowerCase().includes(r)) && (
-                    <div className="flex justify-between py-0.5 border-b border-zinc-850">
-                      <span className="text-zinc-500 font-bold text-emerald-400">MDP:</span>
-                      <span className="text-zinc-300 font-mono font-bold text-emerald-400 text-[10.5px]">
-                        {new Date().getFullYear() - (selectedPerson.TAHUN_LULUS || 0)} Tahun
-                      </span>
-                    </div>
-                  )}
+                  {["letda", "lettu", "kapten", "mayor", "letkol", "kolonel", "marsma", "marsda", "marsdya", "marsekal"].some(r => (selectedPerson.PANGKAT || "").toLowerCase().includes(r)) && (() => {
+                    const mdpInfo = calculateMDPInfo(selectedPerson);
+                    return (
+                      <div className="flex justify-between items-center py-0.5 border-b border-zinc-850 gap-2">
+                        <span className="text-zinc-500 font-bold text-emerald-400">MDP:</span>
+                        {mdpInfo.hasValidTmt ? (
+                          <span className="font-mono font-bold text-emerald-400 text-[10.5px]">
+                            {mdpInfo.displayText}
+                          </span>
+                        ) : (
+                          <span className="font-mono font-bold text-amber-300 text-[10px] text-right">
+                            - (Belum ada TMT Perwira) ·{" "}
+                            <span className="px-1 py-0.2 rounded bg-amber-950/60 border border-amber-500/40 text-[9px]">
+                              Perlu Cek Berkas
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <div className="flex justify-between items-center py-0.5 border-b border-zinc-850">
                     <span className="text-zinc-500">Tempat Lahir:</span>
                     <span className="text-zinc-200 font-bold text-[10.5px]">
-                      {selectedPerson.TEMPAT_LAHIR || selectedPerson.TMP_LAHIR || "- (Data sumber kosong)"}
+                      {selectedPerson.TEMPAT_LAHIR || selectedPerson.TMP_LAHIR || "- (Belum diisi)"}
                     </span>
                   </div>
 
@@ -4117,6 +4156,7 @@ export default function PersonnelTable({
                         const tmp = selectedPerson.TEMPAT_LAHIR || selectedPerson.TMP_LAHIR || "";
                         const tgl = formatDate(selectedPerson.TGL_LAHIR);
                         if (!tmp && tgl === "-") return "- (Data sumber kosong)";
+                        if (!tmp && tgl !== "-") return `${tgl} (Tempat lahir belum diisi)`;
                         return [tmp, tgl !== "-" ? tgl : ""].filter(Boolean).join(", ");
                       })()}
                     </span>
@@ -4480,9 +4520,10 @@ export default function PersonnelTable({
                                 return <span className="text-amber-400 font-bold">- (Data sumber kosong)</span>;
                               }
                               return (
-                                <span className="text-amber-300 font-bold">
+                                <span className="text-emerald-300 font-bold">
                                   {tmp ? `${tmp}${tglText !== "-" ? ", " : ""}` : ""}
                                   {tglText !== "-" ? tglText : ""}
+                                  {!tmp && tglText !== "-" ? " (Tempat lahir belum diisi)" : ""}
                                   {ageInfo.isValid ? ` (${ageInfo.shortLabel})` : " (Data sumber kosong)"}
                                 </span>
                               );
@@ -4548,7 +4589,13 @@ export default function PersonnelTable({
                                           : "bg-red-950/20 text-red-400 border-red-900/50"
                                       }`}
                                     >
-                                      {item.status === "pass" ? "LULUS" : item.status === "warning" ? "DITINJAU" : "GAGAL"}
+                                      {item.statusLabel
+                                        ? item.statusLabel
+                                        : item.status === "pass"
+                                          ? "LULUS"
+                                          : item.status === "warning"
+                                            ? "DITINJAU"
+                                            : "GAGAL"}
                                     </span>
                                   </td>
                                   <td className="px-2 py-1.5 text-zinc-300 font-mono text-[10px]">{item.value}</td>

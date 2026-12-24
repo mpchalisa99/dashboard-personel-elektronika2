@@ -422,31 +422,293 @@ export function normalizeKategoriByPangkat(pangkat: string): "perwira" | "bintar
   return "bintara";
 }
 
-function normalizeProfesiAndSubKorps(rawSub: string, rawKejuruan: string): string {
-  const combined = `${rawSub} ${rawKejuruan}`.toLowerCase();
-  if (combined.includes("rad") || combined.includes("mondar")) return "Radar";
+export type AcademicQualificationLevel = "S3" | "S2" | "S1" | "D3" | "SMA";
+export type SubKorpsCategory = "Radar" | "Komunikasi" | "Avionik" | "Belum Terpetakan";
+
+export interface MDPInfo {
+  hasValidTmt: boolean;
+  years: number | null;
+  wholeYears: number | null;
+  tahunMulaiPa: number;
+  tmtPerwiraIso: string;
+  displayText: string;
+  statusLabel: "Terhitung" | "Perlu Cek Berkas";
+}
+
+const ACADEMIC_RANK: Record<AcademicQualificationLevel, number> = {
+  SMA: 0,
+  D3: 1,
+  S1: 2,
+  S2: 3,
+  S3: 4,
+};
+
+function classifyDegreeFromSingleText(raw: string, allowNameSuffixes = false): AcademicQualificationLevel {
+  const s = cleanTextField(raw);
+  if (!s) return "SMA";
+
+  // Hilangkan spasi dan tanda hubung untuk pencocokan jenjang standar ("S-3" -> "S3", "S 2" -> "S2", "D 3" -> "D3")
+  const upper = s.toUpperCase();
+  const compactLevel = upper.replace(/S[\s\-]+([123])/g, "S$1").replace(/D[\s\-]+([34])/g, "D$1");
+
+  // S3 / Doktor
   if (
-    combined.includes("kom") ||
-    combined.includes("monrad") ||
-    combined.includes("ponlek") ||
-    combined.includes("alkom") ||
-    combined.includes("telekom") ||
-    combined.includes("komunikasi") ||
-    combined.includes("pllu")
+    /(?:^|[\s,;/(.])(?:S3|DOKTOR|PH\.?\s*D\.?)(?=$|[\s,;/.)])/i.test(compactLevel) ||
+    /(?:^|[\s,;/(.])DR\.?(?=\s|,|$)/i.test(upper)
+  ) {
+    return "S3";
+  }
+
+  // S2 / Magister / Gelar S2 (M.M., M.Han., M.T., M.Si., M.Kom., dll.)
+  if (
+    /(?:^|[\s,;/(.])(?:S2|MAGISTER|PASCA\s*SARJANA|M\.?\s*(?:M|HAN|T|SI|KOM|H|PD|SC|ENG|SOS|BA|B\.?A|I\.?KOM|TR(?:\.[A-Z]+)?|A\.?P|KEP|KES|FARM|AK)\.?)(?=$|[\s,;/.)])/i.test(
+      compactLevel
+    )
+  ) {
+    return "S2";
+  }
+
+  // S1 / D4 / Sarjana / Gelar S1 (S.T., S.Kom., S.E., S.H., S.Si., dll.)
+  if (
+    /(?:^|[\s,;/(.])(?:S1|D4|SARJANA|S\.?\s*(?:T|KOM|E|H|SI|SOS|PD|PSI|IP|I\.?P|I\.?K|IK|PT|FARM|KEP|KM|TR(?:\.[A-Z]+)?|SN|AG|HUM)\.?)(?=$|[\s,;/.)])/i.test(
+      compactLevel
+    )
+  ) {
+    return "S1";
+  }
+
+  // D3 / Diploma / A.Md
+  if (
+    /(?:^|[\s,;/(.])(?:D3|DIPLOMA\s*(?:3|III)|A\.?\s*MD\.?(?:\.[A-Z]+)?)(?=$|[\s,;/.)])/i.test(
+      compactLevel
+    )
+  ) {
+    return "D3";
+  }
+
+  // Pencocokan tambahan khusus field pendidikan yang hanya berisi singkatan tanpa spasi/tanda hubung
+  if (!allowNameSuffixes) {
+    const bare = upper.replace(/[\s\-_.]+/g, "");
+    if (bare === "S3" || bare === "DR" || bare === "DOKTOR" || bare === "PHD") return "S3";
+    if (bare === "S2" || bare === "MM" || bare === "MHAN" || bare === "MT" || bare === "MSI" || bare === "MKOM" || bare === "MH") return "S2";
+    if (bare === "S1" || bare === "D4" || bare === "ST" || bare === "SKOM" || bare === "SE" || bare === "SH" || bare === "SSI") return "S1";
+    if (bare === "D3" || bare === "AMD") return "D3";
+  }
+
+  return "SMA";
+}
+
+/**
+ * Menyeragamkan klasifikasi kualifikasi akademik (S3, S2, S1, D3, SMA)
+ * Baik dari kolom PENDIDIKAN/DIKUMTI maupun gelar di NAMA (mis. "Supriyadi, S.T., M.M.").
+ */
+export function classifyAcademicQualification(
+  input:
+    | string
+    | {
+        PENDIDIKAN?: string;
+        DIKUMTI?: string;
+        dikumti?: string;
+        NAMA?: string;
+      }
+    | null
+    | undefined
+): AcademicQualificationLevel {
+  if (!input) return "SMA";
+  if (typeof input === "string") {
+    return classifyDegreeFromSingleText(input, false);
+  }
+
+  const fromPend = classifyDegreeFromSingleText(input.PENDIDIKAN || "", false);
+  const fromDikumti = classifyDegreeFromSingleText(input.DIKUMTI || input.dikumti || "", false);
+  const fromNama = classifyDegreeFromSingleText(input.NAMA || "", true);
+
+  let best: AcademicQualificationLevel = fromPend;
+  if (ACADEMIC_RANK[fromDikumti] > ACADEMIC_RANK[best]) best = fromDikumti;
+  if (ACADEMIC_RANK[fromNama] > ACADEMIC_RANK[best]) best = fromNama;
+  return best;
+}
+
+/**
+ * Mengklasifikasikan Sub Korps / Profesi personel ke Radar, Komunikasi, Avionik, atau Belum Terpetakan
+ * dengan penanganan variasi singkatan (Rad, Kom, Komlek, Av, Avionika, Elek, dll.).
+ */
+export function classifySubKorps(
+  rawSubOrPerson: string | Partial<Personnel> | null | undefined,
+  rawKejuruan?: string
+): SubKorpsCategory {
+  let primary = "";
+  let secondary = "";
+
+  if (typeof rawSubOrPerson === "string") {
+    primary = rawSubOrPerson;
+    secondary = rawKejuruan || "";
+  } else if (rawSubOrPerson && typeof rawSubOrPerson === "object") {
+    primary = [
+      rawSubOrPerson.PROFESI,
+      rawSubOrPerson.SUB_KORPS,
+      rawSubOrPerson.SUB_KORP,
+      (rawSubOrPerson as any).KEJURUAN,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    secondary = rawKejuruan || "";
+  }
+
+  const combined = `${primary} ${secondary}`.toLowerCase().trim();
+  if (!combined) return "Belum Terpetakan";
+
+  // 1. Radar (Radar, Rad, Mondar, Dalrad, Harrad, Satrad)
+  if (/(?:^|[\s/.,_-])(radar|rad|mondar|dalrad|harrad|satrad)(?=$|[\s/.,_-])|radar|mondar|dalrad/.test(combined)) {
+    return "Radar";
+  }
+
+  // 2. Komunikasi (Komunikasi, Kom, Komlek, Alkom, Telekom, Monrad, Ponlek, PLLU, Elek Kom)
+  if (
+    /(?:^|[\s/.,_-])(komunikasi|kom|komlek|alkom|telekom|monrad|ponlek|pllu|komdata)(?=$|[\s/.,_-])|komunikasi|komlek|alkom|telekom|monrad|ponlek|pllu/.test(
+      combined
+    )
   ) {
     return "Komunikasi";
   }
+
+  // 3. Avionik (Avionik, Avionika, Av, Avi, Avb, Albanav, Alnavud, Alnav)
   if (
-    combined.includes("avi") ||
-    combined.includes("albanav") ||
-    combined.includes("alnavud") ||
-    combined.includes("alnav") ||
-    combined.includes("avionik")
+    /(?:^|[\s/.,_-])(avionik|avionika|av|avi|avb|albanav|alnavud|alnav)(?=$|[\s/.,_-])|avionik|avionika|albanav|alnavud|alnav/.test(
+      combined
+    )
   ) {
     return "Avionik";
   }
+
+  return "Belum Terpetakan";
+}
+
+function normalizeProfesiAndSubKorps(rawSub: string, rawKejuruan: string): string {
+  const classified = classifySubKorps(rawSub, rawKejuruan);
+  if (classified !== "Belum Terpetakan") return classified;
   const clean = cleanTextField(rawSub);
   return clean || "Elektronika";
+}
+
+function parseTwoOrFourDigitYear(rawText: string, maxYear: number): number {
+  const s = cleanTextField(rawText);
+  if (!s) return 0;
+
+  // 1. Prioritaskan tahun 4 digit valid (1950..maxYear)
+  const m4 = /\b(19\d{2}|20\d{2})\b/.exec(s);
+  if (m4) {
+    const yr = Number(m4[1]);
+    if (yr >= 1950 && yr <= maxYear) return yr;
+  }
+
+  // 2. Ekstrak tahun 2 digit jika berada di konteks tahun/leting (mis. "98", "'08", "AAU 05", "PK-12")
+  const m2 = /(?:^|['\s/\-])(\d{2})(?=$|\s|[/\-])/.exec(s);
+  if (m2) {
+    const yy = Number(m2[1]);
+    const currentYY = maxYear % 100;
+    const candidate = yy >= 50 ? 1900 + yy : yy <= currentYY ? 2000 + yy : 0;
+    if (candidate >= 1950 && candidate <= maxYear) return candidate;
+  }
+
+  return 0;
+}
+
+function extractYearFromNrpIfSupported(nrpRaw: string, maxYear: number): number {
+  const nrp = normalizeNrp(nrpRaw);
+  if (!nrp) return 0;
+  // Format eksplisit tahun di belakang NRP (mis. 526451/2001)
+  const slashYr = /\/(19\d{2}|20\d{2})$/.exec(nrp);
+  if (slashYr) {
+    const yr = Number(slashYr[1]);
+    if (yr >= 1950 && yr <= maxYear) return yr;
+  }
+  // Format NRP 10-12 digit dengan kode matra + 2 digit tahun masuk (11xx/21xx/31xx)
+  const longNrp = /^(?:11|21|31)(\d{2})\d{4,}$/.exec(nrp);
+  if (longNrp) {
+    const yy = Number(longNrp[1]);
+    const currentYY = maxYear % 100;
+    const yr = yy >= 50 ? 1900 + yy : yy <= currentYY ? 2000 + yy : 0;
+    if (yr >= 1950 && yr <= maxYear) return yr;
+  }
+  return 0;
+}
+
+/**
+ * Menghitung Masa Dinas Perwira (MDP) secara akurat tanpa pernah mengisi tahun saat ini (2026)
+ * saat TMT Perwira / TMT Letda / Tahun Lulus benar-benar kosong.
+ */
+export function calculateMDPInfo(person: Partial<Personnel> | Record<string, any> | null | undefined): MDPInfo {
+  if (!person) {
+    return {
+      hasValidTmt: false,
+      years: null,
+      wholeYears: null,
+      tahunMulaiPa: 0,
+      tmtPerwiraIso: "",
+      displayText: "- (Belum ada TMT Perwira)",
+      statusLabel: "Perlu Cek Berkas",
+    };
+  }
+
+  const now = new Date();
+  const currentYear = now.getFullYear();
+
+  const rawTmtPa =
+    (person as any).TMT_PERWIRA ||
+    (person as any).TMT_LETDA ||
+    (person as any).TMT_PA ||
+    "";
+  const tmtPerwiraIso = parseFlexibleDate(rawTmtPa);
+
+  if (tmtPerwiraIso) {
+    const dt = toLocalDateFromFlexible(tmtPerwiraIso);
+    if (dt && dt.getFullYear() >= 1950 && dt <= now) {
+      const diffYears = Math.max(0, (now.getTime() - dt.getTime()) / (1000 * 60 * 60 * 24 * 365.25));
+      const years = Number(diffYears.toFixed(1));
+      const wholeYears = Math.floor(diffYears);
+      return {
+        hasValidTmt: true,
+        years,
+        wholeYears,
+        tahunMulaiPa: dt.getFullYear(),
+        tmtPerwiraIso,
+        displayText: `${years % 1 === 0 ? years.toFixed(0) : years.toFixed(1)} Tahun`,
+        statusLabel: "Terhitung",
+      };
+    }
+  }
+
+  // Fallback ke Tahun Lulus / Sumber Masuk / Leting / format NRP yang mendukung
+  let tahunMulaiPa = Number((person as any).TAHUN_LULUS || (person as any).tahun_lulus || 0);
+  if (tahunMulaiPa < 1950 || tahunMulaiPa > currentYear) {
+    tahunMulaiPa =
+      parseTwoOrFourDigitYear(String((person as any).SUMBER_PA || (person as any).sumber_masuk || ""), currentYear) ||
+      extractYearFromNrpIfSupported(String((person as any).NRP || ""), currentYear);
+  }
+
+  if (tahunMulaiPa >= 1950 && tahunMulaiPa <= currentYear) {
+    const yrs = Math.max(0, currentYear - tahunMulaiPa);
+    return {
+      hasValidTmt: true,
+      years: yrs,
+      wholeYears: yrs,
+      tahunMulaiPa,
+      tmtPerwiraIso: "",
+      displayText: `${yrs} Tahun`,
+      statusLabel: "Terhitung",
+    };
+  }
+
+  return {
+    hasValidTmt: false,
+    years: null,
+    wholeYears: null,
+    tahunMulaiPa: 0,
+    tmtPerwiraIso: "",
+    displayText: "- (Belum ada TMT Perwira)",
+    statusLabel: "Perlu Cek Berkas",
+  };
 }
 
 /**
@@ -538,7 +800,7 @@ export function normalizePersonnelRecord(
     }
   }
 
-  // TMT Pangkat & TMT Jabatan / SKEP
+  // TMT Pangkat, TMT Perwira / TMT Letda & TMT Jabatan / SKEP
   const tmtPktRes = pickDateAlias(lookup, [
     "TMT_PANGKAT",
     "TMTPANGKAT",
@@ -547,6 +809,19 @@ export function normalizePersonnelRecord(
     "TMT_PANGKAT_TERAKHIR",
   ]);
   if (tmtPktRes.matchedKey) matchedFields.TMT_PANGKAT = tmtPktRes.matchedKey;
+
+  const tmtPerwiraRes = pickDateAlias(lookup, [
+    "TMT_PERWIRA",
+    "TMTPERWIRA",
+    "TMT_PA",
+    "TMTPA",
+    "TMT_LETDA",
+    "TMTLETDA",
+    "TMT_MASUK_PA",
+    "TMT_DINAS_PA",
+    "TMT_DIKMA",
+  ]);
+  if (tmtPerwiraRes.matchedKey) matchedFields.TMT_PERWIRA = tmtPerwiraRes.matchedKey;
 
   const tmtJabRes = pickDateAlias(lookup, [
     "TMT_JABATAN",
@@ -570,7 +845,7 @@ export function normalizePersonnelRecord(
   else if (tglSkepRes.matchedKey) matchedFields.TMT_JABATAN = tglSkepRes.matchedKey;
   if (tglSkepRes.matchedKey) matchedFields.TGL_SKEP = tglSkepRes.matchedKey;
 
-  // Pendidikan Terakhir (Dikum) & Dikbang
+  // Pendidikan Terakhir (Dikum) & Dikbang — seragamkan format S3/S2/S1/D3/SMA termasuk gelar di NAMA
   const pendRes = pickAlias(lookup, [
     "PENDIDIKAN_TERAKHIR",
     "PENDIDIKANTERAKHIR",
@@ -583,6 +858,20 @@ export function normalizePersonnelRecord(
     "IJAZAH",
     "EDUCATION",
   ]);
+  const dikumtiExtra = pickAlias(lookup, ["DIKUMTI", "DIKUM_TI", "DIKUM"]);
+  const normalizedEdu = classifyAcademicQualification({
+    PENDIDIKAN: pendRes.value,
+    DIKUMTI: dikumtiExtra.value,
+    NAMA: nama,
+  });
+  // Jika kolom pendidikan berupa singkatan standar ("S-2", "S 2", "M.M.", "D-3", "A.Md") atau kosong tapi gelar terdeteksi di nama, seragamkan
+  const effectivePendidikan =
+    normalizedEdu !== "SMA" &&
+    (!pendRes.value ||
+      classifyDegreeFromSingleText(pendRes.value, false) === normalizedEdu ||
+      ACADEMIC_RANK[classifyDegreeFromSingleText(pendRes.value, false)] < ACADEMIC_RANK[normalizedEdu])
+      ? normalizedEdu
+      : pendRes.value;
   if (pendRes.matchedKey) matchedFields.PENDIDIKAN = pendRes.matchedKey;
 
   const dikbangRes = pickAlias(lookup, [
@@ -625,7 +914,7 @@ export function normalizePersonnelRecord(
 
   const statusRes = pickAlias(lookup, ["STATUS_DINAS", "STATUS", "ST_DINAS"]);
 
-  // Sumber Masuk & Tahun Lulus
+  // Sumber Masuk & Tahun Lulus / TMT Perwira (JANGAN pernah fallback ke tahun 2026)
   const sumberRes = pickAlias(lookup, [
     "SUMBER_PA",
     "SUMBER_MASUK",
@@ -642,13 +931,25 @@ export function normalizePersonnelRecord(
     "LETING",
     "THN_LULUS",
     "ANGKATAN",
+    "TAHUN_PA",
+    "TAHUN_LETDA",
     "TAHUN",
   ]);
-  const tahunNumMatch = /\b(19\d{2}|20\d{2})\b/.exec(tahunRes.value);
-  const tahunLulus = tahunNumMatch
-    ? Number(tahunNumMatch[1])
-    : Number(tahunRes.value.replace(/\D/g, "")) || 0;
+  const maxCurrentYear = new Date().getFullYear();
+  const tmtPerwiraYear = tmtPerwiraRes.value
+    ? Number(tmtPerwiraRes.value.slice(0, 4))
+    : 0;
+  const parsedTahunLulus =
+    parseTwoOrFourDigitYear(tahunRes.value, maxCurrentYear) ||
+    tmtPerwiraYear ||
+    parseTwoOrFourDigitYear(sumberRes.value, maxCurrentYear) ||
+    extractYearFromNrpIfSupported(nrp, maxCurrentYear);
+  const tahunLulus =
+    parsedTahunLulus >= 1950 && parsedTahunLulus <= maxCurrentYear
+      ? parsedTahunLulus
+      : 0;
   if (tahunRes.matchedKey && tahunLulus > 0) matchedFields.TAHUN_LULUS = tahunRes.matchedKey;
+  else if (tmtPerwiraYear > 0 && tmtPerwiraRes.matchedKey) matchedFields.TAHUN_LULUS = tmtPerwiraRes.matchedKey;
 
   // Estimasi Pensiun & UKP Eligible
   const tglPensiunRes = pickDateAlias(lookup, ["TGL_PENSIUN", "TANGGAL_PENSIUN", "PENSIUN", "TMT_PENSIUN"]);
@@ -697,6 +998,8 @@ export function normalizePersonnelRecord(
     TEMPAT_LAHIR: tmpLahir || undefined,
     TGL_LAHIR: tglLahir,
     TMT_PANGKAT: tmtPktRes.value,
+    TMT_PERWIRA: tmtPerwiraRes.value || undefined,
+    TMT_LETDA: tmtPerwiraRes.value || undefined,
     TMT_JABATAN: tmtJabatan || undefined,
     TGL_SKEP: tglSkep || undefined,
     SUMBER_PA: sumberRes.value,
@@ -704,7 +1007,7 @@ export function normalizePersonnelRecord(
     TAHUN_LULUS: tahunLulus,
     tahun_lulus: tahunLulus,
     DIKBANG: dikbangRes.value,
-    PENDIDIKAN: pendRes.value,
+    PENDIDIKAN: effectivePendidikan,
     TGL_PENSIUN: effectiveTglPensiun || undefined,
     BUP_AGE: rawBupAge,
     KETERANGAN_BUP: rawKetBup,
@@ -778,6 +1081,10 @@ export function mergeNormalizedPersonnel(
   const kotama = coalesceText(incoming.KOTAMA, existing.KOTAMA);
   const kotas = coalesceText(incoming.KOTAS, existing.KOTAS);
   const tmtPangkat = coalesceDate(incoming.TMT_PANGKAT, existing.TMT_PANGKAT);
+  const tmtPerwira = coalesceDate(
+    incoming.TMT_PERWIRA || incoming.TMT_LETDA,
+    existing.TMT_PERWIRA || existing.TMT_LETDA
+  );
   const tmtJabatan = coalesceDate(
     incoming.TMT_JABATAN || incoming.TGL_SKEP,
     existing.TMT_JABATAN || existing.TGL_SKEP
@@ -795,7 +1102,11 @@ export function mergeNormalizedPersonnel(
   const tahunLulus =
     (incoming.TAHUN_LULUS || incoming.tahun_lulus || 0) > 0
       ? Number(incoming.TAHUN_LULUS || incoming.tahun_lulus)
-      : Number(existing.TAHUN_LULUS || existing.tahun_lulus || 0);
+      : (existing.TAHUN_LULUS || existing.tahun_lulus || 0) > 0
+        ? Number(existing.TAHUN_LULUS || existing.tahun_lulus)
+        : tmtPerwira
+          ? Number(tmtPerwira.slice(0, 4))
+          : 0;
   const statusDinas = coalesceText(incoming.STATUS_DINAS, existing.STATUS_DINAS) || "Struktural";
   const subKorps = coalesceText(
     incoming.PROFESI || incoming.SUB_KORPS,
@@ -858,6 +1169,8 @@ export function mergeNormalizedPersonnel(
     TEMPAT_LAHIR: tmpLahir || undefined,
     TGL_LAHIR: tglLahir,
     TMT_PANGKAT: tmtPangkat,
+    TMT_PERWIRA: tmtPerwira || undefined,
+    TMT_LETDA: tmtPerwira || undefined,
     TMT_JABATAN: tmtJabatan || undefined,
     TGL_SKEP: tglSkep || undefined,
     SUMBER_PA: sumberPa,

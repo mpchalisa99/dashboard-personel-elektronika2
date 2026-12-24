@@ -1,6 +1,11 @@
 import { Personnel } from "../mockData";
 import { calculateBUPAndPensionDate } from "./pensionRules";
-import { getSafeBirthAge, parseFlexibleDate, toLocalDateFromFlexible } from "./personnelNormalizer";
+import {
+  calculateMDPInfo,
+  getSafeBirthAge,
+  parseFlexibleDate,
+  toLocalDateFromFlexible,
+} from "./personnelNormalizer";
 
 // Helper: Calculate age from birthdate (supports ISO, DD/MM/YYYY, DD-MM-YYYY, Excel serial)
 export function calculateAge(birthDateStr: string | null | undefined): number {
@@ -39,6 +44,7 @@ export interface EligibilityReport {
   checklist: {
     label: string;
     status: "pass" | "fail" | "warning";
+    statusLabel?: string;
     value: string;
     required: string;
   }[];
@@ -297,13 +303,20 @@ export function checkUKPBataEligibility(person: Personnel): EligibilityReport {
   const ageInfoBata = getSafeBirthAge(person.TGL_LAHIR);
   checklist.push({
     label: "Kelengkapan Berkas Tempat, Tanggal Lahir (TTL) & Usia",
-    status: ageInfoBata.isValid && Boolean(birthPlaceBata) ? "pass" : "warning",
+    status: ageInfoBata.isValid ? "pass" : "warning",
+    statusLabel: ageInfoBata.isValid
+      ? birthPlaceBata
+        ? "LULUS"
+        : "LULUS (Tempat lahir belum diisi)"
+      : "DITINJAU",
     value: ageInfoBata.isValid
-      ? `${ttlBata} (${ageInfoBata.shortLabel})`
+      ? birthPlaceBata
+        ? `${ttlBata} (${ageInfoBata.shortLabel})`
+        : `${parsedTglBata || person.TGL_LAHIR} (${ageInfoBata.shortLabel}) · Tempat lahir belum diisi`
       : ttlBata
         ? `${ttlBata} (Data Tgl Lahir tidak valid)`
         : "- (Data sumber kosong)",
-    required: "Data Tempat, Tanggal Lahir & Usia Terverifikasi Valid"
+    required: "Data Tanggal Lahir & Usia Terverifikasi Valid",
   });
 
   return {
@@ -820,6 +833,40 @@ export function calculateUKPEligibilityDetails(
   const p = (pangkat || "").trim().toLowerCase();
   const d = (dikbang || "").toLowerCase();
   const thn = Number(tahunLulus) || 0;
+
+  // Perwira Tinggi (Pati) tidak bergantung tahun lulus (0 Tahun / Jabatan)
+  const isPatiEarly = ["marsma", "marsda", "marsdya", "marsekal"].some((r) => p.includes(r));
+  if (isPatiEarly) {
+    return {
+      mdpDibutuhkan: 0,
+      eligibleDate: tmtPangkat || "2025-04-01",
+      isTransisi: false,
+      keterangan: "Kenaikan Pangkat Pati Berdasarkan Jabatan Struktural (0 Tahun)"
+    };
+  }
+
+  // Jika Perwira belum memiliki TMT Perwira / Tahun Lulus valid (thn <= 0), JANGAN hitung tanggal fiktif seperti 2047-10-01
+  const isNonPatiPerwira = ["letda", "lettu", "kapten", "mayor", "letkol", "kolonel"].some((r) => p === r || p.includes(r));
+  if (isNonPatiPerwira && (thn < 1950 || thn > new Date().getFullYear())) {
+    const defaultReq =
+      p === "letda"
+        ? 3
+        : p === "lettu"
+          ? 5
+          : p === "kapten"
+            ? 8
+            : p === "mayor"
+              ? 14
+              : p === "letkol"
+                ? 17
+                : 21;
+    return {
+      mdpDibutuhkan: defaultReq,
+      eligibleDate: "",
+      isTransisi: false,
+      keterangan: "Perlu Cek Berkas (Belum ada TMT Perwira)"
+    };
+  }
 
   // 1. Letda -> Lettu (Sesarcab/setingkat)
   // SE/9/IV/2025 Tabel b:
@@ -1525,12 +1572,16 @@ export function checkGeneralUKPEligibility(person: Personnel): EligibilityReport
   const mddp = calculateMDDP(person.TMT_PANGKAT);
   const p = person.PANGKAT.trim().toLowerCase();
   const dikbang = String(person.DIKBANG || "").toLowerCase();
-  const s = String(person.SUMBER_PA || "").toUpperCase();
-  const tahun = person.TAHUN_LULUS || new Date().getFullYear();
+  const mdpInfo = calculateMDPInfo(person);
 
   const checklist: EligibilityReport["checklist"] = [];
   let isEligible = true;
-  let requiredValue = calculateRequiredMDP(person.PANGKAT, person.SUMBER_PA, person.TAHUN_LULUS, person.DIKBANG || "");
+  let requiredValue = calculateRequiredMDP(
+    person.PANGKAT,
+    person.SUMBER_PA || person.sumber_masuk || "",
+    mdpInfo.tahunMulaiPa,
+    person.DIKBANG || ""
+  );
   let targetRank = "";
   
   // Calculate Target Rank
@@ -1606,19 +1657,34 @@ export function checkGeneralUKPEligibility(person: Personnel): EligibilityReport
     });
   } else if (isPerwira) {
     // For Perwira, eligibility is based on Masa Dinas Perwira (MDP) according to SE/9/IV/2025
-    const ukpDetail = calculateUKPEligibilityDetails(person.PANGKAT, person.SUMBER_PA, tahun, person.DIKBANG || "", person.TMT_PANGKAT);
-    const requiredValue = ukpDetail.mdpDibutuhkan;
-    const currentYear = new Date().getFullYear();
-    const mdp = currentYear - tahun;
-    const isMdpValid = mdp >= requiredValue;
-    
-    checklist.push({
-      label: "Masa Dinas Perwira (MDP) - SE/9/IV/2025",
-      status: isMdpValid ? "pass" : "fail",
-      value: `${mdp} Tahun (${ukpDetail.keterangan})`,
-      required: `Minimal ${requiredValue} Tahun (TMT Eligible: ${ukpDetail.eligibleDate || "-"})`
-    });
-    if (!isMdpValid) isEligible = false;
+    if (!mdpInfo.hasValidTmt || mdpInfo.years === null) {
+      checklist.push({
+        label: "Masa Dinas Perwira (MDP) - SE/9/IV/2025",
+        status: "warning",
+        statusLabel: "Perlu Cek Berkas",
+        value: "- (Belum ada TMT Perwira)",
+        required: `Lengkapi TMT Perwira / TMT Letda / Tahun Lulus (Min ${requiredValue} Thn)`
+      });
+      isEligible = false;
+    } else {
+      const ukpDetail = calculateUKPEligibilityDetails(
+        person.PANGKAT,
+        person.SUMBER_PA || person.sumber_masuk || "",
+        mdpInfo.tahunMulaiPa,
+        person.DIKBANG || "",
+        person.TMT_PANGKAT
+      );
+      const reqMdp = ukpDetail.mdpDibutuhkan;
+      const isMdpValid = mdpInfo.years >= reqMdp;
+
+      checklist.push({
+        label: "Masa Dinas Perwira (MDP) - SE/9/IV/2025",
+        status: isMdpValid ? "pass" : "fail",
+        value: `${mdpInfo.displayText} (${ukpDetail.keterangan})`,
+        required: `Minimal ${reqMdp} Tahun (TMT Eligible: ${ukpDetail.eligibleDate || "-"})`
+      });
+      if (!isMdpValid) isEligible = false;
+    }
 
     // Poin 3.a SE/9/IV/2025: MDDP Perwira Letda s.d. Kolonel minimal 1 tahun (2 periode)
     const isMddpValid = mddp >= 1.0;
@@ -1707,13 +1773,20 @@ export function checkGeneralUKPEligibility(person: Personnel): EligibilityReport
   const ageInfoUkp = getSafeBirthAge(person.TGL_LAHIR);
   checklist.push({
     label: "Kelengkapan Berkas Tempat, Tanggal Lahir (TTL) & Usia",
-    status: ageInfoUkp.isValid && Boolean(birthPlaceUkp) ? "pass" : "warning",
+    status: ageInfoUkp.isValid ? "pass" : "warning",
+    statusLabel: ageInfoUkp.isValid
+      ? birthPlaceUkp
+        ? "LULUS"
+        : "LULUS (Tempat lahir belum diisi)"
+      : "DITINJAU",
     value: ageInfoUkp.isValid
-      ? `${ttlUkp} (${ageInfoUkp.shortLabel})`
+      ? birthPlaceUkp
+        ? `${ttlUkp} (${ageInfoUkp.shortLabel})`
+        : `${parsedTglUkp || person.TGL_LAHIR} (${ageInfoUkp.shortLabel}) · Tempat lahir belum diisi`
       : ttlUkp
         ? `${ttlUkp} (Data Tgl Lahir tidak valid)`
         : "- (Data sumber kosong)",
-    required: "Data Tempat, Tanggal Lahir & Usia Terverifikasi Valid"
+    required: "Data Tanggal Lahir & Usia Terverifikasi Valid",
   });
 
   return {

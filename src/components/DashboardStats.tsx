@@ -31,6 +31,10 @@ import {
   getGolonganKepangkatan, 
   getStandardRankCode 
 } from "../utils/rankHierarchy";
+import {
+  classifyAcademicQualification,
+  classifySubKorps,
+} from "../utils/personnelNormalizer";
 
 interface DashboardStatsProps {
   data: Personnel[];
@@ -39,28 +43,31 @@ interface DashboardStatsProps {
 }
 
 export default function DashboardStats({ data, onNavigateToSatuanBaru, onSelectSatrad }: DashboardStatsProps) {
-  // 1. Calculate general numbers
+  // 1. Calculate general numbers (gunakan classifySubKorps agar total = 100%)
   const total = data.length;
-  const radar = data.filter((p) =>
-    (p.PROFESI || p.SUB_KORPS || "").toLowerCase().includes("radar")
-  ).length;
-  const komunikasi = data.filter((p) =>
-    (p.PROFESI || p.SUB_KORPS || "").toLowerCase().includes("komunikasi")
-  ).length;
-  const avionik = data.filter((p) => {
-    const prof = (p.PROFESI || p.SUB_KORPS || "").toLowerCase();
-    return prof.includes("avionik") || prof.includes("avi") || prof.includes("alnav");
-  }).length;
+  let radar = 0;
+  let komunikasi = 0;
+  let avionik = 0;
+  let belumTerpetakan = 0;
+  data.forEach((p) => {
+    const sub = classifySubKorps(p);
+    if (sub === "Radar") radar++;
+    else if (sub === "Komunikasi") komunikasi++;
+    else if (sub === "Avionik") avionik++;
+    else belumTerpetakan++;
+  });
 
   const radarPct = total > 0 ? Math.round((radar / total) * 100) : 0;
   const komunikasiPct = total > 0 ? Math.round((komunikasi / total) * 100) : 0;
   const avionikPct = total > 0 ? Math.round((avionik / total) * 100) : 0;
+  const belumTerpetakanPct = total > 0 ? Math.round((belumTerpetakan / total) * 100) : 0;
 
   // 2. Data for Sub-Korps / Profesi Pie Chart
   const subKorpsChartData = [
     { name: "Radar", value: radar, color: "#f97316" }, // orange
     { name: "Komunikasi", value: komunikasi, color: "#3b82f6" }, // blue
     { name: "Avionik", value: avionik, color: "#a855f7" }, // purple
+    { name: "Belum Terpetakan", value: belumTerpetakan, color: "#64748b" }, // slate
   ].filter((item) => item.value > 0);
 
   // 3. Golongan Kepangkatan calculation (Perwira, Bintara, Tamtama)
@@ -108,23 +115,15 @@ export default function DashboardStats({ data, onNavigateToSatuanBaru, onSelectS
     };
   }).filter((item) => item.Jumlah > 0);
 
-  // 5. Data for Education distribution (Real counts)
+  // 5. Data for Education distribution (Seragam S3/S2/S1/D3/SMA termasuk S-2, M.M., M.Han., S.T., dll.)
   const eduCounts: { [key: string]: number } = { S3: 0, S2: 0, S1: 0, D3: 0, SMA: 0 };
   data.forEach((p) => {
-    const edu = p.PENDIDIKAN.trim().toUpperCase();
-    if (edu in eduCounts) {
-      eduCounts[edu]++;
-    } else if (edu.includes("S3")) {
-      eduCounts.S3++;
-    } else if (edu.includes("S2")) {
-      eduCounts.S2++;
-    } else if (edu.includes("S1")) {
-      eduCounts.S1++;
-    } else if (edu.includes("D3") || edu.includes("D-3")) {
-      eduCounts.D3++;
-    } else {
-      eduCounts.SMA++;
-    }
+    const level = classifyAcademicQualification({
+      PENDIDIKAN: p.PENDIDIKAN,
+      DIKUMTI: (p as any).DIKUMTI || (p as any).dikumti,
+      NAMA: p.NAMA,
+    });
+    eduCounts[level]++;
   });
 
   const maxEduCount = Math.max(...Object.values(eduCounts), 1);
@@ -190,7 +189,14 @@ export default function DashboardStats({ data, onNavigateToSatuanBaru, onSelectS
           </div>
           <div className="my-1">
             <div className="text-3xl font-extrabold theme-kpi-value leading-none tabular-nums">{total}</div>
-            <p className="text-[13px] text-[var(--theme-text-secondary)] font-medium mt-1">Personel aktif</p>
+            <p className="text-[13px] text-[var(--theme-text-secondary)] font-medium mt-1">
+              Personel aktif
+              {belumTerpetakan > 0 && (
+                <span className="block text-[11px] text-amber-300/90 font-semibold tabular-nums mt-0.5">
+                  Belum Terpetakan: {belumTerpetakan} ({belumTerpetakanPct}%)
+                </span>
+              )}
+            </p>
           </div>
         </div>
 
