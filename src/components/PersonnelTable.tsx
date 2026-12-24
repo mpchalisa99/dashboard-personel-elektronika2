@@ -308,9 +308,9 @@ export default function PersonnelTable({
     return formatIndonesianDateDisplay(dateStr);
   };
 
-  // Pagination & Sorting state
+  // Pagination & Sorting state (Default 25 baris/halaman agar HP super ringan)
   const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage, setItemsPerPage] = useState(10);
+  const [itemsPerPage, setItemsPerPage] = useState(25);
   const [sortColumn, setSortColumn] = useState<keyof Personnel | "TGL_PENSIUN" | "UKP_ELIGIBLE_DATE">("PANGKAT");
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
 
@@ -3710,10 +3710,10 @@ export default function PersonnelTable({
               }}
               className="min-h-[52px] px-3 py-2 border border-zinc-700 rounded-xl bg-zinc-950 text-white text-[16px] font-bold cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-sky-400"
             >
-              <option value={5}>5 per Hal</option>
-              <option value={10}>10 per Hal</option>
-              <option value={20}>20 per Hal</option>
+              <option value={25}>25 per Hal (Default Cepat)</option>
               <option value={50}>50 per Hal</option>
+              <option value={100}>100 per Hal</option>
+              <option value={10}>10 per Hal</option>
             </select>
           </div>
 

@@ -83,9 +83,14 @@ import {
   ShieldCheck,
   KeyRound,
   Database,
+  FolderOpen,
+  ExternalLink,
+  Trash2,
 } from "lucide-react";
 import BaganValidasiOrganisasi from "./components/BaganValidasiOrganisasi";
 import PejabatPatiTable from "./components/PejabatPatiTable";
+import DriveReaderModal from "./components/DriveReaderModal";
+import { purgeAllLocalCollectionsData } from "./utils/localHubDb";
 
 type FontScale = "100" | "115" | "130";
 
@@ -206,6 +211,8 @@ export default function App() {
   >("upload");
   const [quickEditNrp, setQuickEditNrp] = useState<string>("");
   const [showUpdateRegulasiModal, setShowUpdateRegulasiModal] = useState<boolean>(false);
+  const [showDriveReaderModal, setShowDriveReaderModal] = useState<boolean>(false);
+  const [showResetConfirmModal, setShowResetConfirmModal] = useState<boolean>(false);
   const [pendingUpdateTarget, setPendingUpdateTarget] = useState<
     "smart" | "data" | "regulasi" | null
   >(null);
@@ -507,32 +514,14 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser]);
 
-  // Sinkronisasi otomatis antar-perangkat setiap 45 detik (1 read ringan pada hub_state)
+  // Mode Pembaca Ringan (Drive-Only Reader): Tidak menggunakan polling berkala di latar belakang agar HP super ringan
   useEffect(() => {
     if (!currentUser) return;
-    const interval = window.setInterval(async () => {
-      if (typeof navigator !== "undefined" && !navigator.onLine) {
-        setIsNetworkOnline(false);
-        setSyncStatus("offline");
-        return;
-      }
-      const status = await fetchFirestoreStatus();
-      if (!status.ok) {
-        const online = typeof navigator !== "undefined" ? navigator.onLine : true;
-        setIsNetworkOnline(online);
-        setSyncStatus(online ? "local_fallback" : "offline");
-        setSyncDetail("Mode Lokal Aman");
-        return;
-      }
-      setIsNetworkOnline(true);
-      setSyncStatus("synced");
-      setSyncDetail("");
-      if (status.initialized && Number(status.revision || 0) > revisionRef.current) {
-        await syncWithCentralHub(false, false);
-      }
-    }, 45 * 1000);
-    return () => window.clearInterval(interval);
-  }, [currentUser, syncWithCentralHub]);
+    const online = typeof navigator !== "undefined" ? navigator.onLine : true;
+    setIsNetworkOnline(online);
+    setSyncStatus(online ? "local_fallback" : "offline");
+    setSyncDetail("Mode Ringan Google Drive");
+  }, [currentUser]);
 
   // Pantau status jaringan nyata (navigator.onLine) secara real-time
   useEffect(() => {
@@ -1269,6 +1258,7 @@ export default function App() {
   );
 
   const handlePurgeAllLocalData = useCallback(async () => {
+    await purgeAllLocalCollectionsData();
     setData([]);
     setKaporlapList([]);
     setRegulations([]);
@@ -1488,6 +1478,46 @@ export default function App() {
                 <ChevronDown className="w-4 h-4 shrink-0" />
               </button>
 
+              {/* Tombol Aksi Google Drive Utama: Buka Folder Drive */}
+              <a
+                id="btn-header-open-drive"
+                href="https://drive.google.com/drive/folders/1oyescsEcNceqehTryKl5ZVC7Y8Kpc6sp"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[48px] px-3.5 sm:px-4 rounded-xl text-[14px] sm:text-[15px] font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap border bg-[var(--theme-inset-bg)] hover:bg-[var(--theme-card-bg)] text-sky-400 border-sky-500/40 transition-colors shadow-sm"
+                title="Buka Folder Google Drive Resmi Korps Elektronika (1oyescsEcNceqehTryKl5ZVC7Y8Kpc6sp)"
+              >
+                <FolderOpen className="w-4 h-4 shrink-0 text-sky-400" />
+                <span className="hidden sm:inline">Buka Folder Drive</span>
+                <span className="sm:hidden">Drive</span>
+                <ExternalLink className="w-3.5 h-3.5 opacity-70" />
+              </a>
+
+              {/* Tombol Aksi Google Drive Utama: Muat Data dari Drive */}
+              <button
+                id="btn-header-drive-reader"
+                type="button"
+                onClick={() => setShowDriveReaderModal(true)}
+                className="min-h-[48px] px-3.5 sm:px-4 rounded-xl text-[14px] sm:text-[15px] font-extrabold flex items-center gap-2 cursor-pointer whitespace-nowrap border bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white border-sky-400 shadow-md transition-all active:scale-95"
+                title="Muat data personel & regulasi langsung dari file Google Drive (.lekenc / Excel / CSV)"
+              >
+                <Database className="w-4 h-4 shrink-0" />
+                <span>Muat Data dari Drive</span>
+              </button>
+
+              {/* Tombol Reset / Kosongkan Memori HP */}
+              <button
+                id="btn-header-purge-local"
+                type="button"
+                onClick={() => setShowResetConfirmModal(true)}
+                className="min-h-[48px] px-3 sm:px-3.5 rounded-xl text-[13px] sm:text-[14px] font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap border bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border-rose-500/30 transition-colors"
+                title="Kosongkan seluruh data lokal di HP (kembali ke 0 data untuk HP super ringan)"
+              >
+                <Trash2 className="w-4 h-4 shrink-0 text-rose-400" />
+                <span className="hidden sm:inline">Kosongkan Memori HP</span>
+                <span className="sm:hidden">Reset HP</span>
+              </button>
+
               <PWAInstallButton />
 
               <button
@@ -1627,46 +1657,44 @@ export default function App() {
         ) : !loading && data.length === 0 && activeTab === "eksisting" ? (
           <div className="flex flex-col items-center justify-center text-center p-8 sm:p-12 rounded-3xl border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] shadow-xl space-y-6 max-w-3xl mx-auto my-6 animate-fade-in">
             <div className="w-20 h-20 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 shadow-inner">
-              <Database className="w-10 h-10" />
+              <FolderOpen className="w-10 h-10" />
             </div>
             <div className="space-y-2 max-w-xl">
               <h2 className="text-2xl sm:text-3xl font-black text-[var(--theme-text-primary)]">
-                Sistem Personel Siap Digunakan
+                Aplikasi Super Ringan (Drive-Only Reader)
               </h2>
               <p className="text-[15px] sm:text-[16px] text-[var(--theme-text-muted)] leading-relaxed">
-                Penyimpanan lokal perangkat dalam kondisi bersih (<strong>0 Personel &amp; 0 Regulasi</strong>). Memori HP ringan dan siap diisi ulang data mutakhir Korps Elektronika.
+                Penyimpanan lokal perangkat dalam kondisi bersih (<strong>0 Personel &amp; 0 Regulasi</strong>) agar memori HP tetap enteng. Tarik berkas mutakhir langsung dari Google Drive resmi Korps Elektronika.
               </p>
             </div>
 
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3 w-full sm:w-auto pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setUpdateDataInitialSection("smart");
-                  setShowUpdateDataModal(true);
-                }}
-                className="w-full sm:w-auto min-h-[52px] px-6 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-[15px] flex items-center justify-center gap-2 cursor-pointer shadow-lg transition-transform active:scale-95"
+              <a
+                id="btn-zero-open-drive"
+                href="https://drive.google.com/drive/folders/1oyescsEcNceqehTryKl5ZVC7Y8Kpc6sp"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full sm:w-auto min-h-[52px] px-6 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white font-extrabold text-[15px] flex items-center justify-center gap-2 cursor-pointer shadow-lg transition-transform active:scale-95"
               >
-                <Upload className="w-5 h-5" />
-                <span>Update Data &amp; Regulasi</span>
-              </button>
+                <FolderOpen className="w-5 h-5 shrink-0" />
+                <span>Buka Folder Drive</span>
+                <ExternalLink className="w-4 h-4 opacity-80" />
+              </a>
 
               <button
+                id="btn-zero-drive-reader"
                 type="button"
-                onClick={() => {
-                  setUpdateDataInitialSection("vault");
-                  setShowUpdateDataModal(true);
-                }}
+                onClick={() => setShowDriveReaderModal(true)}
                 className="w-full sm:w-auto min-h-[52px] px-6 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[15px] flex items-center justify-center gap-2 cursor-pointer shadow-lg transition-transform active:scale-95"
               >
-                <Lock className="w-5 h-5" />
-                <span>Ambil &amp; Dekripsi dari GDrive (.lekenc)</span>
+                <Database className="w-5 h-5 shrink-0" />
+                <span>Muat Data dari Drive (.lekenc / Excel / CSV)</span>
               </button>
             </div>
 
             <div className="pt-4 border-t border-[var(--theme-card-border)]/60 text-[13px] text-[var(--theme-text-muted)] flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>Arsitektur Offline-First &amp; Enkripsi AES-256-GCM siap memproses file Master Perwira, Bintara, &amp; Tamtama.</span>
+              <span>Mendukung Brankas Terenkripsi AES-256-GCM (.lekenc), Spreadsheet Excel (Master Perwira/Bata), CSV, &amp; Pagination 25 baris/halaman.</span>
             </div>
           </div>
         ) : activeTab === "eksisting" ? (
@@ -1824,6 +1852,74 @@ export default function App() {
         onSaveRegulation={handleSaveRegulation}
         onDeleteRegulation={handleDeleteRegulation}
       />
+
+      <DriveReaderModal
+        isOpen={showDriveReaderModal}
+        onClose={() => setShowDriveReaderModal(false)}
+        onDataLoaded={(result) => {
+          setData(result.personnel);
+          if (result.kaporlap && result.kaporlap.length > 0) {
+            setKaporlapList(result.kaporlap);
+          }
+          if (result.regulations && result.regulations.length > 0) {
+            setRegulations(result.regulations);
+          }
+          setSyncNotice({
+            type: "success",
+            text: result.summary,
+          });
+          setLastSyncedAt(new Date().toLocaleTimeString("id-ID"));
+        }}
+      />
+
+      {/* Modal Konfirmasi Kosongkan Memori HP */}
+      {showResetConfirmModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-fade-in"
+        >
+          <div className="relative w-full max-w-md rounded-2xl border border-rose-500/40 bg-[var(--theme-card-bg)] p-6 shadow-2xl text-[var(--theme-text-primary)] space-y-5">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-500/40 flex items-center justify-center text-rose-400 shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-lg font-black text-rose-200">
+                  Kosongkan Seluruh Data di HP?
+                </h3>
+                <p className="text-[13.5px] text-[var(--theme-text-secondary)] leading-relaxed">
+                  Tindakan ini akan menghapus seluruh data personel, kaporlap, dan regulasi dari penyimpanan lokal (IndexedDB) perangkat ini agar memori HP kembali super ringan (<strong>0 data</strong>).
+                </p>
+                <p className="text-[12.5px] text-zinc-400 pt-1">
+                  Catatan: Berkas di Google Drive resmi Korps Elektronika tetap aman dan tidak akan terhapus.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2 border-t border-[var(--theme-card-border)]">
+              <button
+                type="button"
+                onClick={() => setShowResetConfirmModal(false)}
+                className="min-h-[44px] px-4 rounded-xl border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] hover:bg-[var(--theme-card-bg)] text-[var(--theme-text-secondary)] font-bold text-[14px] cursor-pointer transition-colors"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setShowResetConfirmModal(false);
+                  await handlePurgeAllLocalData();
+                }}
+                className="min-h-[44px] px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-[14px] flex items-center gap-2 cursor-pointer shadow-lg transition-transform active:scale-95"
+              >
+                <Trash2 className="w-4 h-4 shrink-0" />
+                <span>Ya, Kosongkan Memori HP</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showBaganValidasi && (
         <BaganValidasiOrganisasi
