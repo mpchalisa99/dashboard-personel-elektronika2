@@ -3330,7 +3330,7 @@ app.post("/api/drive-bridge/upload", async (req, res) => {
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 45000);
+    const timer = setTimeout(() => controller.abort(), 120000);
     const upstream = await fetch(parsed.toString(), {
       method: "POST",
       redirect: "follow",
@@ -3359,11 +3359,17 @@ app.post("/api/drive-bridge/upload", async (req, res) => {
 
     try {
       const json = JSON.parse(trimmed);
-      if (!upstream.ok || String(json?.status || "").toLowerCase() === "error" || json?.ok === false) {
+      const statusStr = String(json?.status || "").toLowerCase();
+      const isSuccessStatus =
+        statusStr === "sukses" ||
+        statusStr === "success" ||
+        (upstream.ok && Boolean(json?.ok === true || json?.fileId || json?.id));
+      if (!upstream.ok || statusStr === "error" || json?.ok === false || !isSuccessStatus) {
         const msg = String(
-          json?.message ||
+          json?.pesan ||
+            json?.message ||
             json?.error ||
-            `Apps Script upload mengembalikan status ${upstream.status}.`
+            `Apps Script upload mengembalikan respons tidak dikenali (HTTP ${upstream.status}).`
         );
         return res.status(upstream.ok ? 400 : upstream.status).json({
           status: "error",
@@ -3384,7 +3390,7 @@ app.post("/api/drive-bridge/upload", async (req, res) => {
   } catch (err: any) {
     const msg =
       err?.name === "AbortError"
-        ? "Timeout saat mengunggah berkas terenkripsi ke Apps Script."
+        ? "Timeout saat mengunggah berkas terenkripsi ke Apps Script (120 detik)."
         : `Koneksi ke Apps Script terputus: ${err?.message || "Network Error"}`;
     return res.status(502).json({
       status: "error",

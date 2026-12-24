@@ -103,7 +103,7 @@ import SmartAnalyzerPanel from "./components/SmartAnalyzerPanel";
 import { purgeAllLocalCollectionsData } from "./utils/localHubDb";
 import {
   COLLECTIONS,
-  encryptWithCryptoJsAes256Cbc,
+  encryptWithCryptoJsAes256CbcAsync,
   getStoredDriveFolderId,
   type CryptoJsEncryptedPayload,
 } from "./utils/googleDriveVault";
@@ -989,36 +989,63 @@ export default function App() {
       const uploadJobs: EncryptedUploadJob[] = [];
 
       try {
+        const PERSONNEL_CHUNK_SIZE = 800;
+
         if (hasPersonnelBatch || hasKaporlapBatch) {
-          const personnelPkg = {
-            format: "diskomlekau_vault_aes256cbc_v1",
-            category: "personel",
-            uploadedAt: nowIso,
-            exportedAt: nowIso,
-            driveFolderId: folderId,
-            collections: {
-              [COLLECTIONS.MASTER_PERWIRA]: nextPersonnel,
-              master_bata_records: nextPersonnel,
-              [COLLECTIONS.KAPORLAP]: nextKaporlap,
-            },
-            meta: {
+          const persChunks: typeof nextPersonnel[] = [];
+          if (nextPersonnel.length === 0) {
+            persChunks.push([]);
+          } else {
+            for (let i = 0; i < nextPersonnel.length; i += PERSONNEL_CHUNK_SIZE) {
+              persChunks.push(nextPersonnel.slice(i, i + PERSONNEL_CHUNK_SIZE));
+            }
+          }
+
+          const totalParts = persChunks.length;
+          for (let idx = 0; idx < totalParts; idx++) {
+            const chunk = persChunks[idx];
+            const isFirstPart = idx === 0;
+            const fileName =
+              totalParts > 1
+                ? `LEK_MASTER_${compactStamp}_PART${idx + 1}OF${totalParts}.enc`
+                : `LEK_MASTER_${compactStamp}.enc`;
+
+            const personnelPkg = {
+              format: "diskomlekau_vault_aes256cbc_v1",
+              category: "personel",
+              batchId: `LEK_MASTER_${compactStamp}`,
+              partIndex: idx + 1,
+              totalParts,
               uploadedAt: nowIso,
-              totalPersonnel: nextPersonnel.length,
-              totalKaporlap: nextKaporlap.length,
-            },
-          };
-          const encryptedPers = encryptWithCryptoJsAes256Cbc({
-            fileName: `LEK_MASTER_${compactStamp}.enc`,
-            mimeType: "application/json",
-            data: personnelPkg,
-            passphrase: pass,
-          });
-          uploadJobs.push({
-            category: "personel",
-            replacePrefix: "LEK_MASTER_",
-            payload: encryptedPers,
-            recordCount: nextPersonnel.length,
-          });
+              exportedAt: nowIso,
+              driveFolderId: folderId,
+              collections: {
+                [COLLECTIONS.MASTER_PERWIRA]: chunk,
+                [COLLECTIONS.KAPORLAP]: isFirstPart ? nextKaporlap : [],
+              },
+              meta: {
+                uploadedAt: nowIso,
+                totalPersonnel: nextPersonnel.length,
+                chunkPersonnel: chunk.length,
+                totalKaporlap: isFirstPart ? nextKaporlap.length : 0,
+                partIndex: idx + 1,
+                totalParts,
+              },
+            };
+
+            const encryptedPers = await encryptWithCryptoJsAes256CbcAsync({
+              fileName,
+              mimeType: "application/json",
+              data: personnelPkg,
+              passphrase: pass,
+            });
+            uploadJobs.push({
+              category: "personel",
+              replacePrefix: "LEK_MASTER_",
+              payload: encryptedPers,
+              recordCount: chunk.length,
+            });
+          }
         }
 
         if (hasRegBatch) {
@@ -1036,7 +1063,7 @@ export default function App() {
               totalRegulations: nextRegs.length,
             },
           };
-          const encryptedReg = encryptWithCryptoJsAes256Cbc({
+          const encryptedReg = await encryptWithCryptoJsAes256CbcAsync({
             fileName: `LEK_REG_${compactStamp}.enc`,
             mimeType: "application/json",
             data: regPkg,
@@ -1083,6 +1110,7 @@ export default function App() {
               mimeType: job.payload.mimeType,
               iv: job.payload.iv,
               encryptedData: job.payload.encryptedData,
+              compression: job.payload.compression,
               uploadedAt: nowIso,
               syncStatus: "pending_upload",
               recordCount: job.recordCount,
@@ -1101,6 +1129,7 @@ export default function App() {
             mimeType: job.payload.mimeType,
             iv: job.payload.iv,
             encryptedData: job.payload.encryptedData,
+            compression: job.payload.compression,
             replacePrefix: job.replacePrefix,
             folderId,
           },
@@ -1108,8 +1137,13 @@ export default function App() {
 
         if (upRes.ok) {
           uploadedNames.push(job.payload.fileName);
+          const currentBatchPrefix = `${job.replacePrefix}${compactStamp}`;
           for (const [mId, mRec] of Object.entries(manifest)) {
-            if (String(mRec?.name || "").startsWith(job.replacePrefix)) {
+            const existingName = String(mRec?.name || "");
+            if (
+              existingName.startsWith(job.replacePrefix) &&
+              !existingName.startsWith(currentBatchPrefix)
+            ) {
               delete manifest[mId];
             }
           }
@@ -1135,6 +1169,7 @@ export default function App() {
               mimeType: job.payload.mimeType,
               iv: job.payload.iv,
               encryptedData: job.payload.encryptedData,
+              compression: job.payload.compression,
               uploadedAt: nowIso,
               syncStatus: "pending_upload",
               recordCount: job.recordCount,

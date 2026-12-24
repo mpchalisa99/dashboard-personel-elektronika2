@@ -23,6 +23,7 @@ export interface CryptoJsEncryptedPayload {
   mimeType: string;
   iv: string;
   encryptedData: string;
+  compression?: "gzip" | "none";
 }
 
 export const APPS_SCRIPT_DOPOST_SNIPPET = `function doPost(e) {
@@ -36,6 +37,7 @@ export const APPS_SCRIPT_DOPOST_SNIPPET = `function doPost(e) {
     var fileName = String(body.fileName || body.name || ("LEK_ENCRYPTED_" + Date.now() + ".enc")).trim();
     var iv = String(body.iv || "").trim();
     var encryptedData = String(body.encryptedData || "").trim();
+    var compression = String(body.compression || "none");
 
     if (!iv || !encryptedData) {
       throw new Error("Data enkripsi tidak lengkap (iv dan encryptedData wajib ada).");
@@ -45,25 +47,28 @@ export const APPS_SCRIPT_DOPOST_SNIPPET = `function doPost(e) {
     var filePayload = JSON.stringify({
       fileName: fileName,
       mimeType: String(body.mimeType || "application/json"),
+      compression: compression,
       iv: iv,
       encryptedData: encryptedData,
       uploadedAt: new Date().toISOString()
     });
 
-    var newFile = folder.createFile(fileName, filePayload, MimeType.PLAIN_TEXT);
+    var file = folder.createFile(fileName, filePayload, MimeType.PLAIN_TEXT);
 
     return ContentService
       .createTextOutput(JSON.stringify({
-        status: "success",
-        fileId: newFile.getId(),
-        fileName: newFile.getName(),
-        modifiedTime: newFile.getLastUpdated().toISOString()
+        status: "sukses",
+        fileId: file.getId(),
+        fileName: file.getName(),
+        modifiedTime: file.getLastUpdated().toISOString(),
+        pesan: "File tersimpan di Drive"
       }))
       .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService
       .createTextOutput(JSON.stringify({
         status: "error",
+        pesan: err && err.message ? err.message : String(err),
         message: err && err.message ? err.message : String(err)
       }))
       .setMimeType(ContentService.MimeType.JSON);
@@ -101,6 +106,40 @@ export function resetDriveConnectionDefaults(): void {
   localStorage.setItem(APPS_SCRIPT_URL_KEY, DEFAULT_APPS_SCRIPT_BRIDGE_URL);
 }
 
+function base64ToUint8ArraySafe(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function gzipCompressTextToBase64(text: string): Promise<string | null> {
+  if (typeof CompressionStream === "undefined" || typeof Blob === "undefined") {
+    return null;
+  }
+  try {
+    const stream = new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"));
+    const compressedBuffer = await new Response(stream).arrayBuffer();
+    const bytes = new Uint8Array(compressedBuffer);
+    return uint8ArrayToBase64(bytes);
+  } catch {
+    return null;
+  }
+}
+
+async function gzipDecompressBase64ToText(base64: string): Promise<string> {
+  if (typeof DecompressionStream === "undefined" || typeof Blob === "undefined") {
+    throw new Error("Browser tidak mendukung dekompresi gzip (DecompressionStream).");
+  }
+  const bytes = base64ToUint8ArraySafe(base64);
+  const stream = new Blob([bytes as unknown as BlobPart])
+    .stream()
+    .pipeThrough(new DecompressionStream("gzip"));
+  return await new Response(stream).text();
+}
+
 /**
  * Enkripsi sisi klien AES-256-CBC menggunakan CryptoJS dengan IV acak 16-byte (128-bit).
  * Menghasilkan payload JSON { fileName, mimeType, iv, encryptedData }.
@@ -110,6 +149,7 @@ export function encryptWithCryptoJsAes256Cbc(params: {
   mimeType?: string;
   data: Record<string, any> | string;
   passphrase: string;
+  compression?: "gzip" | "none";
 }): CryptoJsEncryptedPayload {
   const cleanPass = String(params.passphrase || "").trim();
   if (!cleanPass) {
@@ -143,6 +183,7 @@ export function encryptWithCryptoJsAes256Cbc(params: {
       mimeType: params.mimeType || "application/json",
       iv: ivHex,
       encryptedData: encryptedBase64,
+      compression: params.compression || "none",
     };
   } catch (err: any) {
     const reason = err instanceof Error ? err.message : String(err || "Kesalahan tidak diketahui");
@@ -151,10 +192,46 @@ export function encryptWithCryptoJsAes256Cbc(params: {
 }
 
 /**
- * Dekripsi payload JSON { iv, encryptedData } yang dienkripsi oleh encryptWithCryptoJsAes256Cbc.
+ * Kompresi gzip sisi klien (CompressionStream) sebelum enkripsi CryptoJS AES-256-CBC
+ * agar payload besar (±5.500 baris) jauh lebih kecil dan cepat diunggah ke Apps Script.
+ */
+export async function encryptWithCryptoJsAes256CbcAsync(params: {
+  fileName: string;
+  mimeType?: string;
+  data: Record<string, any> | string;
+  passphrase: string;
+}): Promise<CryptoJsEncryptedPayload> {
+  const plaintext =
+    typeof params.data === "string" ? params.data : JSON.stringify(params.data);
+  if (!plaintext) {
+    throw new Error("Enkripsi gagal: Konten yang akan dienkripsi kosong.");
+  }
+
+  const gzipBase64 = await gzipCompressTextToBase64(plaintext);
+  if (gzipBase64 && gzipBase64.length < plaintext.length) {
+    return encryptWithCryptoJsAes256Cbc({
+      fileName: params.fileName,
+      mimeType: params.mimeType || "application/json",
+      data: `GZIP:${gzipBase64}`,
+      passphrase: params.passphrase,
+      compression: "gzip",
+    });
+  }
+
+  return encryptWithCryptoJsAes256Cbc({
+    fileName: params.fileName,
+    mimeType: params.mimeType || "application/json",
+    data: plaintext,
+    passphrase: params.passphrase,
+    compression: "none",
+  });
+}
+
+/**
+ * Dekripsi payload JSON { iv, encryptedData, compression? } yang dienkripsi oleh CryptoJS AES-256-CBC.
  */
 export function decryptWithCryptoJsAes256Cbc(
-  payload: { iv: string; encryptedData: string },
+  payload: { iv: string; encryptedData: string; compression?: string },
   passphrase: string
 ): Record<string, any> {
   const cleanPass = String(passphrase || "").trim();
@@ -182,15 +259,61 @@ export function decryptWithCryptoJsAes256Cbc(
     if (!plaintext) {
       throw new Error("Passphrase salah atau isi ciphertext rusak.");
     }
+    if (plaintext.startsWith("GZIP:")) {
+      throw new Error("Berkas terkompresi gzip — gunakan decryptWithCryptoJsAes256CbcAsync.");
+    }
     return JSON.parse(plaintext);
   } catch (err: any) {
     if (err instanceof SyntaxError) {
       throw new Error("Passphrase tidak cocok atau format JSON hasil dekripsi rusak.");
     }
     throw new Error(
-      err instanceof Error
-        ? err.message
-        : "Gagal mendekripsi berkas AES-256-CBC."
+      err instanceof Error ? err.message : "Gagal mendekripsi berkas AES-256-CBC."
+    );
+  }
+}
+
+export async function decryptWithCryptoJsAes256CbcAsync(
+  payload: { iv: string; encryptedData: string; compression?: string },
+  passphrase: string
+): Promise<Record<string, any>> {
+  const cleanPass = String(passphrase || "").trim();
+  if (!cleanPass) {
+    throw new Error("Passphrase AES-256-CBC wajib diisi.");
+  }
+  const ivHex = String(payload?.iv || "").trim();
+  const cipherB64 = String(payload?.encryptedData || "").trim();
+  if (!ivHex || !cipherB64) {
+    throw new Error("Berkas terenkripsi tidak valid (iv atau encryptedData kosong).");
+  }
+
+  try {
+    const key = CryptoJS.SHA256(cleanPass);
+    const ivWord = CryptoJS.enc.Hex.parse(ivHex);
+    const cipherParams = CryptoJS.lib.CipherParams.create({
+      ciphertext: CryptoJS.enc.Base64.parse(cipherB64),
+    });
+    const decrypted = CryptoJS.AES.decrypt(cipherParams, key, {
+      iv: ivWord,
+      mode: CryptoJS.mode.CBC,
+      padding: CryptoJS.pad.Pkcs7,
+    });
+    const plaintext = decrypted.toString(CryptoJS.enc.Utf8);
+    if (!plaintext) {
+      throw new Error("Passphrase salah atau isi ciphertext rusak.");
+    }
+    if (plaintext.startsWith("GZIP:") || payload?.compression === "gzip") {
+      const b64 = plaintext.startsWith("GZIP:") ? plaintext.slice(5) : plaintext;
+      const inflated = await gzipDecompressBase64ToText(b64);
+      return JSON.parse(inflated);
+    }
+    return JSON.parse(plaintext);
+  } catch (err: any) {
+    if (err instanceof SyntaxError) {
+      throw new Error("Passphrase tidak cocok atau format JSON hasil dekripsi rusak.");
+    }
+    throw new Error(
+      err instanceof Error ? err.message : "Gagal mendekripsi berkas AES-256-CBC."
     );
   }
 }

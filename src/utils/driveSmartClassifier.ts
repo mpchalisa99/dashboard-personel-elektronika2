@@ -1,7 +1,7 @@
 import * as XLSX from "xlsx";
 import {
   decryptVaultPackage,
-  decryptWithCryptoJsAes256Cbc,
+  decryptWithCryptoJsAes256CbcAsync,
 } from "./googleDriveVault";
 import {
   extractDocxText,
@@ -414,8 +414,8 @@ export async function inspectAndClassifyDriveFiles(params: {
   for (const file of params.files) {
     const lower = file.name.toLowerCase();
 
-    // 1. Brankas Terenkripsi AES-256-CBC (.enc / JSON { iv, encryptedData }) & AES-256-GCM (.lekenc)
-    let encryptedJsonEnvelope: { iv: string; encryptedData: string } | null = null;
+    // 1. Brankas Terenkripsi AES-256-CBC (.enc / JSON { iv, encryptedData, compression? }) & AES-256-GCM (.lekenc)
+    let encryptedJsonEnvelope: { iv: string; encryptedData: string; compression?: string } | null = null;
     if (lower.endsWith(".enc") || lower.endsWith(".json")) {
       try {
         const rawText = await file.text();
@@ -424,6 +424,7 @@ export async function inspectAndClassifyDriveFiles(params: {
           encryptedJsonEnvelope = {
             iv: maybeObj.iv,
             encryptedData: maybeObj.encryptedData,
+            compression: typeof maybeObj.compression === "string" ? maybeObj.compression : undefined,
           };
         }
       } catch {
@@ -453,7 +454,7 @@ export async function inspectAndClassifyDriveFiles(params: {
       }
 
       const payload = encryptedJsonEnvelope
-        ? decryptWithCryptoJsAes256Cbc(encryptedJsonEnvelope, pass)
+        ? await decryptWithCryptoJsAes256CbcAsync(encryptedJsonEnvelope, pass)
         : await decryptVaultPackage(await file.arrayBuffer(), pass);
       const cols = payload.collections || {};
       const payloadUploadedAt = String(

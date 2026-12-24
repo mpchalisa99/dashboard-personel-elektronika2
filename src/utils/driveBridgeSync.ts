@@ -38,6 +38,7 @@ export interface EncryptedDriveUploadPayload {
   mimeType: string;
   iv?: string;
   encryptedData?: string;
+  compression?: "gzip" | "none";
   name?: string;
   base64?: string;
   replacePrefix?: "LEK_MASTER_" | "LEK_REG_";
@@ -209,6 +210,42 @@ function sortFilesNewestFirst(files: AppsScriptRemoteFile[]): AppsScriptRemoteFi
   });
 }
 
+function extractBatchGroupKey(name: string): string {
+  const raw = String(name || "").trim();
+  const partMatch = /^(LEK_(?:MASTER|REG)_[A-Za-z0-9]+)_PART\d+OF\d+/i.exec(raw);
+  if (partMatch) {
+    return partMatch[1].toUpperCase();
+  }
+  return raw.replace(/\.[^.]+$/, "").toUpperCase();
+}
+
+function extractPartNumber(name: string): number {
+  const m = /_PART(\d+)OF\d+/i.exec(String(name || ""));
+  return m ? Number(m[1]) || 0 : 0;
+}
+
+function isPartOfBatch(name: string, batchKey: string): boolean {
+  if (!batchKey) return false;
+  return extractBatchGroupKey(name) === batchKey;
+}
+
+function mergePersonnelByNrp(
+  baseList: LocalPersonnelRecord[],
+  incomingList: LocalPersonnelRecord[]
+): LocalPersonnelRecord[] {
+  const map = new Map<string, LocalPersonnelRecord>();
+  const keyOf = (p: LocalPersonnelRecord, idx: number) => {
+    const nrp = String(p.NRP || "").replace(/\s+/g, "").toUpperCase();
+    return nrp || `${String(p.NAMA || "").trim().toUpperCase()}__${idx}`;
+  };
+  baseList.forEach((p, idx) => map.set(keyOf(p, idx), p));
+  incomingList.forEach((p, idx) => {
+    const k = keyOf(p, baseList.length + idx);
+    map.set(k, p);
+  });
+  return Array.from(map.values());
+}
+
 export function selectLatestFilesPerCategory(eligibleFiles: AppsScriptRemoteFile[]): {
   targetFiles: Array<{ meta: AppsScriptRemoteFile; categoryHint: "personel" | "regulasi" | "vault" }>;
   latestPersonelFile: AppsScriptRemoteFile | null;
@@ -237,20 +274,34 @@ export function selectLatestFilesPerCategory(eligibleFiles: AppsScriptRemoteFile
   >();
 
   if (latestPersonelFile) {
-    targetMap.set(latestPersonelFile.id, {
-      meta: latestPersonelFile,
-      categoryHint: classifyRemoteFileCategoryHint(latestPersonelFile),
-    });
+    const persBatchKey = extractBatchGroupKey(latestPersonelFile.name);
+    const sameBatchParts = personelCandidates
+      .filter((f) => isPartOfBatch(f.name, persBatchKey))
+      .sort((a, b) => extractPartNumber(a.name) - extractPartNumber(b.name));
+    const winners = sameBatchParts.length > 0 ? sameBatchParts : [latestPersonelFile];
+    for (const w of winners) {
+      targetMap.set(w.id, {
+        meta: w,
+        categoryHint: classifyRemoteFileCategoryHint(w),
+      });
+    }
   }
   if (latestRegulasiFile) {
-    const existing = targetMap.get(latestRegulasiFile.id);
-    if (existing) {
-      existing.categoryHint = "vault";
-    } else {
-      targetMap.set(latestRegulasiFile.id, {
-        meta: latestRegulasiFile,
-        categoryHint: classifyRemoteFileCategoryHint(latestRegulasiFile),
-      });
+    const regBatchKey = extractBatchGroupKey(latestRegulasiFile.name);
+    const sameBatchParts = regulasiCandidates
+      .filter((f) => isPartOfBatch(f.name, regBatchKey))
+      .sort((a, b) => extractPartNumber(a.name) - extractPartNumber(b.name));
+    const winners = sameBatchParts.length > 0 ? sameBatchParts : [latestRegulasiFile];
+    for (const w of winners) {
+      const existing = targetMap.get(w.id);
+      if (existing) {
+        existing.categoryHint = "vault";
+      } else {
+        targetMap.set(w.id, {
+          meta: w,
+          categoryHint: classifyRemoteFileCategoryHint(w),
+        });
+      }
     }
   }
 
@@ -348,13 +399,18 @@ export async function uploadEncryptedPackageToAppsScript(params: {
           explicitJsonError: true,
           ok: false,
           reason: String(
-            json?.message ||
+            json?.pesan ||
+              json?.message ||
               json?.error ||
               `Server Apps Script mengembalikan error (HTTP ${httpStatus}).`
           ),
         };
       }
-      if (statusStr === "success" || (isHttpOk && (json?.ok === true || json?.fileId || json?.id))) {
+      if (
+        statusStr === "sukses" ||
+        statusStr === "success" ||
+        (isHttpOk && (json?.ok === true || json?.fileId || json?.id))
+      ) {
         return {
           ok: true,
           fileId: json.fileId || json.id || undefined,
@@ -367,7 +423,8 @@ export async function uploadEncryptedPackageToAppsScript(params: {
         explicitJsonError: true,
         ok: false,
         reason: String(
-          json?.message ||
+          json?.pesan ||
+            json?.message ||
             json?.error ||
             `Respons Apps Script tidak dikenali (HTTP ${httpStatus}): ${trimmed.slice(0, 140)}`
         ),
@@ -385,7 +442,7 @@ export async function uploadEncryptedPackageToAppsScript(params: {
   // 1. POST langsung ke Google Apps Script Web App (/exec) dengan text/plain;charset=utf-8 (tanpa CORS preflight)
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 35000);
+    const timer = setTimeout(() => controller.abort(), 120000);
     const res = await fetch(targetUrl, {
       method: "POST",
       redirect: "follow",
@@ -417,7 +474,7 @@ export async function uploadEncryptedPackageToAppsScript(params: {
   } catch (err: any) {
     directReason =
       err?.name === "AbortError"
-        ? "Timeout koneksi langsung ke Apps Script (35 detik)."
+        ? "Timeout koneksi langsung ke Apps Script (120 detik)."
         : `Koneksi langsung ke Apps Script gagal/terblokir CORS (${err?.message || "Network Error"}).`;
     console.warn("[DriveBridge Upload Direct Exception]", err);
   }
@@ -425,7 +482,7 @@ export async function uploadEncryptedPackageToAppsScript(params: {
   // 2. Fallback aman melalui server proxy (/api/drive-bridge/upload) yang meneruskan POST text/plain;charset=utf-8
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 45000);
+    const timer = setTimeout(() => controller.abort(), 120000);
     const proxyRes = await fetch("/api/drive-bridge/upload", {
       method: "POST",
       signal: controller.signal,
@@ -441,8 +498,13 @@ export async function uploadEncryptedPackageToAppsScript(params: {
 
     const json = await proxyRes.json().catch(() => null);
     const statusStr = String(json?.status || "").toLowerCase();
-    if (!proxyRes.ok || !json || statusStr === "error" || json.ok === false) {
+    const isSuccessStatus =
+      statusStr === "sukses" ||
+      statusStr === "success" ||
+      Boolean(json?.ok === true || json?.fileId || json?.id);
+    if (!proxyRes.ok || !json || statusStr === "error" || json.ok === false || !isSuccessStatus) {
       const serverMsg =
+        json?.pesan ||
         json?.message ||
         json?.error ||
         `Server proxy gagal mengirim berkas ke Apps Script (HTTP ${proxyRes.status}).`;
@@ -466,7 +528,7 @@ export async function uploadEncryptedPackageToAppsScript(params: {
   } catch (err: any) {
     const proxyErr =
       err?.name === "AbortError"
-        ? "Timeout saat mengirim paket terenkripsi ke Apps Script (45 detik)."
+        ? "Timeout saat mengirim paket terenkripsi ke Apps Script (120 detik)."
         : `Koneksi ke server Apps Script terputus (${err?.message || "Network Error"}).`;
     const combined = directReason ? `${proxyErr} · ${directReason}` : proxyErr;
     console.error("[DriveBridge Upload Fatal Error]", combined);
@@ -539,6 +601,7 @@ export async function flushPendingDriveUploads(params?: {
             mimeType: body?.mimeType || "application/json",
             iv: body?.iv,
             encryptedData: body?.encryptedData,
+            compression: body?.compression,
             replacePrefix: body?.replacePrefix,
             folderId: body?.folderId || params?.folderId,
           }
@@ -971,7 +1034,15 @@ export async function syncFromAppsScriptBridge(params: {
     return false;
   });
 
-  if (changedTargets.length === 0) {
+  const changedBatchKeys = new Set(
+    changedTargets.map((t) => extractBatchGroupKey(t.meta.name))
+  );
+  const fullChangedTargets =
+    changedTargets.length === 0
+      ? []
+      : targetFiles.filter((t) => changedBatchKeys.has(extractBatchGroupKey(t.meta.name)));
+
+  if (fullChangedTargets.length === 0) {
     const latestActiveIso =
       pickNewestIso([
         flushRes.latestUploadedAt,
@@ -1032,7 +1103,7 @@ export async function syncFromAppsScriptBridge(params: {
     reason: err,
   }));
 
-  for (const target of changedTargets) {
+  for (const target of fullChangedTargets) {
     const dl = await downloadRemoteDriveFile(bridgeUrl, target.meta);
     if (dl.ok && dl.file) {
       downloadedPairs.push({
@@ -1096,7 +1167,9 @@ export async function syncFromAppsScriptBridge(params: {
     report?: DriveClassifiedItemReport;
   }> = [];
 
-  // Latest-Wins: Ganti seluruh kategori dengan data dari file terbaru (JANGAN gabungkan ulang data versi lama)
+  let appliedPersonnelBatchKey = "";
+
+  // Latest-Wins: Ganti seluruh kategori dengan data dari batch terbaru (gabungkan jika dipecah PARTxOFy)
   for (const pair of pairsToProcess) {
     try {
       const singleRes = await inspectAndClassifyDriveFiles({
@@ -1127,12 +1200,19 @@ export async function syncFromAppsScriptBridge(params: {
       }
 
       const remoteTimeIso = getRemoteTimeIso(pair.meta) || nowIso;
+      const batchKey = extractBatchGroupKey(pair.meta.name);
 
       if (singleRes.personnel.length > 0) {
-        nextPersonnel = singleRes.personnel.map((p) => ({
+        const stampedPersonnel = singleRes.personnel.map((p) => ({
           ...p,
           uploadedAt: p.uploadedAt || remoteTimeIso,
         }));
+        if (appliedPersonnelBatchKey && appliedPersonnelBatchKey === batchKey) {
+          nextPersonnel = mergePersonnelByNrp(nextPersonnel, stampedPersonnel);
+        } else {
+          nextPersonnel = stampedPersonnel;
+          appliedPersonnelBatchKey = batchKey;
+        }
         nextPersVerAt = pickNewestIso([nextPersVerAt, remoteTimeIso]) || remoteTimeIso;
       }
       if (singleRes.kaporlap.length > 0) {
@@ -1296,6 +1376,7 @@ export async function decryptPendingDriveVaultFiles(params: {
   });
 
   const manifest = await loadDriveFileManifest();
+  let appliedPersBatchKey = "";
 
   for (const item of sortedPending) {
     const parsed = await inspectAndClassifyDriveFiles({
@@ -1305,13 +1386,20 @@ export async function decryptPendingDriveVaultFiles(params: {
     });
 
     const itemTimeIso = getRemoteTimeIso(item.remoteMeta) || nowIso;
+    const batchKey = extractBatchGroupKey(item.remoteMeta.name);
 
     if (parsed.personnel.length > 0 || item.categoryHint === "personel") {
       if (parsed.personnel.length > 0) {
-        nextPersonnel = parsed.personnel.map((p) => ({
+        const stamped = parsed.personnel.map((p) => ({
           ...p,
           uploadedAt: p.uploadedAt || itemTimeIso,
         }));
+        if (appliedPersBatchKey && appliedPersBatchKey === batchKey) {
+          nextPersonnel = mergePersonnelByNrp(nextPersonnel, stamped);
+        } else {
+          nextPersonnel = stamped;
+          appliedPersBatchKey = batchKey;
+        }
       }
       if (parsed.kaporlap.length > 0) {
         nextKaporlap = parsed.kaporlap;

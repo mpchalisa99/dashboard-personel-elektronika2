@@ -113,6 +113,7 @@ export interface DriveUploadOutboxBody {
   replacePrefix: "LEK_MASTER_" | "LEK_REG_";
   fileName: string;
   mimeType: string;
+  compression?: "gzip" | "none";
   iv?: string;
   encryptedData?: string;
   name?: string;
