@@ -17,11 +17,14 @@ import type {
   LocalKaporlapRecord,
   LocalPersonnelRecord,
   LocalRegulationDoc,
+  RegulationType,
 } from "../utils/localHubDb";
 import { formatSyncError } from "../utils/localHubDb";
 import {
   analyzeSmartAutoUpload,
+  isRawPdfGarbage,
   reclassifyStageBatch,
+  SCANNED_PDF_NOTICE,
   type SmartUploadCategory,
   type SmartUploadStageBatch,
 } from "../utils/smartUploadEngine";
@@ -167,6 +170,33 @@ export default function SmartAutoUploadPanel({
     setBatches((prev) => prev.filter((b) => b.id !== batchId));
   };
 
+  const handleEditStagedRegulation = (
+    batchId: string,
+    regId: string,
+    patch: Partial<Pick<LocalRegulationDoc, "jenis" | "nomorDokumen" | "judul" | "tanggalTerbit" | "ringkasan">>
+  ) => {
+    setBatches((prev) =>
+      prev.map((batch) => {
+        if (batch.id !== batchId) return batch;
+        return {
+          ...batch,
+          regulationDocs: batch.regulationDocs.map((doc) => {
+            if (doc.id !== regId) return doc;
+            const nextDate = patch.tanggalTerbit !== undefined ? patch.tanggalTerbit : doc.tanggalTerbit;
+            const yearParsed = Number(String(nextDate || "").slice(0, 4));
+            return {
+              ...doc,
+              ...patch,
+              effectiveDate: nextDate || doc.effectiveDate,
+              tahun: Number.isFinite(yearParsed) && yearParsed >= 1900 ? yearParsed : doc.tahun,
+              updatedAt: new Date().toISOString(),
+            };
+          }),
+        };
+      })
+    );
+  };
+
   const handleCommit = async () => {
     if (!isUnlocked) {
       onRequestUnlock();
@@ -207,15 +237,16 @@ export default function SmartAutoUploadPanel({
           <div className="flex items-start gap-2.5">
             <Lock className="w-5 h-5 shrink-0 mt-0.5 text-amber-400" />
             <span>
-              Anda dapat memindai &amp; meninjau berkas terlebih dahulu. Untuk menyimpan ke database, buka akses <strong>Administrator</strong>.
+              Saat ini <strong className="text-white">Mode Baca</strong>. Anda dapat memindai &amp; meninjau berkas terlebih dahulu; untuk menyimpan ke database, buka akses <strong className="text-amber-100">Administrator</strong>.
             </span>
           </div>
           <button
+            id="btn-smart-upload-open-admin-top"
             type="button"
             onClick={onRequestUnlock}
-            className="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold shrink-0 cursor-pointer"
+            className="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-extrabold shrink-0 cursor-pointer"
           >
-            Buka Akses
+            Masuk Mode Administrator
           </button>
         </div>
       )}
@@ -292,9 +323,20 @@ export default function SmartAutoUploadPanel({
             accept=".xlsx,.xls,.csv,.json,.pdf,.txt"
             onChange={(e) => {
               const picked = e.target.files ? Array.from<File>(e.target.files) : [];
+              // Reset value input segera agar file yang sama bisa dipilih ulang tanpa konflik form
+              e.currentTarget.value = "";
               if (picked.length > 0) {
+                const seen = new Set(selectedFiles.map((f) => `${f.name}:${f.size}`));
+                const mergedFiles = [...selectedFiles];
+                for (const f of picked) {
+                  const key = `${f.name}:${f.size}`;
+                  if (!seen.has(key)) {
+                    seen.add(key);
+                    mergedFiles.push(f);
+                  }
+                }
                 appendFiles(picked);
-                void runAnalysis([...selectedFiles, ...picked]);
+                void runAnalysis(mergedFiles);
               }
             }}
             className="sr-only"
@@ -392,6 +434,172 @@ export default function SmartAutoUploadPanel({
             <RefreshCw className={`w-4 h-4 ${analyzing ? "animate-spin" : ""}`} />
             <span>{analyzing ? "Menganalisis & Memilah..." : "Analisis & Pilah Otomatis"}</span>
           </button>
+        </div>
+      )}
+
+      {/* Smart File Diagnostic (Diagnosa File Cerdas & User-Friendly) */}
+      {batches.length > 0 && (
+        <div className="rounded-2xl border border-sky-500/40 bg-zinc-950 p-4 space-y-3">
+          {(() => {
+            const totalRows = batches.reduce((acc, b) => acc + b.stats.totalInputRows, 0);
+            const totalValid = batches.reduce((acc, b) => acc + b.stats.validCount, 0);
+            const hasDuplicate = batches.some((b) => b.stats.duplicateInBatchCount > 0);
+            const hasScannedPdf = batches.some(
+              (b) => b.category === "regulasi" && b.regulationDocs.some((r) => r.isScannedPdf)
+            );
+            const isMassive = totalRows > 50;
+
+            const healthStatus =
+              totalValid === 0
+                ? "red"
+                : hasScannedPdf || isMassive || hasDuplicate
+                  ? "yellow"
+                  : "green";
+
+            const healthTitle =
+              healthStatus === "green"
+                ? "Siap Masuk (Sehat)"
+                : healthStatus === "yellow"
+                  ? "Perlu Dicek (Perhatian)"
+                  : "Diblokir (Data Tidak Valid)";
+
+            const healthReason =
+              healthStatus === "green"
+                ? `Semua ${totalValid} entitas berhasil divalidasi dan siap diterapkan secara aman.`
+                : hasScannedPdf
+                  ? "Ditemukan berkas PDF scan/gambar (memerlukan pengisian judul/nomor manual)."
+                  : isMassive
+                    ? `Pembaruan masif (${totalRows} baris) — pastikan mode simpan sesuai.`
+                    : hasDuplicate
+                      ? "Ditemukan NRP ganda dalam berkas yang akan digabung otomatis."
+                      : "Periksa kembali format baris data sebelum commit.";
+
+            return (
+              <div className="space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <div
+                      className={`w-3.5 h-3.5 rounded-full shrink-0 ${
+                        healthStatus === "green"
+                          ? "bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.6)]"
+                          : healthStatus === "yellow"
+                            ? "bg-amber-400 shadow-[0_0_10px_rgba(251,191,36,0.6)]"
+                            : "bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.6)]"
+                      }`}
+                    />
+                    <h4 className="text-[15px] font-extrabold text-white">
+                      Smart File Diagnostic: <span className={healthStatus === "green" ? "text-emerald-300" : healthStatus === "yellow" ? "text-amber-300" : "text-rose-300"}>{healthTitle}</span>
+                    </h4>
+                  </div>
+                  <span className="text-[12.5px] text-zinc-300">
+                    {healthReason}
+                  </span>
+                </div>
+
+                {/* Peta Kolom Otomatis & Deteksi Jebakan Umum */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[13px]">
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-3 space-y-1.5">
+                    <div className="font-bold text-sky-300">Peta Kolom &amp; Normalisasi Otomatis</div>
+                    <p className="text-zinc-300 text-[12px] leading-relaxed">
+                      Sistem mendeteksi kolom baku (<strong className="text-white">NRP, NAMA, PANGKAT, JABATAN, TMT</strong>) menggunakan normalizer terpusat. Kolom non-standar dipetakan secara instan.
+                    </p>
+                    <div className="flex flex-wrap gap-1 pt-1 font-mono text-[11px] text-zinc-400">
+                      <span className="px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800">nrp → NRP</span>
+                      <span className="px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800">nama → NAMA</span>
+                      <span className="px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800">pkt → PANGKAT</span>
+                      <span className="px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800">tmt_pkt → TMT_PANGKAT</span>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-3 space-y-1.5">
+                    <div className="font-bold text-amber-300">Deteksi Jebakan Umum</div>
+                    <ul className="list-disc list-inside text-zinc-300 text-[12px] space-y-0.5">
+                      <li>NRP ganda dalam batch: <strong className={hasDuplicate ? "text-amber-300" : "text-emerald-400"}>{hasDuplicate ? "Ya (Digabung Otomatis)" : "Aman (Tidak Ada)"}</strong></li>
+                      <li>Format PDF Scan / Gambar: <strong className={hasScannedPdf ? "text-amber-300" : "text-emerald-400"}>{hasScannedPdf ? "Terdeteksi (Periksa Staging Regulasi)" : "Bersih / Teks Terbaca"}</strong></li>
+                      <li>Volume Baris Masif: <strong className={isMassive ? "text-amber-300" : "text-emerald-400"}>{totalRows} baris</strong></li>
+                    </ul>
+                  </div>
+                </div>
+
+                {/* Aksi Cepat 1-Klik */}
+                <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-zinc-800">
+                  <button
+                    id="btn-diag-auto-fix"
+                    type="button"
+                    onClick={() => {
+                      setMergeMode("merge");
+                      void runAnalysis();
+                    }}
+                    className="min-h-[40px] px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[13px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <span>Perbaiki Otomatis (Merge Aman)</span>
+                  </button>
+
+                  <button
+                    id="btn-diag-hide-invalid"
+                    type="button"
+                    onClick={() => {
+                      setBatches((prev) =>
+                        prev.filter((b) => b.stats.validCount > 0)
+                      );
+                    }}
+                    className="min-h-[40px] px-3.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-[13px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <span>Sembunyikan Baris Bermasalah</span>
+                  </button>
+
+                  <button
+                    id="btn-diag-download-csv"
+                    type="button"
+                    onClick={() => {
+                      const csvRows = [
+                        "BatchID,Sumber File,Kategori,Total Baris,Valid,Baru,Diperbarui,Peringatan",
+                      ];
+                      for (const b of batches) {
+                        csvRows.push(
+                          `"${b.id}","${b.sourceLabel}","${b.category}",${b.stats.totalInputRows},${b.stats.validCount},${b.stats.newCount},${b.stats.updatedCount},"${b.warnings.join(" | ")}"`
+                        );
+                      }
+                      const blob = new Blob([csvRows.join("\n")], { type: "text/csv;charset=utf-8;" });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = `Smart_File_Diagnostic_Report_${new Date().toISOString().slice(0, 10)}.csv`;
+                      a.click();
+                    }}
+                    className="min-h-[40px] px-3.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-[13px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <span>Unduh Laporan Diagnosa (CSV)</span>
+                  </button>
+
+                  <button
+                    id="btn-diag-backup-json"
+                    type="button"
+                    onClick={() => {
+                      const backupObj = {
+                        format: "diskomlekau_diagnostic_backup_v1",
+                        exportedAt: new Date().toISOString(),
+                        currentPersonnelCount: currentPersonnel.length,
+                        currentKaporlapCount: currentKaporlap.length,
+                        stagedBatches: batches,
+                      };
+                      const blob = new Blob([JSON.stringify(backupObj, null, 2)], {
+                        type: "application/json;charset=utf-8;",
+                      });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = `Backup_Staging_SmartUpload_${new Date().toISOString().slice(0, 10)}.json`;
+                      a.click();
+                    }}
+                    className="min-h-[40px] px-3.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-[13px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <span>Backup JSON Sebelum Commit</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -526,18 +734,142 @@ export default function SmartAutoUploadPanel({
                   )}
 
                   {batch.regulationDocs.length > 0 && (
-                    <div className="divide-y divide-zinc-800 rounded-lg border border-zinc-800 bg-zinc-900/60 text-[12px]">
-                      {batch.regulationDocs.slice(0, 2).map((reg) => (
-                        <div key={reg.id} className="px-3 py-2 space-y-0.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-bold text-purple-300">
-                              [{reg.jenis}] {reg.nomorDokumen}
-                            </span>
-                            <span className="font-mono text-zinc-400">{reg.tanggalTerbit}</span>
+                    <div className="divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-900/60 text-[13px]">
+                      {batch.regulationDocs.map((reg) => {
+                        const safeJudul = isRawPdfGarbage(reg.judul) ? "" : reg.judul;
+                        const safeNomor = isRawPdfGarbage(reg.nomorDokumen) ? "" : reg.nomorDokumen;
+                        const safeRingkasan = isRawPdfGarbage(reg.ringkasan) ? "" : reg.ringkasan;
+                        const sizeKb = reg.lampiranSizeBytes
+                          ? `${Math.max(1, Math.round(reg.lampiranSizeBytes / 1024))} KB`
+                          : null;
+
+                        return (
+                          <div key={reg.id} className="p-3.5 space-y-3">
+                            {/* Bagian 1: Metadata File Asli (Terpisah dari Teks Ringkasan) */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2">
+                              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                <FileText className="w-4 h-4 text-purple-300 shrink-0" />
+                                <span className="font-semibold text-zinc-200 truncate">
+                                  File Lampiran: {reg.lampiranNama || batch.fileName}
+                                </span>
+                                {sizeKb && (
+                                  <span className="text-[11px] font-mono text-zinc-400">
+                                    ({sizeKb})
+                                  </span>
+                                )}
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 rounded text-[11px] font-bold border ${
+                                  reg.isScannedPdf
+                                    ? "border-amber-500/40 bg-amber-950/40 text-amber-200"
+                                    : "border-emerald-500/40 bg-emerald-950/40 text-emerald-200"
+                                }`}
+                              >
+                                {reg.isScannedPdf ? "PDF Scan / Gambar" : "Teks Terbaca"}
+                              </span>
+                            </div>
+
+                            {reg.isScannedPdf && (
+                              <div className="flex items-start gap-2 rounded-lg border border-amber-500/45 bg-amber-950/35 px-3 py-2 text-[12.5px] text-amber-100">
+                                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                                <span>{SCANNED_PDF_NOTICE}</span>
+                              </div>
+                            )}
+
+                            {/* Bagian 2: Metadata Regulasi (Dapat Diedit Sebelum Commit) */}
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                              <div>
+                                <label className="block text-[11px] font-bold text-zinc-400 mb-1">
+                                  Jenis Regulasi
+                                </label>
+                                <select
+                                  value={reg.jenis}
+                                  onChange={(e) =>
+                                    handleEditStagedRegulation(batch.id, reg.id, {
+                                      jenis: e.target.value as RegulationType,
+                                    })
+                                  }
+                                  className="w-full min-h-[40px] rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 text-[13px] font-bold text-white"
+                                >
+                                  <option value="Peraturan">Peraturan</option>
+                                  <option value="Keputusan">Keputusan</option>
+                                  <option value="Surat Edaran">Surat Edaran</option>
+                                  <option value="Instruksi">Instruksi</option>
+                                  <option value="Juknis/Jukmin">Juknis/Jukmin</option>
+                                </select>
+                              </div>
+
+                              <div>
+                                <label className="block text-[11px] font-bold text-zinc-400 mb-1">
+                                  Nomor Dokumen
+                                </label>
+                                <input
+                                  type="text"
+                                  value={safeNomor}
+                                  onChange={(e) =>
+                                    handleEditStagedRegulation(batch.id, reg.id, {
+                                      nomorDokumen: e.target.value,
+                                    })
+                                  }
+                                  placeholder="Contoh: Kep/112/IX/2025"
+                                  className="w-full min-h-[40px] rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 text-[13px] font-mono text-white"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block text-[11px] font-bold text-zinc-400 mb-1">
+                                  Tanggal Terbit
+                                </label>
+                                <input
+                                  type="date"
+                                  value={reg.tanggalTerbit || ""}
+                                  onChange={(e) =>
+                                    handleEditStagedRegulation(batch.id, reg.id, {
+                                      tanggalTerbit: e.target.value,
+                                    })
+                                  }
+                                  className="w-full min-h-[40px] rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 text-[13px] font-mono text-white"
+                                />
+                              </div>
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-bold text-zinc-400 mb-1">
+                                Judul Regulasi
+                              </label>
+                              <input
+                                type="text"
+                                value={safeJudul}
+                                onChange={(e) =>
+                                  handleEditStagedRegulation(batch.id, reg.id, {
+                                    judul: e.target.value,
+                                  })
+                                }
+                                placeholder="Isi judul regulasi..."
+                                className="w-full min-h-[40px] rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 text-[13px] font-semibold text-white"
+                              />
+                            </div>
+
+                            {/* Bagian 3: Ringkasan Teks Terpisah */}
+                            <div>
+                              <label className="block text-[11px] font-bold text-zinc-400 mb-1">
+                                Ringkasan Teks Regulasi (Terpisah dari File Lampiran)
+                              </label>
+                              <textarea
+                                rows={2}
+                                value={safeRingkasan}
+                                onChange={(e) =>
+                                  handleEditStagedRegulation(batch.id, reg.id, {
+                                    ringkasan: e.target.value,
+                                  })
+                                }
+                                placeholder="Tempel atau ketik ringkasan isi regulasi..."
+                                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-[13px] text-zinc-100"
+                              />
+                            </div>
                           </div>
-                          <div className="font-semibold text-white">{reg.judul}</div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -545,22 +877,41 @@ export default function SmartAutoUploadPanel({
             })}
           </div>
 
-          <button
-            id="btn-commit-smart-upload"
-            type="button"
-            disabled={committing || totalStagedItems === 0}
-            onClick={handleCommit}
-            className="w-full min-h-[54px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[15px] font-extrabold flex items-center justify-center gap-2 cursor-pointer"
-          >
-            <CheckCircle2 className="w-5 h-5" />
-            <span>
-              {committing
-                ? "Menyimpan ke IndexedDB & Antrean Sync..."
-                : isUnlocked
-                  ? `Terapkan ke IndexedDB & Antrekan Sync (${totalStagedItems} Item)`
-                  : "Buka Akses Administrator & Terapkan Batch"}
-            </span>
-          </button>
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <button
+              id="btn-commit-smart-upload"
+              type="button"
+              disabled={!isUnlocked || committing || totalStagedItems === 0}
+              onClick={handleCommit}
+              title={
+                isUnlocked
+                  ? "Terapkan seluruh batch ke IndexedDB & antrean sinkronisasi Firestore"
+                  : "Terkunci di Mode Baca — Masuk sebagai Administrator untuk menyimpan"
+              }
+              className="flex-1 min-h-[54px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-[15px] font-extrabold flex items-center justify-center gap-2 cursor-pointer px-4"
+            >
+              {isUnlocked ? <CheckCircle2 className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
+              <span>
+                {committing
+                  ? "Menyimpan ke IndexedDB & Antrean Sync..."
+                  : isUnlocked
+                    ? `Terapkan ke IndexedDB & Antrekan Sync (${totalStagedItems} Item)`
+                    : "Commit Terkunci (Mode Baca — Masuk Administrator)"}
+              </span>
+            </button>
+
+            {!isUnlocked && (
+              <button
+                id="btn-smart-upload-unlock-commit"
+                type="button"
+                onClick={onRequestUnlock}
+                className="min-h-[54px] px-5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-[15px] font-extrabold flex items-center justify-center gap-2 cursor-pointer shrink-0"
+              >
+                <Lock className="w-4 h-4" />
+                <span>Masuk Administrator</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

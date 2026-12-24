@@ -1,10 +1,32 @@
 import { initializeApp, getApps, getApp, type FirebaseApp } from "firebase/app";
-import { getFirestore, doc, getDocFromServer, type Firestore } from "firebase/firestore";
+import {
+  getFirestore,
+  doc,
+  getDoc,
+  getDocFromServer,
+  type Firestore,
+} from "firebase/firestore";
+import {
+  getAuth,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  type Auth,
+  type User,
+} from "firebase/auth";
 
 const ENV_FIREBASE_API_KEY =
   (typeof import.meta !== "undefined" &&
     (import.meta as any).env &&
     String((import.meta as any).env.VITE_FIREBASE_API_KEY || "").trim()) ||
+  "";
+
+const ENV_FIREBASE_ADMIN_EMAILS =
+  (typeof import.meta !== "undefined" &&
+    (import.meta as any).env &&
+    String((import.meta as any).env.VITE_FIREBASE_ADMIN_EMAILS || "").trim()) ||
   "";
 
 export const firebaseConfig = {
@@ -18,6 +40,13 @@ export const firebaseConfig = {
 
 export function hasFirebaseApiKey(): boolean {
   return Boolean(firebaseConfig.apiKey && firebaseConfig.apiKey.trim().length > 0);
+}
+
+export function getConfiguredAdminEmails(): string[] {
+  if (!ENV_FIREBASE_ADMIN_EMAILS) return [];
+  return ENV_FIREBASE_ADMIN_EMAILS.split(/[,;\s]+/)
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => e.includes("@"));
 }
 
 export enum OperationType {
@@ -61,22 +90,304 @@ export function logFirestoreWarning(
 
 let cachedApp: FirebaseApp | null = null;
 let cachedDb: Firestore | null = null;
+let cachedAuth: Auth | null = null;
 
-export function getFirebaseDb(): Firestore | null {
+function ensureFirebaseApp(): FirebaseApp | null {
   if (!hasFirebaseApiKey()) {
     return null;
   }
+  if (!cachedApp) {
+    cachedApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+  }
+  return cachedApp;
+}
+
+export function getFirebaseDb(): Firestore | null {
+  const app = ensureFirebaseApp();
+  if (!app) return null;
   try {
-    if (!cachedApp) {
-      cachedApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-    }
     if (!cachedDb) {
-      cachedDb = getFirestore(cachedApp);
+      cachedDb = getFirestore(app);
     }
     return cachedDb;
   } catch (err) {
     logFirestoreWarning(err, OperationType.GET, "init");
     return null;
+  }
+}
+
+export function getFirebaseAuth(): Auth | null {
+  const app = ensureFirebaseApp();
+  if (!app) return null;
+  try {
+    if (!cachedAuth) {
+      cachedAuth = getAuth(app);
+    }
+    return cachedAuth;
+  } catch (err) {
+    console.warn("[Firebase Auth Init]", err instanceof Error ? err.message : String(err));
+    return null;
+  }
+}
+
+export type FirebaseAdminSource =
+  | "claims"
+  | "allowlist"
+  | "firestore_doc"
+  | "unverified"
+  | "none";
+
+export interface FirebaseAdminVerification {
+  isSignedIn: boolean;
+  isVerifiedAdmin: boolean;
+  uid: string | null;
+  email: string | null;
+  displayName: string | null;
+  source: FirebaseAdminSource;
+  reason?: string;
+}
+
+/**
+ * Verifikasi hak akses Administrator berbasis Firebase Authentication:
+ * 1) Custom claims (admin === true || role === "admin" || role === "kasubdis" || kasubdis === true)
+ * 2) Allowlist email resmi di VITE_FIREBASE_ADMIN_EMAILS
+ * 3) Dokumen admin di Firestore (diskomlekau_admins/{uid} atau diskomlekau_admins/{email})
+ */
+export async function verifyFirebaseAdminUser(
+  user: User | null
+): Promise<FirebaseAdminVerification> {
+  if (!user) {
+    return {
+      isSignedIn: false,
+      isVerifiedAdmin: false,
+      uid: null,
+      email: null,
+      displayName: null,
+      source: "none",
+      reason: "Belum masuk dengan akun Firebase Auth.",
+    };
+  }
+
+  const email = user.email ? user.email.trim().toLowerCase() : null;
+  const displayName = user.displayName || user.email || user.uid;
+
+  try {
+    const tokenResult = await user.getIdTokenResult();
+    const claims = tokenResult.claims || {};
+    const claimRole = String(claims.role || "").trim().toLowerCase();
+    if (
+      claims.admin === true ||
+      claims.kasubdis === true ||
+      claimRole === "admin" ||
+      claimRole === "kasubdis" ||
+      claimRole === "administrator"
+    ) {
+      return {
+        isSignedIn: true,
+        isVerifiedAdmin: true,
+        uid: user.uid,
+        email,
+        displayName,
+        source: "claims",
+      };
+    }
+  } catch (err) {
+    console.warn("[Firebase Claims Check]", err instanceof Error ? err.message : String(err));
+  }
+
+  const allowlist = getConfiguredAdminEmails();
+  if (email && allowlist.includes(email)) {
+    const isGoogleOrThirdParty = user.providerData.some(
+      (p) => p.providerId && p.providerId !== "password"
+    );
+    if (!isGoogleOrThirdParty || user.emailVerified) {
+      return {
+        isSignedIn: true,
+        isVerifiedAdmin: true,
+        uid: user.uid,
+        email,
+        displayName,
+        source: "allowlist",
+      };
+    }
+  }
+
+  // Cek opsional koleksi diskomlekau_admins di Firestore (server dulu, lalu cache lokal bila offline)
+  const db = getFirebaseDb();
+  if (db) {
+    const candidateIds = [user.uid, email].filter(Boolean) as string[];
+    for (const candidateId of candidateIds) {
+      try {
+        let snap;
+        try {
+          snap = await Promise.race([
+            getDocFromServer(doc(db, "diskomlekau_admins", candidateId)),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error("admin check timeout")), 3500)
+            ),
+          ]);
+        } catch {
+          snap = await getDoc(doc(db, "diskomlekau_admins", candidateId));
+        }
+        if (snap.exists()) {
+          const data = snap.data() as { active?: boolean; role?: string } | undefined;
+          const roleVal = String(data?.role || "admin").toLowerCase();
+          if (data?.active !== false && roleVal !== "readonly" && roleVal !== "viewer") {
+            return {
+              isSignedIn: true,
+              isVerifiedAdmin: true,
+              uid: user.uid,
+              email,
+              displayName,
+              source: "firestore_doc",
+            };
+          }
+        }
+      } catch {
+        // Koleksi tidak ada, offline, atau ditolak rules — lanjut aman
+      }
+    }
+  }
+
+  return {
+    isSignedIn: true,
+    isVerifiedAdmin: false,
+    uid: user.uid,
+    email,
+    displayName,
+    source: "unverified",
+    reason: email
+      ? `Akun ${email} hanya memiliki hak Mode Baca (belum memiliki klaim admin / belum terdaftar di daftar admin).`
+      : "Akun Firebase ini hanya memiliki hak Mode Baca.",
+  };
+}
+
+export function subscribeFirebaseAdminAuth(
+  onUpdate: (verification: FirebaseAdminVerification, user: User | null) => void
+): () => void {
+  const auth = getFirebaseAuth();
+  if (!auth) {
+    onUpdate(
+      {
+        isSignedIn: false,
+        isVerifiedAdmin: false,
+        uid: null,
+        email: null,
+        displayName: null,
+        source: "none",
+      },
+      null
+    );
+    return () => {};
+  }
+
+  let active = true;
+  let unsub: (() => void) | null = null;
+
+  const start = async () => {
+    try {
+      if (typeof (auth as any).authStateReady === "function") {
+        await (auth as any).authStateReady();
+      }
+    } catch {
+      // abaikan error persistence di iframe/preview
+    }
+    if (!active) return;
+    unsub = onAuthStateChanged(auth, async (user) => {
+      const result = await verifyFirebaseAdminUser(user);
+      if (active) {
+        onUpdate(result, user);
+      }
+    });
+  };
+
+  void start();
+
+  return () => {
+    active = false;
+    if (unsub) unsub();
+  };
+}
+
+function formatFirebaseAuthError(err: unknown): string {
+  const code = String((err as any)?.code || "");
+  const msg = err instanceof Error ? err.message : String(err);
+  if (code === "auth/popup-closed-by-user") {
+    return "Jendela login Google ditutup sebelum selesai.";
+  }
+  if (code === "auth/popup-blocked") {
+    return "Popup login diblokir browser. Izinkan popup atau gunakan Email & Password.";
+  }
+  if (
+    code === "auth/invalid-credential" ||
+    code === "auth/wrong-password" ||
+    code === "auth/user-not-found"
+  ) {
+    return "Email atau password Firebase tidak cocok.";
+  }
+  if (code === "auth/invalid-email") {
+    return "Format email tidak valid.";
+  }
+  if (code === "auth/too-many-requests") {
+    return "Terlalu banyak percobaan login. Silakan tunggu sebentar.";
+  }
+  if (code === "auth/network-request-failed") {
+    return "Koneksi jaringan gagal. Perangkat tetap aman di Mode Lokal (Baca).";
+  }
+  if (code === "auth/operation-not-allowed") {
+    return "Metode login ini belum diaktifkan di Firebase Authentication Console.";
+  }
+  return msg || "Gagal masuk ke Firebase Authentication.";
+}
+
+export async function signInAdminWithGoogle(): Promise<{
+  ok: boolean;
+  verification?: FirebaseAdminVerification;
+  error?: string;
+}> {
+  const auth = getFirebaseAuth();
+  if (!auth) {
+    return { ok: false, error: "VITE_FIREBASE_API_KEY belum terisi." };
+  }
+  try {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+    const cred = await signInWithPopup(auth, provider);
+    const verification = await verifyFirebaseAdminUser(cred.user);
+    return { ok: true, verification };
+  } catch (err) {
+    return { ok: false, error: formatFirebaseAuthError(err) };
+  }
+}
+
+export async function signInAdminWithEmailPassword(
+  email: string,
+  password: string
+): Promise<{
+  ok: boolean;
+  verification?: FirebaseAdminVerification;
+  error?: string;
+}> {
+  const auth = getFirebaseAuth();
+  if (!auth) {
+    return { ok: false, error: "VITE_FIREBASE_API_KEY belum terisi." };
+  }
+  try {
+    const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+    const verification = await verifyFirebaseAdminUser(cred.user);
+    return { ok: true, verification };
+  } catch (err) {
+    return { ok: false, error: formatFirebaseAuthError(err) };
+  }
+}
+
+export async function signOutFirebaseAdmin(): Promise<void> {
+  const auth = getFirebaseAuth();
+  if (!auth) return;
+  try {
+    await signOut(auth);
+  } catch (err) {
+    console.warn("[Firebase SignOut]", err instanceof Error ? err.message : String(err));
   }
 }
 

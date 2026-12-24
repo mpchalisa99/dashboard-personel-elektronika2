@@ -290,12 +290,12 @@ export function PersonnelSearchAndSync({
               {isAdminUnlocked ? (
                 <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/45 bg-emerald-950/35 px-3 py-1 text-[13px] font-bold text-emerald-200">
                   <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>Akses Administrator Aktif</span>
+                  <span>Administrator Aktif</span>
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] px-3 py-1 text-[13px] font-semibold text-[var(--theme-text-secondary)]">
                   <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span>Mode Baca Terproteksi</span>
+                  <span>Mode Baca</span>
                 </span>
               )}
             </div>

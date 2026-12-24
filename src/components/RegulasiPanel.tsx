@@ -14,6 +14,7 @@ import {
   formatIndonesianTimestamp,
 } from "../utils/localHubDb";
 import { scrollInputIntoView } from "../utils/scrollIntoView";
+import { isRawPdfGarbage, SCANNED_PDF_NOTICE } from "../utils/smartUploadEngine";
 
 interface RegulasiPanelProps {
   regulations: LocalRegulationDoc[];
@@ -169,6 +170,18 @@ export default function RegulasiPanel({ regulations }: RegulasiPanelProps) {
                   ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
                   : "bg-rose-500/15 text-rose-300 border-rose-500/40";
 
+            const displayNomor = isRawPdfGarbage(doc.nomorDokumen)
+              ? doc.lampiranNama || "Dokumen Regulasi"
+              : doc.nomorDokumen;
+            const displayJudul = isRawPdfGarbage(doc.judul)
+              ? (doc.lampiranNama ? doc.lampiranNama.replace(/\.[^.]+$/, "") : "Dokumen Regulasi")
+              : doc.judul;
+            const displayRingkasan = isRawPdfGarbage(doc.ringkasan)
+              ? SCANNED_PDF_NOTICE
+              : doc.ringkasan;
+            const displayLampiranText =
+              doc.lampiranText && !isRawPdfGarbage(doc.lampiranText) ? doc.lampiranText : "";
+
             return (
               <article
                 key={doc.id}
@@ -178,7 +191,7 @@ export default function RegulasiPanel({ regulations }: RegulasiPanelProps) {
                   <div className="flex flex-wrap items-center gap-2 text-[14px]">
                     <span className="font-bold text-sky-300">{doc.jenis}</span>
                     <span className="text-zinc-600" aria-hidden="true">·</span>
-                    <span className="font-mono font-bold text-white">{doc.nomorDokumen}</span>
+                    <span className="font-mono font-bold text-white">{displayNomor}</span>
                     <span className="text-zinc-600" aria-hidden="true">·</span>
                     <span className="font-mono text-zinc-300">v{doc.version || 1}</span>
                   </div>
@@ -187,19 +200,19 @@ export default function RegulasiPanel({ regulations }: RegulasiPanelProps) {
                   </span>
                 </div>
 
-                <h3 className="text-[18px] font-extrabold text-white leading-snug">{doc.judul}</h3>
+                <h3 className="text-[18px] font-extrabold text-white leading-snug">{displayJudul}</h3>
 
-                {doc.ringkasan && (
-                  <p className="text-[15px] text-zinc-200 leading-relaxed">{doc.ringkasan}</p>
+                {displayRingkasan && (
+                  <p className="text-[15px] text-zinc-200 leading-relaxed">{displayRingkasan}</p>
                 )}
 
-                {doc.lampiranText && (
+                {displayLampiranText && (
                   <details className="rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-[14px] text-zinc-200">
                     <summary className="cursor-pointer font-bold text-sky-300">
                       Baca teks lampiran ({doc.lampiranNama || "Teks"})
                     </summary>
                     <pre className="mt-2 whitespace-pre-wrap font-sans leading-relaxed max-h-64 overflow-y-auto">
-                      {doc.lampiranText}
+                      {displayLampiranText}
                     </pre>
                   </details>
                 )}

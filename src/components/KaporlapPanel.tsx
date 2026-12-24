@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { Personnel } from "../mockData";
 import { scrollInputIntoView } from "../utils/scrollIntoView";
+import { comparePersonnelByRankAndNrp } from "../utils/rankHierarchy";
 import {
   Search,
   Plus,
@@ -257,13 +258,17 @@ export default function KaporlapPanel({
 
   const matchedPersonnel = useMemo(() => {
     const q = nrpQuery.trim().toLowerCase();
-    if (!q) return allPersonnel.slice(0, 8);
-    return allPersonnel
-      .filter((p) =>
-        searchMode === "nrp"
-          ? (p.NRP || "").toLowerCase().includes(q)
-          : (p.NAMA || "").toLowerCase().includes(q) || (p.NRP || "").toLowerCase().includes(q)
-      )
+    const filtered = !q
+      ? allPersonnel
+      : allPersonnel.filter((p) =>
+          searchMode === "nrp"
+            ? (p.NRP || "").toLowerCase().includes(q)
+            : (p.NAMA || "").toLowerCase().includes(q) ||
+              (p.NRP || "").toLowerCase().includes(q) ||
+              (p.PANGKAT || "").toLowerCase().includes(q)
+        );
+    return [...filtered]
+      .sort((a, b) => comparePersonnelByRankAndNrp(a, b, "asc"))
       .slice(0, 10);
   }, [allPersonnel, nrpQuery, searchMode]);
 
@@ -367,13 +372,16 @@ export default function KaporlapPanel({
 
   const filteredSaved = useMemo(() => {
     const q = savedSearch.trim().toLowerCase();
-    if (!q) return savedRecords;
-    return savedRecords.filter(
-      (r) =>
-        r.nrp.toLowerCase().includes(q) ||
-        r.nama.toLowerCase().includes(q) ||
-        r.satuan.toLowerCase().includes(q)
-    );
+    const list = !q
+      ? savedRecords
+      : savedRecords.filter(
+          (r) =>
+            r.nrp.toLowerCase().includes(q) ||
+            r.nama.toLowerCase().includes(q) ||
+            r.pangkat.toLowerCase().includes(q) ||
+            r.satuan.toLowerCase().includes(q)
+        );
+    return [...list].sort((a, b) => comparePersonnelByRankAndNrp(a, b, "asc"));
   }, [savedRecords, savedSearch]);
 
   const totalItems =
@@ -404,6 +412,26 @@ export default function KaporlapPanel({
               </div>
             </div>
           </div>
+
+          {!isUnlocked && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-amber-500/40 bg-amber-950/30 p-3.5 text-[14px] text-amber-100">
+              <div className="flex items-start gap-2.5">
+                <Lock className="w-5 h-5 shrink-0 mt-0.5 text-amber-400" />
+                <span>
+                  <strong>Mode Baca:</strong> Anda dapat melihat ukuran Kaporlap, namun tombol simpan &amp; hapus terkunci hingga masuk sebagai <strong>Administrator</strong>.
+                </span>
+              </div>
+              {onRequestUnlock && (
+                <button
+                  type="button"
+                  onClick={onRequestUnlock}
+                  className="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold shrink-0 cursor-pointer"
+                >
+                  Masuk Administrator
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Pencarian NRP / Nama dengan Toggle inputMode Numerik */}
           <div className="space-y-3 relative">
@@ -719,20 +747,20 @@ export default function KaporlapPanel({
 
             {/* Tombol Aksi Utama (Min 56px Touch Target) */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
-              {isUnlocked && (
-                <button
-                  type="submit"
-                  id="btn-save-kaporlap"
-                  className="sm:col-span-2 min-h-[56px] px-5 text-[17px] font-extrabold flex items-center justify-center gap-2.5 cursor-pointer rounded-xl btn-level-1"
-                >
-                  <Save className="w-5 h-5" />
-                  <span>Simpan Data Kaporlap</span>
-                </button>
-              )}
+              <button
+                type="submit"
+                id="btn-save-kaporlap"
+                disabled={!isUnlocked}
+                title={isUnlocked ? "Simpan data Kaporlap" : "Terkunci di Mode Baca — Masuk sebagai Administrator untuk menyimpan"}
+                className="sm:col-span-2 min-h-[56px] px-5 text-[17px] font-extrabold flex items-center justify-center gap-2.5 rounded-xl btn-level-1 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {isUnlocked ? <Save className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
+                <span>{isUnlocked ? "Simpan Data Kaporlap" : "Simpan Terkunci (Mode Baca)"}</span>
+              </button>
               <button
                 type="button"
                 onClick={handleResetForm}
-                className={`${isUnlocked ? "" : "sm:col-span-3 "}min-h-[56px] px-4 btn-level-2-inactive text-[16px] font-bold flex items-center justify-center gap-2 cursor-pointer`}
+                className="min-h-[56px] px-4 btn-level-2-inactive text-[16px] font-bold flex items-center justify-center gap-2 cursor-pointer"
               >
                 <RotateCcw className="w-5 h-5" />
                 <span>Reset</span>
@@ -846,9 +874,11 @@ export default function KaporlapPanel({
                     </button>
                     <button
                       type="button"
+                      disabled={!isUnlocked}
                       onClick={() => handleDeleteRecord(rec.nrp)}
                       aria-label={`Hapus data ${rec.nama}`}
-                      className="min-h-[52px] min-w-[52px] flex items-center justify-center bg-red-950/70 hover:bg-red-900 text-red-200 border border-red-700/70 rounded-lg cursor-pointer"
+                      title={isUnlocked ? `Hapus data ${rec.nama}` : "Terkunci di Mode Baca"}
+                      className="min-h-[52px] min-w-[52px] flex items-center justify-center bg-red-950/70 hover:bg-red-900 disabled:opacity-40 disabled:cursor-not-allowed text-red-200 border border-red-700/70 rounded-lg cursor-pointer"
                     >
                       <Trash2 className="w-5 h-5" />
                     </button>

@@ -203,6 +203,7 @@ export default function App() {
   const [updateDataInitialSection, setUpdateDataInitialSection] = useState<
     "smart" | "upload" | "single" | "backup"
   >("upload");
+  const [quickEditNrp, setQuickEditNrp] = useState<string>("");
   const [showUpdateRegulasiModal, setShowUpdateRegulasiModal] = useState<boolean>(false);
   const [pendingUpdateTarget, setPendingUpdateTarget] = useState<
     "smart" | "data" | "regulasi" | null
@@ -222,7 +223,7 @@ export default function App() {
   const syncingRef = useRef(false);
 
   const handleLogout = async () => {
-    await kasubdis.lock(false);
+    await kasubdis.lock(false, true);
     localStorage.removeItem("diskomlekau_auth_user");
     setCurrentUser(null);
   };
@@ -235,15 +236,30 @@ export default function App() {
 
   const openUpdateTarget = useCallback((target: "smart" | "data" | "regulasi") => {
     if (target === "smart") {
+      setQuickEditNrp("");
       setUpdateDataInitialSection("smart");
       setShowUpdateDataModal(true);
     } else if (target === "data") {
+      setQuickEditNrp("");
       setUpdateDataInitialSection("upload");
       setShowUpdateDataModal(true);
     } else {
       setShowUpdateRegulasiModal(true);
     }
   }, []);
+
+  const handleQuickEditPersonnel = useCallback(
+    (nrp: string) => {
+      if (!kasubdis.isUnlocked) {
+        setShowKasubdisModal(true);
+        return;
+      }
+      setQuickEditNrp(nrp);
+      setUpdateDataInitialSection("single");
+      setShowUpdateDataModal(true);
+    },
+    [kasubdis.isUnlocked]
+  );
 
   const handleSelectUpdateTarget = useCallback(
     (target: "smart" | "data" | "regulasi") => {
@@ -1328,11 +1344,13 @@ export default function App() {
                   </div>
                   <div className="text-[11px] font-medium text-[var(--theme-text-secondary)] truncate tabular-nums">
                     NRP {currentUser.nrp}
-                    {kasubdis.isUnlocked && (
-                      <span className="text-emerald-300 font-bold"> · Akses Administrator</span>
+                    {kasubdis.isUnlocked ? (
+                      <span className="text-emerald-300 font-bold"> · Administrator Aktif</span>
+                    ) : (
+                      <span className="text-amber-300 font-semibold"> · Mode Baca</span>
                     )}
-                    {kasubdis.isUnlocked && kasubdis.isLocalFallback && (
-                      <span className="text-[var(--theme-accent-soft-text)]"> · Mode Lokal</span>
+                    {kasubdis.isUnlocked && kasubdis.firebaseAdmin.email && (
+                      <span className="text-[var(--theme-accent-soft-text)]"> · {kasubdis.firebaseAdmin.email}</span>
                     )}
                   </div>
                 </div>
@@ -1374,33 +1392,81 @@ export default function App() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {/* Tombol Akses / Kunci Administrator */}
-              <button
-                id="btn-kasubdis-access"
-                type="button"
-                onClick={() => setShowKasubdisModal(true)}
-                className={`min-h-[48px] px-4 rounded-xl text-[14px] sm:text-[15px] font-extrabold flex items-center gap-2 cursor-pointer whitespace-nowrap border transition-colors ${
+              {/* Badge Status Peran Ringkas di Header */}
+              <span
+                id="header-role-status-badge"
+                className={`min-h-[44px] px-3 rounded-xl border text-[13px] font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap ${
                   kasubdis.isUnlocked
-                    ? "bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400"
-                    : "bg-[var(--theme-inset-bg)] hover:bg-[var(--theme-card-bg)] text-amber-300 border-amber-500/50"
+                    ? "border-emerald-500/50 bg-emerald-950/40 text-emerald-200"
+                    : "border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] text-[var(--theme-text-secondary)]"
                 }`}
               >
-                {kasubdis.isUnlocked ? <Unlock className="w-4 h-4 sm:w-5 sm:h-5" /> : <Lock className="w-4 h-4 sm:w-5 sm:h-5" />}
-                <span>
-                  {kasubdis.isUnlocked ? "Administrator Aktif / Kunci" : "Akses Administrator"}
-                </span>
-              </button>
+                {kasubdis.isUnlocked ? (
+                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                ) : (
+                  <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                )}
+                <span>{kasubdis.isUnlocked ? "Administrator Aktif" : "Mode Baca"}</span>
+              </span>
 
-              {/* Tombol Update Data & Regulasi (Membuka Pilihan 2 Menu) */}
+              {/* Tombol Masuk Administrator / Keluar & Kunci */}
+              {kasubdis.isUnlocked ? (
+                <>
+                  <button
+                    id="btn-kasubdis-access"
+                    type="button"
+                    onClick={() => setShowKasubdisModal(true)}
+                    className="min-h-[48px] px-3.5 rounded-xl text-[14px] font-extrabold flex items-center gap-2 cursor-pointer whitespace-nowrap border bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400 transition-colors"
+                  >
+                    <Unlock className="w-4 h-4 shrink-0" />
+                    <span>Panel Admin</span>
+                  </button>
+                  <button
+                    id="btn-header-lock-admin"
+                    type="button"
+                    onClick={() => void kasubdis.lock(false, true)}
+                    className="min-h-[48px] px-3.5 rounded-xl text-[14px] font-extrabold flex items-center gap-2 cursor-pointer whitespace-nowrap border bg-amber-600/20 hover:bg-amber-600/35 text-amber-200 border-amber-500/50 transition-colors"
+                    title="Kunci sesi tulis dan bersihkan status Administrator di memori"
+                  >
+                    <Lock className="w-4 h-4 shrink-0" />
+                    <span>Keluar / Kunci</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  id="btn-kasubdis-access"
+                  type="button"
+                  onClick={() => setShowKasubdisModal(true)}
+                  className="min-h-[48px] px-4 rounded-xl text-[14px] sm:text-[15px] font-extrabold flex items-center gap-2 cursor-pointer whitespace-nowrap border bg-[var(--theme-inset-bg)] hover:bg-[var(--theme-card-bg)] text-amber-300 border-amber-500/50 transition-colors"
+                >
+                  <Lock className="w-4 h-4 sm:w-5 sm:h-5" />
+                  <span>Masuk Administrator</span>
+                </button>
+              )}
+
+              {/* Tombol Update Data & Regulasi (Terkunci/Nonaktif di Mode Baca) */}
               <button
                 id="btn-open-update-hub"
                 type="button"
-                onClick={() => setShowUpdateChooser(true)}
+                disabled={!kasubdis.isUnlocked}
+                onClick={() => {
+                  if (!kasubdis.isUnlocked) return;
+                  setShowUpdateChooser(true);
+                }}
                 aria-haspopup="dialog"
                 aria-expanded={showUpdateChooser}
-                className="min-h-[48px] px-4 btn-level-1 cursor-pointer flex items-center gap-2 text-[14px] sm:text-[15px] font-bold whitespace-nowrap shrink-0"
+                title={
+                  kasubdis.isUnlocked
+                    ? "Buka menu Update Data & Regulasi"
+                    : "Terkunci di Mode Baca — Masuk sebagai Administrator untuk membuka menu tulis"
+                }
+                className="min-h-[48px] px-4 btn-level-1 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer flex items-center gap-2 text-[14px] sm:text-[15px] font-bold whitespace-nowrap shrink-0"
               >
-                <Upload className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+                {kasubdis.isUnlocked ? (
+                  <Upload className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+                ) : (
+                  <Lock className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+                )}
                 <span>Update Data &amp; Regulasi</span>
                 <ChevronDown className="w-4 h-4 shrink-0" />
               </button>
@@ -1559,9 +1625,11 @@ export default function App() {
               </div>
               <PersonnelTable
                 data={data as Personnel[]}
+                kaporlapList={kaporlapList}
                 selectedSatrad={selectedSatrad}
                 onSelectSatrad={setSelectedSatrad}
                 onOpenKaporlap={handleOpenKaporlap}
+                onQuickEditPersonnel={handleQuickEditPersonnel}
                 externalSearchQuery={globalSearchQuery}
                 externalSearchMode={globalSearchMode}
                 hideSearchBar={true}
@@ -1629,6 +1697,9 @@ export default function App() {
         }}
         isUnlocked={kasubdis.isUnlocked}
         isLocalFallback={kasubdis.isLocalFallback}
+        firebaseAuthConfigured={kasubdis.firebaseAuthConfigured}
+        firebaseAuthLoading={kasubdis.firebaseAuthLoading}
+        firebaseAdmin={kasubdis.firebaseAdmin}
         actor={kasubdis.actor}
         expiresAt={kasubdis.expiresAt}
         auditLog={auditLog}
@@ -1642,15 +1713,22 @@ export default function App() {
                 : null
         }
         onUnlockSuccess={handleKasubdisUnlockSuccess}
+        onSignInGoogle={kasubdis.signInGoogle}
+        onSignInEmail={kasubdis.signInEmail}
+        onSignOutFirebase={kasubdis.signOutFirebase}
         onUnlock={kasubdis.unlock}
-        onLock={() => kasubdis.lock(false)}
+        onLock={(alsoSignOut) => kasubdis.lock(false, alsoSignOut)}
         onChangePassword={kasubdis.changePassword}
       />
 
       <UpdateSumberDataModal
         isOpen={showUpdateDataModal}
         initialSection={updateDataInitialSection}
-        onClose={() => setShowUpdateDataModal(false)}
+        initialSingleNrp={quickEditNrp}
+        onClose={() => {
+          setShowUpdateDataModal(false);
+          setQuickEditNrp("");
+        }}
         isUnlocked={kasubdis.isUnlocked}
         onRequestUnlock={() => {
           setShowUpdateDataModal(false);

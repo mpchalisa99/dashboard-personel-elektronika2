@@ -30,6 +30,7 @@ import SmartAutoUploadPanel, { type SmartBatchCommitPayload } from "./SmartAutoU
 interface UpdateSumberDataModalProps {
   isOpen: boolean;
   initialSection?: "smart" | "upload" | "single" | "backup";
+  initialSingleNrp?: string;
   onClose: () => void;
   isUnlocked: boolean;
   onRequestUnlock: () => void;
@@ -69,6 +70,7 @@ const CATEGORY_OPTIONS: Array<{ id: PersonnelCategory; label: string; desc: stri
 export default function UpdateSumberDataModal({
   isOpen,
   initialSection = "upload",
+  initialSingleNrp = "",
   onClose,
   isUnlocked,
   onRequestUnlock,
@@ -86,13 +88,6 @@ export default function UpdateSumberDataModal({
 }: UpdateSumberDataModalProps) {
   const [section, setSection] = useState<"smart" | "upload" | "single" | "backup">(initialSection);
 
-  useEffect(() => {
-    if (isOpen) {
-      setSection(initialSection);
-      setResultMsg(null);
-      setParseError(null);
-    }
-  }, [isOpen, initialSection]);
   const [confirmClearRegs, setConfirmClearRegs] = useState(false);
   const [confirmResetCache, setConfirmResetCache] = useState(false);
   const [resetIncludeMaster, setResetIncludeMaster] = useState(false);
@@ -112,7 +107,42 @@ export default function UpdateSumberDataModal({
   const [singleJabatan, setSingleJabatan] = useState("");
   const [singleSatuan, setSingleSatuan] = useState("");
   const [singleKotama, setSingleKotama] = useState("");
+  const [singleTmpLahir, setSingleTmpLahir] = useState("");
+  const [singleTglLahir, setSingleTglLahir] = useState("");
+  const [singleTmtPangkat, setSingleTmtPangkat] = useState("");
+  const [singleTmtJabatan, setSingleTmtJabatan] = useState("");
+  const [singlePendidikan, setSinglePendidikan] = useState("");
   const [singleKat, setSingleKat] = useState<PersonnelCategory>("perwira");
+
+  useEffect(() => {
+    if (isOpen) {
+      setSection(initialSection);
+      setResultMsg(null);
+      setParseError(null);
+    }
+  }, [isOpen, initialSection]);
+
+  useEffect(() => {
+    if (isOpen && initialSection === "single" && initialSingleNrp) {
+      const cleaned = initialSingleNrp.trim();
+      setSingleNrp(cleaned);
+      const found = currentPersonnel.find((p) => p.NRP === cleaned);
+      if (found) {
+        setSingleNama(found.NAMA || "");
+        setSinglePangkat(found.PANGKAT || "");
+        setSingleKorps(found.SUB_KORPS || found.PROFESI || "Elektronika");
+        setSingleJabatan(found.JABATAN || "");
+        setSingleSatuan(found.SATUAN || "");
+        setSingleKotama(found.KOTAMA || "");
+        setSingleTmpLahir(found.TEMPAT_LAHIR || found.TMP_LAHIR || "");
+        setSingleTglLahir(found.TGL_LAHIR || "");
+        setSingleTmtPangkat(found.TMT_PANGKAT || "");
+        setSingleTmtJabatan(found.TMT_JABATAN || found.TGL_SKEP || "");
+        setSinglePendidikan(found.PENDIDIKAN || "");
+        setSingleKat(found.kategori || inferPersonnelCategory(found.PANGKAT));
+      }
+    }
+  }, [isOpen, initialSection, initialSingleNrp, currentPersonnel]);
 
   const [restoreMode, setRestoreMode] = useState<"merge" | "replace">("merge");
   const [restorePkg, setRestorePkg] = useState<BackupPackageV1 | null>(null);
@@ -513,17 +543,17 @@ export default function UpdateSumberDataModal({
                   <button
                     id="btn-apply-personnel-import"
                     type="button"
-                    disabled={busy}
+                    disabled={!isUnlocked || busy}
                     onClick={handleApply}
-                    className="w-full min-h-[54px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[16px] font-extrabold flex items-center justify-center gap-2 cursor-pointer"
+                    className="w-full min-h-[54px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-[16px] font-extrabold flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    <CheckCircle2 className="w-5 h-5" />
+                    {isUnlocked ? <CheckCircle2 className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
                     <span>
                       {busy
                         ? "Menerapkan Update..."
                         : isUnlocked
                           ? `Terapkan Update (${parsedRows.length} Baris)`
-                          : "Buka Akses & Terapkan Update"}
+                          : "Terapkan Terkunci (Mode Baca)"}
                     </span>
                   </button>
                 </div>
@@ -562,6 +592,13 @@ export default function UpdateSumberDataModal({
                   JABATAN: singleJabatan.trim() || "-",
                   SATUAN: singleSatuan.trim() || undefined,
                   KOTAMA: singleKotama.trim() || undefined,
+                  TMP_LAHIR: singleTmpLahir.trim() || existing?.TMP_LAHIR,
+                  TEMPAT_LAHIR: singleTmpLahir.trim() || existing?.TEMPAT_LAHIR,
+                  TGL_LAHIR: singleTglLahir.trim() || existing?.TGL_LAHIR || "",
+                  TMT_PANGKAT: singleTmtPangkat.trim() || existing?.TMT_PANGKAT || "",
+                  TMT_JABATAN: singleTmtJabatan.trim() || existing?.TMT_JABATAN,
+                  TGL_SKEP: singleTmtJabatan.trim() || existing?.TGL_SKEP,
+                  PENDIDIKAN: singlePendidikan.trim() || existing?.PENDIDIKAN || "",
                   kategori: singleKat,
                 });
                 setBusy(false);
@@ -573,7 +610,7 @@ export default function UpdateSumberDataModal({
               }}
             >
               <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-3.5 text-[14px] text-zinc-300">
-                Ketik <strong className="text-white">NRP</strong> yang sudah ada untuk mengisi otomatis dan mengeditnya, atau masukkan NRP baru untuk menambahkan personel.
+                Ketik <strong className="text-white">NRP</strong> yang sudah ada untuk mengisi otomatis dan mengeditnya (termasuk TTL, TMT &amp; Pendidikan), atau masukkan NRP baru untuk menambahkan personel.
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
@@ -595,6 +632,11 @@ export default function UpdateSumberDataModal({
                         setSingleJabatan(found.JABATAN || "");
                         setSingleSatuan(found.SATUAN || "");
                         setSingleKotama(found.KOTAMA || "");
+                        setSingleTmpLahir(found.TEMPAT_LAHIR || found.TMP_LAHIR || "");
+                        setSingleTglLahir(found.TGL_LAHIR || "");
+                        setSingleTmtPangkat(found.TMT_PANGKAT || "");
+                        setSingleTmtJabatan(found.TMT_JABATAN || found.TGL_SKEP || "");
+                        setSinglePendidikan(found.PENDIDIKAN || "");
                         setSingleKat(found.kategori || inferPersonnelCategory(found.PANGKAT));
                       }
                     }}
@@ -682,18 +724,73 @@ export default function UpdateSumberDataModal({
                     className="w-full min-h-[52px] rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 text-[18px] text-white"
                   />
                 </div>
+                <div className="space-y-1">
+                  <label htmlFor="single-tmp-lahir" className="block text-[15px] font-bold text-zinc-100">Tempat Lahir</label>
+                  <input
+                    id="single-tmp-lahir"
+                    type="text"
+                    value={singleTmpLahir}
+                    onChange={(e) => setSingleTmpLahir(e.target.value)}
+                    placeholder="Kota lahir..."
+                    className="w-full min-h-[52px] rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 text-[17px] text-white"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="single-tgl-lahir" className="block text-[15px] font-bold text-zinc-100">Tanggal Lahir (YYYY-MM-DD / DD-MM-YYYY)</label>
+                  <input
+                    id="single-tgl-lahir"
+                    type="text"
+                    value={singleTglLahir}
+                    onChange={(e) => setSingleTglLahir(e.target.value)}
+                    placeholder="Contoh: 1985-08-17"
+                    className="w-full min-h-[52px] rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 text-[17px] text-white font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="single-tmt-pangkat" className="block text-[15px] font-bold text-zinc-100">TMT Pangkat</label>
+                  <input
+                    id="single-tmt-pangkat"
+                    type="text"
+                    value={singleTmtPangkat}
+                    onChange={(e) => setSingleTmtPangkat(e.target.value)}
+                    placeholder="Contoh: 2023-04-01"
+                    className="w-full min-h-[52px] rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 text-[17px] text-white font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="single-tmt-jabatan" className="block text-[15px] font-bold text-zinc-100">TMT Jabatan</label>
+                  <input
+                    id="single-tmt-jabatan"
+                    type="text"
+                    value={singleTmtJabatan}
+                    onChange={(e) => setSingleTmtJabatan(e.target.value)}
+                    placeholder="Contoh: 2024-01-15"
+                    className="w-full min-h-[52px] rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 text-[17px] text-white font-mono"
+                  />
+                </div>
+                <div className="space-y-1 sm:col-span-2">
+                  <label htmlFor="single-pendidikan" className="block text-[15px] font-bold text-zinc-100">Pendidikan Terakhir</label>
+                  <input
+                    id="single-pendidikan"
+                    type="text"
+                    value={singlePendidikan}
+                    onChange={(e) => setSinglePendidikan(e.target.value)}
+                    placeholder="Contoh: S-1 Teknik Elektro / SMA / D-3..."
+                    className="w-full min-h-[52px] rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 text-[17px] text-white"
+                  />
+                </div>
               </div>
               <button
                 id="btn-save-single-personnel"
                 type="submit"
-                disabled={busy}
-                className="w-full min-h-[54px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[16px] font-extrabold cursor-pointer"
+                disabled={!isUnlocked || busy}
+                className="w-full min-h-[54px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-[16px] font-extrabold cursor-pointer"
               >
                 {busy
                   ? "Menyimpan..."
                   : isUnlocked
                     ? "Simpan Data Personel"
-                    : "Buka Akses Administrator untuk Simpan"}
+                    : "Simpan Terkunci (Mode Baca)"}
               </button>
             </form>
           ) : (
@@ -763,17 +860,17 @@ export default function UpdateSumberDataModal({
                     <button
                       id="btn-confirm-restore-backup"
                       type="button"
-                      disabled={busy}
+                      disabled={!isUnlocked || busy}
                       onClick={handleConfirmRestore}
-                      className="w-full min-h-[54px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold flex items-center justify-center gap-2 cursor-pointer"
+                      className="w-full min-h-[54px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white font-extrabold flex items-center justify-center gap-2 cursor-pointer"
                     >
-                      <RotateCcw className="w-5 h-5" />
+                      {isUnlocked ? <RotateCcw className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
                       <span>
                         {busy
                           ? "Memulihkan..."
                           : isUnlocked
                             ? "Terapkan Restore Backup"
-                            : "Buka Akses & Restore Backup"}
+                            : "Restore Terkunci (Mode Baca)"}
                       </span>
                     </button>
                   </div>
@@ -807,7 +904,7 @@ export default function UpdateSumberDataModal({
                     <button
                       id="btn-open-confirm-clear-regs"
                       type="button"
-                      disabled={busy}
+                      disabled={!isUnlocked || busy}
                       onClick={() => {
                         if (!isUnlocked) {
                           onRequestUnlock();
@@ -816,7 +913,7 @@ export default function UpdateSumberDataModal({
                         setConfirmResetCache(false);
                         setConfirmClearRegs(true);
                       }}
-                      className="min-h-[48px] px-4 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/50 text-rose-200 text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer"
+                      className="min-h-[48px] px-4 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 disabled:opacity-40 disabled:cursor-not-allowed border border-rose-500/50 text-rose-200 text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4 shrink-0" />
                       <span>Bersihkan Data Regulasi (Kosongkan Pustaka)</span>
@@ -889,7 +986,7 @@ export default function UpdateSumberDataModal({
                     <button
                       id="btn-open-confirm-reset-cache"
                       type="button"
-                      disabled={busy}
+                      disabled={!isUnlocked || busy}
                       onClick={() => {
                         if (!isUnlocked) {
                           onRequestUnlock();
@@ -898,7 +995,7 @@ export default function UpdateSumberDataModal({
                         setConfirmClearRegs(false);
                         setConfirmResetCache(true);
                       }}
-                      className="min-h-[48px] px-4 rounded-xl bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/50 text-amber-200 text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer"
+                      className="min-h-[48px] px-4 rounded-xl bg-amber-600/20 hover:bg-amber-600/35 disabled:opacity-40 disabled:cursor-not-allowed border border-amber-500/50 text-amber-200 text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <RotateCcw className="w-4 h-4 shrink-0" />
                       <span>Reset Cache &amp; IndexedDB Lokal</span>

@@ -11,6 +11,9 @@ import {
   AlertCircle,
   CheckCircle2,
   RefreshCw,
+  LogOut,
+  Mail,
+  UserCheck,
 } from "lucide-react";
 import { scrollInputIntoView } from "../utils/scrollIntoView";
 import {
@@ -18,19 +21,26 @@ import {
   formatIndonesianTimestamp,
   purgePwaCachesAndServiceWorker,
 } from "../utils/localHubDb";
+import type { FirebaseAdminVerification } from "../firebase";
 
 interface KasubdisAuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   isUnlocked: boolean;
   isLocalFallback?: boolean;
+  firebaseAuthConfigured?: boolean;
+  firebaseAuthLoading?: boolean;
+  firebaseAdmin?: FirebaseAdminVerification;
   actor: string;
   expiresAt: string | null;
   auditLog: LocalAuditEntry[];
   redirectLabel?: string | null;
   onUnlockSuccess?: () => void;
+  onSignInGoogle?: () => Promise<{ ok: boolean; error?: string }>;
+  onSignInEmail?: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  onSignOutFirebase?: () => Promise<void>;
   onUnlock: (password: string) => Promise<{ ok: boolean; error?: string; isLocalFallback?: boolean }>;
-  onLock: () => Promise<void>;
+  onLock: (alsoSignOutFirebase?: boolean) => Promise<void>;
   onChangePassword: (
     currentPassword: string,
     newPassword: string
@@ -42,11 +52,17 @@ export default function KasubdisAuthModal({
   onClose,
   isUnlocked,
   isLocalFallback = false,
+  firebaseAuthConfigured = false,
+  firebaseAuthLoading = false,
+  firebaseAdmin,
   actor,
   expiresAt,
   auditLog,
   redirectLabel,
   onUnlockSuccess,
+  onSignInGoogle,
+  onSignInEmail,
+  onSignOutFirebase,
   onUnlock,
   onLock,
   onChangePassword,
@@ -54,7 +70,12 @@ export default function KasubdisAuthModal({
   const [password, setPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [fbBusy, setFbBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [fbError, setFbError] = useState<string | null>(null);
+  const [showEmailLogin, setShowEmailLogin] = useState(false);
+  const [fbEmail, setFbEmail] = useState("");
+  const [fbPassword, setFbPassword] = useState("");
   const [activeView, setActiveView] = useState<"status" | "audit" | "password">("status");
 
   const [currPass, setCurrPass] = useState("");
@@ -65,11 +86,45 @@ export default function KasubdisAuthModal({
 
   if (!isOpen) return null;
 
+  const isFirebaseAdminVerified = !firebaseAuthConfigured || Boolean(firebaseAdmin?.isVerifiedAdmin);
+
+  const handleGoogleSignIn = async () => {
+    if (!onSignInGoogle) return;
+    setFbBusy(true);
+    setFbError(null);
+    setErrorMsg(null);
+    const res = await onSignInGoogle();
+    setFbBusy(false);
+    if (!res.ok) {
+      setFbError(res.error || "Gagal memverifikasi akun Google Administrator.");
+    }
+  };
+
+  const handleEmailSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSignInEmail) return;
+    setFbBusy(true);
+    setFbError(null);
+    setErrorMsg(null);
+    const res = await onSignInEmail(fbEmail, fbPassword);
+    setFbBusy(false);
+    if (!res.ok) {
+      setFbError(res.error || "Gagal masuk dengan email & password Firebase.");
+      return;
+    }
+    setFbPassword("");
+    setShowEmailLogin(false);
+  };
+
   const handleUnlockSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (firebaseAuthConfigured && !isFirebaseAdminVerified) {
+      setErrorMsg("Selesaikan Langkah 1: Masuk dengan akun Firebase Administrator yang sah terlebih dahulu.");
+      return;
+    }
     const cleaned = password.trim();
     if (!cleaned) {
-      setErrorMsg("Masukkan password Administrator.");
+      setErrorMsg("Masukkan kode konfirmasi Administrator.");
       return;
     }
     setBusy(true);
@@ -77,7 +132,7 @@ export default function KasubdisAuthModal({
     const res = await onUnlock(cleaned);
     setBusy(false);
     if (!res.ok) {
-      setErrorMsg(res.error || "Password tidak sesuai.");
+      setErrorMsg(res.error || "Kode konfirmasi tidak sesuai.");
       return;
     }
     setPassword("");
@@ -128,14 +183,12 @@ export default function KasubdisAuthModal({
             </div>
             <div className="min-w-0">
               <h2 id="kasubdis-modal-title" className="text-[18px] font-extrabold text-white leading-tight truncate">
-                Akses Administrator
+                Otorisasi Mode Administrator
               </h2>
               <p className="text-[14px] text-zinc-300">
                 {isUnlocked
-                  ? isLocalFallback
-                    ? "Mode Tulis Aktif · Mode Lokal (API 404 fallback)"
-                    : "Mode Tulis Aktif · Terverifikasi"
-                  : "Masukkan password khusus Administrator untuk mengaktifkan akses tulis."}
+                  ? "Administrator Aktif · Akses Tulis & Sinkronisasi Terverifikasi"
+                  : "Saat ini Mode Baca · Verifikasi akun Admin untuk mengaktifkan akses tulis."}
               </p>
             </div>
           </div>
@@ -153,11 +206,11 @@ export default function KasubdisAuthModal({
         {/* Body */}
         <div className="p-5 overflow-y-auto space-y-4">
           {!isUnlocked ? (
-            <form onSubmit={handleUnlockSubmit} className="space-y-4">
-              <div className="rounded-xl border border-zinc-700 bg-zinc-950 p-4 text-[15px] text-zinc-200 leading-relaxed space-y-2">
+            <div className="space-y-4">
+              <div className="rounded-xl border border-zinc-700 bg-zinc-950 p-4 text-[14.5px] text-zinc-200 leading-relaxed space-y-2">
                 <p>
-                  Secara bawaan, seluruh pengguna hanya dapat melihat data, Kaporlap, dan regulasi. Masukkan password khusus{" "}
-                  <strong className="text-sky-300">Administrator</strong> untuk mengaktifkan akses tulis.
+                  Pengguna umum berada pada <strong className="text-sky-300">Mode Baca (View-Only)</strong> untuk menjaga keutuhan data. Hanya akun{" "}
+                  <strong className="text-emerald-300">Administrator</strong> terverifikasi yang dapat mengubah data personel, Kaporlap, regulasi, atau menjalankan Smart Auto-Upload.
                 </p>
                 {redirectLabel && (
                   <p className="text-[14px] text-amber-300 font-semibold">
@@ -166,64 +219,207 @@ export default function KasubdisAuthModal({
                 )}
               </div>
 
-              <div className="space-y-2">
-                <label htmlFor="kasubdis-password-input" className="block text-[15px] font-bold text-zinc-100">
-                  Password Administrator
-                </label>
-                <div className="relative flex min-w-0 items-center rounded-xl border-2 border-sky-500/70 bg-zinc-950 px-3 focus-within:border-sky-400">
-                  <input
-                    id="kasubdis-password-input"
-                    type={showPass ? "text" : "password"}
-                    value={password}
-                    onFocus={(e) => scrollInputIntoView(e.currentTarget)}
-                    onChange={(e) => {
-                      setPassword(e.target.value);
-                      if (errorMsg) setErrorMsg(null);
-                    }}
-                    placeholder="Masukkan password akses..."
-                    autoComplete="current-password"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    className="min-h-[54px] w-full min-w-0 bg-transparent text-[18px] font-semibold text-white placeholder-zinc-400 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPass((v) => !v)}
-                    aria-label={showPass ? "Sembunyikan password" : "Tampilkan password"}
-                    className="min-h-[44px] min-w-[44px] shrink-0 rounded-lg text-zinc-300 hover:bg-zinc-800 flex items-center justify-center cursor-pointer"
-                  >
-                    {showPass ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-                  </button>
-                </div>
-              </div>
+              {/* Langkah 1: Verifikasi Firebase Authentication (Saat VITE_FIREBASE_API_KEY aktif) */}
+              {firebaseAuthConfigured ? (
+                <div className="rounded-xl border border-sky-500/35 bg-zinc-950 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <UserCheck className="w-5 h-5 text-sky-400 shrink-0" />
+                      <span className="text-[15px] font-extrabold text-white">
+                        Langkah 1: Verifikasi Akun Firebase Auth
+                      </span>
+                    </div>
+                    {firebaseAuthLoading ? (
+                      <span className="text-[12px] font-mono text-sky-300">Memeriksa sesi...</span>
+                    ) : isFirebaseAdminVerified ? (
+                      <span className="px-2.5 py-0.5 rounded-lg bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-[12px] font-bold">
+                        Terverifikasi Admin
+                      </span>
+                    ) : firebaseAdmin?.isSignedIn ? (
+                      <span className="px-2.5 py-0.5 rounded-lg bg-amber-950/60 border border-amber-500/40 text-amber-200 text-[12px] font-bold">
+                        Akun Mode Baca
+                      </span>
+                    ) : (
+                      <span className="px-2.5 py-0.5 rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-300 text-[12px] font-bold">
+                        Belum Masuk
+                      </span>
+                    )}
+                  </div>
 
-              {errorMsg && (
-                <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/50 bg-rose-950/40 px-4 py-3 text-[15px] text-rose-200">
-                  <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-rose-400" />
-                  <span>{errorMsg}</span>
+                  {firebaseAdmin?.isSignedIn ? (
+                    <div className="space-y-2.5">
+                      <div
+                        className={`rounded-xl border p-3 text-[13.5px] flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                          isFirebaseAdminVerified
+                            ? "border-emerald-500/40 bg-emerald-950/25 text-emerald-200"
+                            : "border-amber-500/40 bg-amber-950/25 text-amber-100"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold truncate">
+                            {firebaseAdmin.email || firebaseAdmin.displayName || firebaseAdmin.uid}
+                          </div>
+                          <div className="text-[12.5px] opacity-90">
+                            {isFirebaseAdminVerified
+                              ? `Hak Admin sah (${firebaseAdmin.source === "claims" ? "Custom Claims" : firebaseAdmin.source === "allowlist" ? "Daftar Admin Resmi" : "Firestore Admin"}). Lanjutkan ke Langkah 2.`
+                              : firebaseAdmin.reason ||
+                                "Akun ini hanya memiliki akses Mode Baca."}
+                          </div>
+                        </div>
+                        {onSignOutFirebase && (
+                          <button
+                            type="button"
+                            onClick={() => void onSignOutFirebase()}
+                            className="min-h-[40px] px-3 rounded-lg border border-zinc-600 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-[13px] font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                          >
+                            <LogOut className="w-4 h-4" />
+                            <span>Ganti Akun</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <button
+                          id="btn-firebase-google-signin"
+                          type="button"
+                          disabled={fbBusy}
+                          onClick={() => void handleGoogleSignIn()}
+                          className="min-h-[48px] px-4 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-[14px] font-extrabold flex items-center justify-center gap-2 cursor-pointer"
+                        >
+                          <ShieldCheck className="w-4 h-4 shrink-0" />
+                          <span>{fbBusy ? "Memproses..." : "Masuk Admin (Google)"}</span>
+                        </button>
+                        <button
+                          id="btn-toggle-firebase-email"
+                          type="button"
+                          onClick={() => setShowEmailLogin((v) => !v)}
+                          className="min-h-[48px] px-4 rounded-xl border border-zinc-600 bg-zinc-900 hover:bg-zinc-800 text-zinc-100 text-[14px] font-bold flex items-center justify-center gap-2 cursor-pointer"
+                        >
+                          <Mail className="w-4 h-4 shrink-0" />
+                          <span>{showEmailLogin ? "Tutup Form Email" : "Masuk Email & Password"}</span>
+                        </button>
+                      </div>
+
+                      {showEmailLogin && (
+                        <form onSubmit={handleEmailSignIn} className="space-y-2.5 pt-2 border-t border-zinc-800">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <input
+                              id="firebase-admin-email"
+                              type="email"
+                              required
+                              value={fbEmail}
+                              onFocus={(e) => scrollInputIntoView(e.currentTarget)}
+                              onChange={(e) => setFbEmail(e.target.value)}
+                              placeholder="Email Administrator..."
+                              className="min-h-[48px] rounded-xl border border-zinc-700 bg-zinc-900 px-3 text-[15px] text-white"
+                            />
+                            <input
+                              id="firebase-admin-password"
+                              type="password"
+                              required
+                              value={fbPassword}
+                              onFocus={(e) => scrollInputIntoView(e.currentTarget)}
+                              onChange={(e) => setFbPassword(e.target.value)}
+                              placeholder="Password Firebase..."
+                              className="min-h-[48px] rounded-xl border border-zinc-700 bg-zinc-900 px-3 text-[15px] text-white"
+                            />
+                          </div>
+                          <button
+                            id="btn-submit-firebase-email"
+                            type="submit"
+                            disabled={fbBusy}
+                            className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[14px] font-bold cursor-pointer"
+                          >
+                            {fbBusy ? "Memverifikasi Firebase..." : "Verifikasi Akun Email Firebase"}
+                          </button>
+                        </form>
+                      )}
+                    </div>
+                  )}
+
+                  {fbError && (
+                    <div className="flex items-start gap-2 rounded-xl border border-amber-500/45 bg-amber-950/30 px-3.5 py-2.5 text-[13.5px] text-amber-100">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                      <span>{fbError}</span>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-sky-500/30 bg-sky-950/20 px-4 py-2.5 text-[13px] text-sky-200">
+                  Mode Lokal Preview: kunci Firebase Web belum terkonfigurasi di lingkungan ini, sehingga verifikasi sesi tulis menggunakan penjaga konfirmasi lokal.
                 </div>
               )}
 
-              <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-                <button
-                  id="btn-submit-kasubdis-unlock"
-                  type="submit"
-                  disabled={busy}
-                  className="min-h-[52px] flex-1 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-[16px] font-bold flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Unlock className="w-5 h-5" />
-                  <span>{busy ? "Memverifikasi..." : "Buka Akses Tulis"}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="min-h-[52px] px-5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[16px] font-bold cursor-pointer"
-                >
-                  Batal
-                </button>
-              </div>
-            </form>
+              {/* Langkah 2: Guard Konfirmasi Sesi Lokal Anti-Salah Klik */}
+              <form onSubmit={handleUnlockSubmit} className="space-y-4">
+                <div className="space-y-2">
+                  <label htmlFor="kasubdis-password-input" className="block text-[15px] font-bold text-zinc-100">
+                    {firebaseAuthConfigured
+                      ? "Langkah 2: Konfirmasi Sesi Tulis (Anti-Salah Klik)"
+                      : "Konfirmasi Sesi Administrator"}
+                  </label>
+                  <div className="relative flex min-w-0 items-center rounded-xl border-2 border-sky-500/70 bg-zinc-950 px-3 focus-within:border-sky-400">
+                    <input
+                      id="kasubdis-password-input"
+                      type={showPass ? "text" : "password"}
+                      value={password}
+                      disabled={firebaseAuthConfigured && !isFirebaseAdminVerified}
+                      onFocus={(e) => scrollInputIntoView(e.currentTarget)}
+                      onChange={(e) => {
+                        setPassword(e.target.value);
+                        if (errorMsg) setErrorMsg(null);
+                      }}
+                      placeholder={
+                        firebaseAuthConfigured && !isFirebaseAdminVerified
+                          ? "Selesaikan Langkah 1 terlebih dahulu..."
+                          : "Masukkan kode konfirmasi sesi..."
+                      }
+                      autoComplete="current-password"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      className="min-h-[54px] w-full min-w-0 bg-transparent text-[18px] font-semibold text-white placeholder-zinc-400 focus:outline-none disabled:opacity-50"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPass((v) => !v)}
+                      aria-label={showPass ? "Sembunyikan password" : "Tampilkan password"}
+                      className="min-h-[44px] min-w-[44px] shrink-0 rounded-lg text-zinc-300 hover:bg-zinc-800 flex items-center justify-center cursor-pointer"
+                    >
+                      {showPass ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                    </button>
+                  </div>
+                </div>
+
+                {errorMsg && (
+                  <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/50 bg-rose-950/40 px-4 py-3 text-[15px] text-rose-200">
+                    <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-rose-400" />
+                    <span>{errorMsg}</span>
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                  <button
+                    id="btn-submit-kasubdis-unlock"
+                    type="submit"
+                    disabled={busy || (firebaseAuthConfigured && !isFirebaseAdminVerified)}
+                    className="min-h-[52px] flex-1 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-[16px] font-bold flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Unlock className="w-5 h-5" />
+                    <span>{busy ? "Memverifikasi..." : "Aktifkan Mode Administrator"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="min-h-[52px] px-5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[16px] font-bold cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                </div>
+              </form>
+            </div>
           ) : (
             <div className="space-y-4">
               {/* Sub-navigasi */}
@@ -270,34 +466,56 @@ export default function KasubdisAuthModal({
                 <div className="space-y-4">
                   <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/25 p-4 space-y-2 text-[15px]">
                     <div className="font-extrabold text-emerald-300 text-[16px]">
-                      Akses Tulis Aktif: {actor}
+                      Administrator Aktif: {actor}
                     </div>
-                    {isLocalFallback && (
-                      <div className="inline-flex items-center rounded-lg border border-amber-500/40 bg-amber-950/40 px-2.5 py-1 text-[13px] font-semibold text-amber-200">
-                        Mode Lokal (API 404 fallback)
-                      </div>
-                    )}
+                    <div className="flex flex-wrap gap-2">
+                      {firebaseAdmin?.isVerifiedAdmin && (
+                        <span className="inline-flex items-center rounded-lg border border-emerald-500/40 bg-emerald-950/50 px-2.5 py-1 text-[12.5px] font-semibold text-emerald-200">
+                          Firebase Auth: {firebaseAdmin.email || firebaseAdmin.uid}
+                        </span>
+                      )}
+                      {isLocalFallback && (
+                        <span className="inline-flex items-center rounded-lg border border-amber-500/40 bg-amber-950/40 px-2.5 py-1 text-[12.5px] font-semibold text-amber-200">
+                          Guard Lokal Aktif
+                        </span>
+                      )}
+                    </div>
                     <p className="text-zinc-200 leading-relaxed">
-                      Anda dapat memperbarui Master Perwira/Bintara/Tamtama, menambah/mengubah personel, mengedit ukuran Kaporlap, mengelola Regulasi, serta melakukan Restore Backup.
+                      Anda dapat memperbarui Master Perwira/Bintara/Tamtama, mengedit personel, mengelola Kaporlap &amp; Regulasi, menjalankan Smart Auto-Upload, serta mengecek anomali data.
                     </p>
                     <p className="text-[14px] text-zinc-300 font-mono tabular-nums">
-                      Otomatis terkunci saat aplikasi ditutup atau idle 15 menit
+                      Otomatis terkunci saat tab ditutup atau idle 30 menit (diperpanjang saat aktif)
                       {expiresAt ? ` · Batas sesi: ${formatIndonesianTimestamp(expiresAt)}` : ""}
                     </p>
                   </div>
 
-                  <button
-                    id="btn-lock-kasubdis-now"
-                    type="button"
-                    onClick={async () => {
-                      await onLock();
-                      onClose();
-                    }}
-                    className="w-full min-h-[54px] rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-[16px] font-extrabold flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Lock className="w-5 h-5" />
-                    <span>Kunci Kembali</span>
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      id="btn-lock-kasubdis-now"
+                      type="button"
+                      onClick={async () => {
+                        await onLock(true);
+                        onClose();
+                      }}
+                      className="min-h-[54px] rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-[15px] font-extrabold flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <LogOut className="w-5 h-5" />
+                      <span>Keluar / Kunci</span>
+                    </button>
+
+                    <button
+                      id="btn-lock-session-only"
+                      type="button"
+                      onClick={async () => {
+                        await onLock(false);
+                        onClose();
+                      }}
+                      className="min-h-[54px] rounded-xl border border-zinc-600 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Lock className="w-4 h-4" />
+                      <span>Kunci Sesi ke Mode Baca</span>
+                    </button>
+                  </div>
 
                   <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-3.5 space-y-2.5">
                     <div className="text-[14px] font-bold text-zinc-200">

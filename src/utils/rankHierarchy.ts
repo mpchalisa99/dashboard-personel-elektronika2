@@ -462,24 +462,42 @@ export function findRankDefinition(pangkatStr: string): RankDefinition | undefin
     .replace(/\s+tni.*$/i, "")
     .replace(/\s+lek.*$/i, "")
     .replace(/\(w\)/i, "")
+    .replace(/\./g, " ")
+    .replace(/\s+/g, " ")
     .trim();
 
-  // 1. Exact match on ID or Code
+  // 1. Exact match on ID, Code, FullName, or altNames
   const directMatch = RANK_HIERARCHY.find(
-    (r) => r.id === clean || r.code.toLowerCase() === clean || r.fullName.toLowerCase() === clean
+    (r) =>
+      r.id === clean ||
+      r.code.toLowerCase() === clean ||
+      r.fullName.toLowerCase() === clean ||
+      r.altNames.some((alt) => alt === clean)
   );
   if (directMatch) return directMatch;
 
-  // 2. Alt names match
-  const altMatch = RANK_HIERARCHY.find((r) =>
-    r.altNames.some((alt) => alt === clean || clean.includes(alt) || alt.includes(clean))
-  );
-  if (altMatch) return altMatch;
-
-  // 3. Fallback fuzzy check
+  // 2. Whole-word match prioritizing longest altNames first (e.g. "letnan kolonel" before "kol")
+  const candidates: Array<{ rank: RankDefinition; term: string }> = [];
   for (const r of RANK_HIERARCHY) {
-    if (clean.includes(r.id) || clean.includes(r.code.toLowerCase())) {
-      return r;
+    const terms = new Set([r.id, r.code.toLowerCase(), r.fullName.toLowerCase(), ...r.altNames]);
+    for (const term of terms) {
+      if (term) candidates.push({ rank: r, term });
+    }
+  }
+  candidates.sort((a, b) => b.term.length - a.term.length);
+
+  for (const { rank, term } of candidates) {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const wordRegex = new RegExp(`(?:^|\\b)${escaped}(?:\\b|$)`, "i");
+    if (wordRegex.test(clean)) {
+      return rank;
+    }
+  }
+
+  // 3. Fallback substring check (longest term first)
+  for (const { rank, term } of candidates) {
+    if (clean.includes(term) || term.includes(clean)) {
+      return rank;
     }
   }
 
@@ -500,6 +518,54 @@ export function getGolonganKepangkatan(pangkatStr: string): GolonganType | "Lain
 export function getRankOrder(pangkatStr: string): number {
   const def = findRankDefinition(pangkatStr);
   return def ? def.order : 999;
+}
+
+/**
+ * Membandingkan NRP secara ascending (NRP terkecil lebih dulu).
+ * Nilai kosong ditempatkan paling belakang.
+ */
+export function compareNrpAscending(nrpA: unknown, nrpB: unknown): number {
+  const strA = String(nrpA ?? "").trim();
+  const strB = String(nrpB ?? "").trim();
+  if (!strA && !strB) return 0;
+  if (!strA) return 1;
+  if (!strB) return -1;
+
+  const digitsA = strA.replace(/\D+/g, "");
+  const digitsB = strB.replace(/\D+/g, "");
+  if (digitsA && digitsB && digitsA.length <= 15 && digitsB.length <= 15) {
+    const numA = Number(digitsA);
+    const numB = Number(digitsB);
+    if (Number.isFinite(numA) && Number.isFinite(numB) && numA !== numB) {
+      return numA - numB;
+    }
+  }
+  return strA.localeCompare(strB, "id", { numeric: true, sensitivity: "base" });
+}
+
+/**
+ * Pembanding utama hasil pencarian & daftar personel:
+ * 1. Prioritas urutan pangkat tertinggi (Marsekal -> Prada)
+ * 2. Jika pangkat sama, NRP terkecil lebih dulu
+ * 3. Fallback nama abjad
+ */
+export function comparePersonnelByRankAndNrp(
+  a: { PANGKAT?: unknown; pangkat?: unknown; NRP?: unknown; nrp?: unknown; NAMA?: unknown; nama?: unknown },
+  b: { PANGKAT?: unknown; pangkat?: unknown; NRP?: unknown; nrp?: unknown; NAMA?: unknown; nama?: unknown },
+  rankDirection: "asc" | "desc" = "asc"
+): number {
+  const rankA = getRankOrder(String(a.PANGKAT ?? a.pangkat ?? ""));
+  const rankB = getRankOrder(String(b.PANGKAT ?? b.pangkat ?? ""));
+  if (rankA !== rankB) {
+    return rankDirection === "asc" ? rankA - rankB : rankB - rankA;
+  }
+
+  const nrpCmp = compareNrpAscending(a.NRP ?? a.nrp, b.NRP ?? b.nrp);
+  if (nrpCmp !== 0) return nrpCmp;
+
+  const nameA = String(a.NAMA ?? a.nama ?? "").trim();
+  const nameB = String(b.NAMA ?? b.nama ?? "").trim();
+  return nameA.localeCompare(nameB, "id", { sensitivity: "base" });
 }
 
 /**

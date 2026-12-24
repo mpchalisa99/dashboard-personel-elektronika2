@@ -46,6 +46,8 @@ import {
   getRankOrder,
   getStandardRankCode,
   getGolonganBadge,
+  compareNrpAscending,
+  comparePersonnelByRankAndNrp,
 } from "../utils/rankHierarchy";
 import {
   checkSetukpaEligibility,
@@ -64,14 +66,25 @@ import {
 import {
   formatIndonesianDateDisplay,
   getSafeBirthAge,
+  normalizeNrp,
   type NormalizedPersonnel,
 } from "../utils/personnelNormalizer";
+import type { LocalKaporlapRecord } from "../utils/localHubDb";
+import {
+  ANOMALY_CATEGORY_META,
+  detectPersonnelAnomalies,
+  type AnomalyCategory,
+  type AnomalyFilterMode,
+  type PersonnelAnomalySummary,
+} from "../utils/anomalyDetector";
 
 interface PersonnelTableProps {
   data: Personnel[];
+  kaporlapList?: LocalKaporlapRecord[];
   selectedSatrad?: string | null;
   onSelectSatrad?: (satrad: string | null) => void;
   onOpenKaporlap?: (nrp: string) => void;
+  onQuickEditPersonnel?: (nrp: string) => void;
   externalSearchQuery?: string;
   externalSearchMode?: "name" | "nrp";
   hideSearchBar?: boolean;
@@ -113,9 +126,11 @@ const getRankColorClass = (pangkatStr: string) => {
 
 export default function PersonnelTable({
   data,
+  kaporlapList = [],
   selectedSatrad,
   onSelectSatrad,
   onOpenKaporlap,
+  onQuickEditPersonnel,
   externalSearchQuery,
   externalSearchMode,
   hideSearchBar = false,
@@ -256,6 +271,20 @@ export default function PersonnelTable({
   }, [selectedPersonNrp, data, selectedCheckerTab]);
 
   const [showAdminDebug, setShowAdminDebug] = useState(false);
+  const [showAnomalyPanel, setShowAnomalyPanel] = useState(false);
+  const [anomalyFilter, setAnomalyFilter] = useState<AnomalyFilterMode>("none");
+
+  const anomalyReport = useMemo(
+    () => detectPersonnelAnomalies(data, kaporlapList),
+    [data, kaporlapList]
+  );
+
+  useEffect(() => {
+    if (!isAdminUnlocked) {
+      setShowAnomalyPanel(false);
+      setAnomalyFilter("none");
+    }
+  }, [isAdminUnlocked]);
 
   // Admin debug trace pada console saat memilih personel terverifikasi
   useEffect(() => {
@@ -287,7 +316,9 @@ export default function PersonnelTable({
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [externalSearchQuery, externalSearchMode]);
+    setSortColumn("PANGKAT");
+    setSortDirection("asc");
+  }, [effectiveSearchQuery, effectiveSearchMode, resultsScrollNonce]);
 
   const resultsCardRef = useRef<HTMLDivElement | null>(null);
   const mobileListRef = useRef<HTMLDivElement | null>(null);
@@ -612,6 +643,15 @@ export default function PersonnelTable({
     const now = new Date();
 
     return data.filter((row: any) => {
+      // Filter Deteksi Anomali Data (Khusus Administrator)
+      if (isAdminUnlocked && anomalyFilter !== "none") {
+        const anomaly = anomalyReport.byNrp.get(normalizeNrp(row.NRP));
+        if (!anomaly) return false;
+        if (anomalyFilter !== "all" && !anomaly.categories.includes(anomalyFilter)) {
+          return false;
+        }
+      }
+
       // Fast search (supports strict NRP mode and pangkat/name/jabatan/profesi matching)
       if (effectiveSearchQuery) {
         const query = effectiveSearchQuery.toLowerCase();
@@ -859,7 +899,7 @@ export default function PersonnelTable({
 
       return true;
     });
-  }, [data, effectiveSearchQuery, effectiveSearchMode, activeFilter, golonganFilter, profesiFilter, pangkatFilter, pendidikanFilter, kotamaFilter, kotasFilter, satuanFilter, sumberMasukFilter, tahunLulusFilter, filterLulusanSeskoTNI, filterLulusanLemhannas, selectedKosekUnit]);
+  }, [data, isAdminUnlocked, anomalyFilter, anomalyReport, effectiveSearchQuery, effectiveSearchMode, activeFilter, golonganFilter, profesiFilter, pangkatFilter, pendidikanFilter, kotamaFilter, kotasFilter, satuanFilter, sumberMasukFilter, tahunLulusFilter, filterLulusanSeskoTNI, filterLulusanLemhannas, selectedKosekUnit]);
 
   // Hitung jumlah Perwira yang telah lulus pendidikan strategis
   const countSeskoTNI = useMemo(() => {
@@ -940,45 +980,18 @@ export default function PersonnelTable({
     }
   }, [isBintaraTamtamaView]);
 
-  // 3. Perform sorting
+  // 3. Perform sorting (prioritas pencarian & default: pangkat tertinggi -> NRP terkecil)
   const sortedData = useMemo(() => {
     const sorted = [...filteredData];
     sorted.sort((a: any, b: any) => {
-      let valA = a[sortColumn] ?? "";
-      let valB = b[sortColumn] ?? "";
-
-      // Convert to dates or string comparisons
-      if (typeof valA === "string") valA = valA.toLowerCase();
-      if (typeof valB === "string") valB = valB.toLowerCase();
-
       if (sortColumn === "PANGKAT") {
-        const idxA = getRankOrder(valA);
-        const idxB = getRankOrder(valB);
-        if (idxA < idxB) return sortDirection === "asc" ? -1 : 1;
-        if (idxA > idxB) return sortDirection === "asc" ? 1 : -1;
-        // fallback to Structural Role (Jabatan) if same rank
-        const getJabatanIndex = (jabatanStr: string) => {
-          const lower = String(jabatanStr).toLowerCase();
-          if (lower.match(/^kadis|kepala dinas/)) return 1;
-          if (lower.includes("sesdis") || lower.includes("sekretaris dinas")) return 2;
-          if (lower.includes("kasat komlek") || lower.includes("kasatkomlek")) return 3;
-          if (lower.includes("kasubdis")) return 4;
-          if (lower.includes("pamen diskomlek") || lower.includes("pamen") && lower.includes("diskomlek")) return 5;
-          if (lower.includes("pamen")) return 6;
-          return 99;
-        };
-        
-        const jabA = getJabatanIndex(a.JABATAN);
-        const jabB = getJabatanIndex(b.JABATAN);
-        if (jabA < jabB) return sortDirection === "asc" ? -1 : 1;
-        if (jabA > jabB) return sortDirection === "asc" ? 1 : -1;
+        return comparePersonnelByRankAndNrp(a, b, sortDirection);
+      }
 
-        // fallback to Name if same rank and structural role
-        const nameA = String(a.NAMA || "").toLowerCase();
-        const nameB = String(b.NAMA || "").toLowerCase();
-        if (nameA < nameB) return sortDirection === "asc" ? -1 : 1;
-        if (nameA > nameB) return sortDirection === "asc" ? 1 : -1;
-        return 0;
+      if (sortColumn === "NRP") {
+        const cmp = compareNrpAscending(a.NRP, b.NRP);
+        if (cmp !== 0) return sortDirection === "asc" ? cmp : -cmp;
+        return comparePersonnelByRankAndNrp(a, b, "asc");
       }
 
       if (sortColumn === "TAHUN_LULUS") {
@@ -986,7 +999,7 @@ export default function PersonnelTable({
         const numB = Number(b.tahun_lulus || b.TAHUN_LULUS || 0);
         if (numA < numB) return sortDirection === "asc" ? -1 : 1;
         if (numA > numB) return sortDirection === "asc" ? 1 : -1;
-        return 0;
+        return comparePersonnelByRankAndNrp(a, b, "asc");
       }
 
       if (sortColumn === "SUMBER_PA") {
@@ -994,12 +1007,17 @@ export default function PersonnelTable({
         const strB = String(b.sumber_masuk || b.SUMBER_PA || "").toLowerCase();
         if (strA < strB) return sortDirection === "asc" ? -1 : 1;
         if (strA > strB) return sortDirection === "asc" ? 1 : -1;
-        return 0;
+        return comparePersonnelByRankAndNrp(a, b, "asc");
       }
+
+      let valA = a[sortColumn] ?? "";
+      let valB = b[sortColumn] ?? "";
+      if (typeof valA === "string") valA = valA.toLowerCase();
+      if (typeof valB === "string") valB = valB.toLowerCase();
 
       if (valA < valB) return sortDirection === "asc" ? -1 : 1;
       if (valA > valB) return sortDirection === "asc" ? 1 : -1;
-      return 0;
+      return comparePersonnelByRankAndNrp(a, b, "asc");
     });
     return sorted;
   }, [filteredData, sortColumn, sortDirection]);
@@ -1267,8 +1285,151 @@ export default function PersonnelTable({
               <Download className="w-4 h-4 text-sky-300 shrink-0" />
               <span>Ekspor CSV</span>
             </button>
+
+            {/* Tombol Khusus Administrator: Cek Data Belum Lengkap (Deteksi Anomali Data) */}
+            {isAdminUnlocked && (
+              <button
+                id="btn-check-data-anomalies"
+                type="button"
+                onClick={() => {
+                  const nextOpen = !showAnomalyPanel;
+                  setShowAnomalyPanel(nextOpen);
+                  setAnomalyFilter(nextOpen ? "all" : "none");
+                  setCurrentPage(1);
+                }}
+                className={`min-h-[52px] px-3.5 py-2 text-[14px] sm:text-[15px] font-extrabold rounded-xl border flex items-center gap-2 cursor-pointer transition-all ${
+                  showAnomalyPanel || anomalyFilter !== "none"
+                    ? "bg-amber-600 hover:bg-amber-500 text-white border-amber-400 shadow-md"
+                    : "bg-amber-950/40 hover:bg-amber-900/50 text-amber-200 border-amber-500/50"
+                }`}
+                title="Pindai otomatis personel yang memiliki TTL, TMT, Pendidikan, atau Kaporlap belum lengkap"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>Cek Data Belum Lengkap</span>
+                <span className="px-1.5 py-0.5 rounded bg-black/30 font-mono text-[12px] tabular-nums">
+                  {anomalyReport.totalAnomalousPersonnel}
+                </span>
+              </button>
+            )}
           </div>
         </div>
+
+        {/* Panel Khusus Admin: Deteksi Anomali Data Otomatis */}
+        {isAdminUnlocked && (showAnomalyPanel || anomalyFilter !== "none") && (
+          <div
+            id="admin-anomaly-detector-panel"
+            className="rounded-xl border border-amber-500/50 bg-amber-950/20 p-3.5 space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                <div>
+                  <h3 className="text-[14px] font-extrabold text-white leading-tight">
+                    Deteksi Anomali Data Otomatis (Khusus Admin)
+                  </h3>
+                  <p className="text-[12px] text-amber-100/80">
+                    Klik badge kategori di bawah untuk memfilter daftar, lalu klik baris personel untuk membuka profil atau memperbaiki data.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                id="btn-close-anomaly-filter"
+                type="button"
+                onClick={() => {
+                  setAnomalyFilter("none");
+                  setShowAnomalyPanel(false);
+                  setCurrentPage(1);
+                }}
+                className="min-h-[36px] px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-[12px] font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Tutup Filter Anomali</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                id="anomaly-badge-all"
+                type="button"
+                onClick={() => {
+                  setAnomalyFilter("all");
+                  setCurrentPage(1);
+                }}
+                className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-[12.5px] font-extrabold flex items-center gap-2 cursor-pointer transition-colors ${
+                  anomalyFilter === "all"
+                    ? "bg-amber-600 text-white border-amber-300"
+                    : "bg-zinc-950 text-zinc-200 border-zinc-700 hover:border-amber-400"
+                }`}
+              >
+                <span>Semua Anomali</span>
+                <span className="px-1.5 py-0.5 rounded bg-black/35 font-mono text-[11px] tabular-nums">
+                  {anomalyReport.totalAnomalousPersonnel}
+                </span>
+              </button>
+
+              {(
+                [
+                  "ttl_incomplete",
+                  "tmt_missing",
+                  "pendidikan_missing",
+                  "kaporlap_incomplete",
+                ] as AnomalyCategory[]
+              ).map((cat) => {
+                const meta = ANOMALY_CATEGORY_META[cat];
+                const cnt = anomalyReport.counts[cat];
+                const active = anomalyFilter === cat;
+                return (
+                  <button
+                    key={cat}
+                    id={`anomaly-badge-${cat}`}
+                    type="button"
+                    title={meta.description}
+                    onClick={() => {
+                      setAnomalyFilter(active ? "all" : cat);
+                      setCurrentPage(1);
+                    }}
+                    className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-[12.5px] font-bold flex items-center gap-2 cursor-pointer transition-colors ${
+                      active
+                        ? "bg-sky-600 text-white border-sky-300"
+                        : "bg-zinc-950 text-zinc-200 border-zinc-700 hover:border-sky-400"
+                    }`}
+                  >
+                    <span>{meta.shortLabel}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-black/35 font-mono text-[11px] tabular-nums">
+                      {cnt}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1 border-t border-amber-500/30 text-[13px] text-amber-100">
+              <span>
+                Ringkasan: Total <strong className="text-white">{anomalyReport.totalAnomalousPersonnel}</strong> personel memiliki anomali dari <strong className="text-white">{anomalyReport.totalScanned.toLocaleString("id-ID")}</strong> personel yang dipindai.
+              </span>
+              <button
+                id="btn-copy-anomaly-sample-3"
+                type="button"
+                onClick={() => {
+                  const samples = Array.from(anomalyReport.byNrp.values()).slice(0, 3) as PersonnelAnomalySummary[];
+                  const sampleText = samples
+                    .map((s) => `NRP ${s.nrp}: [${s.labels.join(", ")}]`)
+                    .join("\n");
+                  const summary = `Sampel 3 NRP Kosong/Anomali:\n${sampleText || "Tidak ada anomali."}`;
+                  void navigator.clipboard.writeText(summary).then(() => {
+                    alert("Sampel 3 NRP anomali berhasil disalin ke clipboard!");
+                  }).catch(() => {
+                    alert(summary);
+                  });
+                }}
+                className="min-h-[38px] px-3.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-extrabold cursor-pointer inline-flex items-center gap-1.5 shrink-0"
+              >
+                <span>Salin Sampel 3 NRP Kosong</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Column Visibility Config Panel */}
         {showColumnConfig && (
@@ -2999,8 +3160,39 @@ export default function PersonnelTable({
               {visibleColumns.NAMA && (
                 <td className="px-3 py-2.5 text-[14px] font-bold text-white">
                   <div className="flex items-center justify-between gap-2 group/name">
-                    <span className={isOver4Years ? "text-rose-100 font-extrabold" : ""}>{row.NAMA}</span>
+                    <div className="min-w-0 space-y-1">
+                      <span className={isOver4Years ? "text-rose-100 font-extrabold block" : "block"}>{row.NAMA}</span>
+                      {isAdminUnlocked && anomalyFilter !== "none" && (() => {
+                        const anom = anomalyReport.byNrp.get(normalizeNrp(row.NRP));
+                        if (!anom) return null;
+                        return (
+                          <div className="flex flex-wrap gap-1">
+                            {anom.labels.map((lbl, idx) => (
+                              <span
+                                key={idx}
+                                className="px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-500/45 text-[10px] font-bold text-amber-200"
+                              >
+                                {lbl}
+                              </span>
+                            ))}
+                          </div>
+                        );
+                      })()}
+                    </div>
                     <div className="flex items-center gap-1.5 shrink-0">
+                      {isAdminUnlocked && onQuickEditPersonnel && anomalyFilter !== "none" && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onQuickEditPersonnel(row.NRP);
+                          }}
+                          className="min-h-[36px] px-2.5 py-1 rounded-lg bg-amber-600/25 hover:bg-amber-600/45 border border-amber-400/50 text-amber-200 text-xs font-bold transition-colors cursor-pointer flex items-center gap-1"
+                          title="Edit cepat profil NRP ini"
+                        >
+                          <span>Edit Data</span>
+                        </button>
+                      )}
                       {onOpenKaporlap && (
                         <button
                           type="button"
@@ -3328,6 +3520,23 @@ export default function PersonnelTable({
                 )}
               </div>
 
+              {isAdminUnlocked && anomalyFilter !== "none" && (() => {
+                const anom = anomalyReport.byNrp.get(normalizeNrp(row.NRP));
+                if (!anom) return null;
+                return (
+                  <div className="flex flex-wrap gap-1.5">
+                    {anom.labels.map((lbl, idx) => (
+                      <span
+                        key={idx}
+                        className="px-2 py-0.5 rounded-md bg-amber-950/70 border border-amber-500/45 text-[11px] font-bold text-amber-200"
+                      >
+                        {lbl}
+                      </span>
+                    ))}
+                  </div>
+                );
+              })()}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                 <button
                   type="button"
@@ -3351,6 +3560,15 @@ export default function PersonnelTable({
                   >
                     <Shirt className="w-4 h-4" />
                     <span>Input Kaporlap</span>
+                  </button>
+                )}
+                {isAdminUnlocked && onQuickEditPersonnel && anomalyFilter !== "none" && (
+                  <button
+                    type="button"
+                    onClick={() => onQuickEditPersonnel(row.NRP)}
+                    className="sm:col-span-2 min-h-[48px] px-4 rounded-xl bg-amber-600/25 hover:bg-amber-600/45 border border-amber-500/50 text-amber-200 text-[14px] font-bold flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <span>Edit Profil &amp; Lengkapi Data NRP {row.NRP}</span>
                   </button>
                 )}
               </div>
@@ -3592,14 +3810,16 @@ export default function PersonnelTable({
               {showCheckerSearchResults && (
                 <div className="absolute right-0 mt-1 w-64 bg-zinc-950 border border-zinc-800 rounded-lg shadow-2xl z-50 max-h-56 overflow-y-auto divide-y divide-zinc-900 scrollbar-none">
                   {(() => {
-                    const matched = data.filter((p) => {
-                      const q = checkerSearchQuery.toLowerCase();
-                      return (
-                        p.NAMA.toLowerCase().includes(q) ||
-                        p.NRP.toLowerCase().includes(q) ||
-                        p.PANGKAT.toLowerCase().includes(q)
-                      );
-                    });
+                    const matched = data
+                      .filter((p) => {
+                        const q = checkerSearchQuery.toLowerCase();
+                        return (
+                          p.NAMA.toLowerCase().includes(q) ||
+                          p.NRP.toLowerCase().includes(q) ||
+                          p.PANGKAT.toLowerCase().includes(q)
+                        );
+                      })
+                      .sort((a, b) => comparePersonnelByRankAndNrp(a, b, "asc"));
                     
                     if (matched.length === 0) {
                       return (
@@ -3942,11 +4162,33 @@ export default function PersonnelTable({
                     </span>
                   </div>
 
-                  {/* Indikator Debug Sumber Kolom Ringkas Khusus Administrator */}
+                  {/* Aksi Cepat & Debug Sumber Kolom Khusus Administrator */}
                   {isAdminUnlocked && (() => {
                     const meta = (selectedPerson as NormalizedPersonnel)._SOURCE_META;
                     return (
-                      <div className="pt-2 mt-1 border-t border-zinc-800/80">
+                      <div className="pt-2 mt-1 border-t border-zinc-800/80 space-y-1.5">
+                        {(onQuickEditPersonnel || onOpenKaporlap) && (
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {onQuickEditPersonnel && (
+                              <button
+                                type="button"
+                                onClick={() => onQuickEditPersonnel(selectedPerson.NRP)}
+                                className="px-2 py-1.5 rounded bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/40 text-[10px] font-bold text-amber-200 cursor-pointer text-center"
+                              >
+                                Edit Profil NRP
+                              </button>
+                            )}
+                            {onOpenKaporlap && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenKaporlap(selectedPerson.NRP)}
+                                className="px-2 py-1.5 rounded bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/40 text-[10px] font-bold text-sky-200 cursor-pointer text-center"
+                              >
+                                Input Kaporlap
+                              </button>
+                            )}
+                          </div>
+                        )}
                         <button
                           type="button"
                           onClick={() => setShowAdminDebug((prev) => !prev)}

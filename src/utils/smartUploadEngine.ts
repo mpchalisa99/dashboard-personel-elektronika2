@@ -1,4 +1,6 @@
 import * as XLSX from "xlsx";
+import * as pdfjsLib from "pdfjs-dist";
+import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type {
   LocalKaporlapRecord,
   LocalPersonnelRecord,
@@ -66,6 +68,9 @@ interface RawParsedPart {
   attachmentName?: string;
   attachmentMime?: string;
   attachmentDataUrl?: string;
+  attachmentSizeBytes?: number;
+  isScannedPdf?: boolean;
+  pdfPageCount?: number;
   directRegulations?: LocalRegulationDoc[];
   directKaporlap?: LocalKaporlapRecord[];
 }
@@ -183,41 +188,150 @@ function fileToDataUrl(file: File): Promise<string> {
   });
 }
 
-function extractReadablePdfText(buffer: ArrayBuffer): string {
-  try {
-    const bytes = new Uint8Array(buffer);
-    const decoded = new TextDecoder("latin1").decode(bytes);
-    const chunks: string[] = [];
+export const SCANNED_PDF_NOTICE =
+  "PDF terdeteksi sebagai scan/gambar — silakan isi judul & nomor regulasi manual atau tempel ringkasan teks";
 
-    // Ambil teks di dalam operator PDF (...) Tj / TJ
-    const literalRegex = /\(([^()\\]{3,160}|(?:\\.|[^()\\]){4,180})\)\s*(?:Tj|'|")/g;
-    let m: RegExpExecArray | null;
-    while ((m = literalRegex.exec(decoded)) !== null && chunks.length < 400) {
-      const cleaned = m[1]
-        .replace(/\\n/g, " ")
-        .replace(/\\r/g, " ")
-        .replace(/\\t/g, " ")
-        .replace(/\\([()\\])/g, "$1")
-        .replace(/[^\x20-\x7E\u00A0-\u00FF]/g, " ")
-        .replace(/\s+/g, " ")
-        .trim();
-      if (cleaned.length >= 3 && /[a-zA-Z0-9]/.test(cleaned)) {
-        chunks.push(cleaned);
+const RAW_PDF_GARBAGE_PATTERNS: RegExp[] = [
+  /^\s*%PDF-\d\.\d/i,
+  /%PDF-\d\.\d/i,
+  /\/Type\s*\/\s*(?:Catalog|Pages?|Page|Font|ExtGState|XObject|Metadata|StructTreeRoot|Outlines|Action)\b/i,
+  /\/(?:FlateDecode|ASCIIHexDecode|ASCII85Decode|LZWDecode|DCTDecode|FontDescriptor|BaseFont|ToUnicode|MediaBox|CropBox|ProcSet)\b/i,
+  /\b\d+\s+\d+\s+obj\b/,
+  /\bendobj\b/,
+  /\bendstream\b/,
+  /\bstartxref\b/,
+  /(?:^|\s)xref(?:\s|$)/,
+  /(?:^|\s)trailer(?:\s|$)/,
+  /\d{10}\s+\d{5}\s+[nf]\b/,
+  /<<\s*\/[A-Za-z]+/,
+];
+
+/**
+ * Mendeteksi apakah string mengandung struktur/kode internal PDF mentah
+ * seperti %PDF-1.7, /Type/Catalog, endobj, xref, atau stream.
+ */
+export function isRawPdfGarbage(value: unknown): boolean {
+  if (value === null || value === undefined) return false;
+  const s = String(value).trim();
+  if (!s) return false;
+  for (const rx of RAW_PDF_GARBAGE_PATTERNS) {
+    if (rx.test(s)) return true;
+  }
+  if (/\bstream\b[\s\S]{0,120}\bendstream\b/i.test(s)) return true;
+  // Cek kepadatan operator PDF (/Root /Pages /Kids /Length)
+  const pdfOperatorHits = (s.match(/\/(?:Root|Pages|Kids|Parent|Resources|Contents|Length|Filter|Font|Info|Size|Prev)\b/g) || []).length;
+  if (pdfOperatorHits >= 2) return true;
+  return false;
+}
+
+/**
+ * Mengembalikan teks bersih untuk judul/nomor/ringkasan regulasi.
+ * Jika mengandung kode PDF mentah atau terlalu banyak karakter biner, mengembalikan "".
+ */
+export function sanitizeCleanRegulationText(value: unknown): string {
+  const s = cleanTextField(value);
+  if (!s) return "";
+  if (isRawPdfGarbage(s)) return "";
+  const controlMatches = (s.match(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFD]/g) || []).length;
+  if (controlMatches > Math.max(3, s.length * 0.05)) return "";
+  return s;
+}
+
+let pdfWorkerInitialized = false;
+function ensurePdfJsWorker() {
+  if (!pdfWorkerInitialized && typeof window !== "undefined") {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+    pdfWorkerInitialized = true;
+  }
+}
+
+async function extractReadablePdfText(
+  buffer: ArrayBuffer
+): Promise<{ text: string; pageCount: number; isScanned: boolean }> {
+  try {
+    ensurePdfJsWorker();
+    const copy = new Uint8Array(buffer.slice(0));
+    const loadingTask = pdfjsLib.getDocument({
+      data: copy,
+      useWorkerFetch: false,
+      verbosity: 0,
+    });
+    const pdf = await loadingTask.promise;
+    const totalPages = pdf.numPages || 0;
+    const pagesToRead = Math.min(totalPages, 25);
+    const pageTexts: string[] = [];
+
+    for (let pageNum = 1; pageNum <= pagesToRead; pageNum++) {
+      const page = await pdf.getPage(pageNum);
+      const textContent = await page.getTextContent();
+      const lines: string[] = [];
+      let currentLine = "";
+      let lastY: number | null = null;
+
+      for (const item of textContent.items as Array<{
+        str?: string;
+        hasEOL?: boolean;
+        transform?: number[];
+      }>) {
+        const piece = typeof item?.str === "string" ? item.str : "";
+        if (!piece) {
+          if (item?.hasEOL && currentLine.trim()) {
+            lines.push(currentLine.trim());
+            currentLine = "";
+          }
+          continue;
+        }
+        const y = Array.isArray(item.transform) ? Number(item.transform[5]) : null;
+        if (lastY !== null && y !== null && Math.abs(y - lastY) > 4 && currentLine.trim()) {
+          lines.push(currentLine.trim());
+          currentLine = piece;
+        } else {
+          currentLine = currentLine ? `${currentLine} ${piece}` : piece;
+        }
+        if (item.hasEOL && currentLine.trim()) {
+          lines.push(currentLine.trim());
+          currentLine = "";
+        }
+        lastY = y;
+      }
+      if (currentLine.trim()) {
+        lines.push(currentLine.trim());
+      }
+
+      const pageJoined = lines.join("\n").trim();
+      if (pageJoined && !isRawPdfGarbage(pageJoined)) {
+        pageTexts.push(pageJoined);
       }
     }
 
-    if (chunks.length >= 5) {
-      return chunks.join(" ").slice(0, 6000);
+    try {
+      await loadingTask.destroy();
+    } catch {
+      // abaikan
     }
 
-    // Fallback: ambil sekuens kata terbaca
-    const printable = decoded
-      .replace(/[^\x20-\x7E\n\r]/g, " ")
-      .replace(/\s+/g, " ")
-      .match(/[A-Za-z0-9.,/()-]{4,}/g);
-    return printable ? printable.slice(0, 350).join(" ").slice(0, 4000) : "";
+    const joined = pageTexts
+      .join("\n\n")
+      .replace(/[ \t]+/g, " ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+      .slice(0, 8000);
+
+    const sanitized = isRawPdfGarbage(joined) ? "" : joined;
+    const readableWords = (sanitized.match(/[A-Za-zÀ-ÿ]{2,}/g) || []).length;
+    const isScanned = !sanitized || sanitized.length < 15 || readableWords < 3;
+
+    return {
+      text: isScanned ? "" : sanitized,
+      pageCount: totalPages,
+      isScanned,
+    };
   } catch {
-    return "";
+    return {
+      text: "",
+      pageCount: 0,
+      isScanned: true,
+    };
   }
 }
 
@@ -311,9 +425,12 @@ function buildRegulationFromText(params: {
   attachmentName?: string;
   attachmentMime?: string;
   attachmentDataUrl?: string;
+  attachmentSizeBytes?: number;
+  isScannedPdf?: boolean;
 }): LocalRegulationDoc {
   const baseName = params.fileName.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
-  const fullText = `${baseName}\n${params.text || ""}`;
+  const safeText = isRawPdfGarbage(params.text) ? "" : String(params.text || "").trim();
+  const fullText = `${baseName}\n${safeText}`;
 
   let jenis: RegulationType = params.aiMeta?.jenis || "Peraturan";
   if (!params.aiMeta?.jenis) {
@@ -325,17 +442,24 @@ function buildRegulationFromText(params: {
     }
   }
 
-  let nomorDokumen = cleanTextField(params.aiMeta?.nomorDokumen);
+  let nomorDokumen = sanitizeCleanRegulationText(params.aiMeta?.nomorDokumen);
   if (!nomorDokumen) {
     const numMatch = /(?:Perpres|Perpang|Perkasau|Kep|Skep|SE|Ins|Nomor|No\.?)\s*[:.]?\s*([A-Za-z0-9/.\- ]{3,40})/i.exec(
       fullText
     );
-    nomorDokumen = numMatch ? numMatch[0].trim().slice(0, 60) : baseName.slice(0, 50) || `DOC-${Date.now()}`;
+    const candidate = numMatch ? numMatch[0].trim().slice(0, 60) : baseName.slice(0, 50);
+    nomorDokumen = !isRawPdfGarbage(candidate) && candidate ? candidate : `DOC-${Date.now()}`;
   }
 
+  const firstCleanLine = safeText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.length > 10 && !isRawPdfGarbage(l))
+    ?.slice(0, 140);
+
   const judul =
-    cleanTextField(params.aiMeta?.judul) ||
-    cleanTextField(params.text.split(/\r?\n/).find((l) => l.trim().length > 10)?.slice(0, 140)) ||
+    sanitizeCleanRegulationText(params.aiMeta?.judul) ||
+    sanitizeCleanRegulationText(firstCleanLine) ||
     baseName ||
     "Dokumen Regulasi Baru";
 
@@ -348,10 +472,13 @@ function buildRegulationFromText(params: {
     : new Date().getFullYear();
   const tanggalTerbit = parsedDate || `${tahun}-01-01`;
 
-  const ringkasan =
-    cleanTextField(params.aiMeta?.ringkasan) ||
-    cleanTextField(params.text.replace(/\s+/g, " ").slice(0, 320)) ||
-    `Dokumen regulasi diimpor melalui Smart Auto-Upload dari ${params.fileName}.`;
+  const isScannedPdf = Boolean(params.isScannedPdf) || (!safeText && params.attachmentMime === "application/pdf");
+  const cleanRingkasan =
+    sanitizeCleanRegulationText(params.aiMeta?.ringkasan) ||
+    sanitizeCleanRegulationText(safeText.replace(/\s+/g, " ").slice(0, 320)) ||
+    (isScannedPdf
+      ? SCANNED_PDF_NOTICE
+      : `Dokumen regulasi diimpor melalui Smart Auto-Upload dari ${params.fileName}.`);
 
   const slug = `${nomorDokumen}-${judul}`
     .toLowerCase()
@@ -369,11 +496,13 @@ function buildRegulationFromText(params: {
     tahun,
     status: "Berlaku",
     version: 1,
-    ringkasan,
+    ringkasan: cleanRingkasan,
     lampiranNama: params.attachmentName || params.fileName,
     lampiranMime: params.attachmentMime,
     lampiranDataUrl: params.attachmentDataUrl || undefined,
-    lampiranText: params.text ? params.text.slice(0, 5000) : undefined,
+    lampiranSizeBytes: params.attachmentSizeBytes,
+    isScannedPdf,
+    lampiranText: safeText ? safeText.slice(0, 5000) : undefined,
     isSeedData: false,
     updatedAt: new Date().toISOString(),
     updatedBy: "Administrator",
@@ -387,11 +516,15 @@ function deterministicClassify(part: RawParsedPart): {
   needsAiAssist: boolean;
 } {
   if (part.kind === "text_doc") {
+    const hasCleanSnippet =
+      Boolean(part.textSnippet) &&
+      !isRawPdfGarbage(part.textSnippet) &&
+      String(part.textSnippet || "").trim().length >= 20;
     return {
       category: "regulasi",
       confidence: 88,
       columnMappings: {},
-      needsAiAssist: true, // AI dapat bantu ekstrak nomor & ringkasan regulasi jika online
+      needsAiAssist: hasCleanSnippet, // AI hanya dipanggil bila teks bersih tersedia
     };
   }
 
@@ -521,6 +654,8 @@ export function buildStageBatchFromPart(params: {
           attachmentName: part.attachmentName,
           attachmentMime: part.attachmentMime,
           attachmentDataUrl: part.attachmentDataUrl,
+          attachmentSizeBytes: part.attachmentSizeBytes,
+          isScannedPdf: part.isScannedPdf,
         }),
       ];
     } else {
@@ -539,6 +674,10 @@ export function buildStageBatchFromPart(params: {
             },
           })
         );
+    }
+
+    if (part.isScannedPdf || regs.some((r) => r.isScannedPdf)) {
+      warnings.push(SCANNED_PDF_NOTICE);
     }
 
     let newCount = 0;
@@ -824,7 +963,7 @@ async function parseSingleFileToParts(file: File): Promise<RawParsedPart[]> {
 
   if (lower.endsWith(".pdf")) {
     const buffer = await file.arrayBuffer();
-    const extracted = extractReadablePdfText(buffer);
+    const extracted = await extractReadablePdfText(buffer);
     const dataUrl = file.size <= 1_200_000 ? await fileToDataUrl(file) : "";
     return [
       {
@@ -834,10 +973,13 @@ async function parseSingleFileToParts(file: File): Promise<RawParsedPart[]> {
         kind: "text_doc",
         headers: [],
         rows: [],
-        textSnippet: extracted || `Dokumen PDF Regulasi: ${file.name} (${Math.round(file.size / 1024)} KB)`,
+        textSnippet: extracted.text,
         attachmentName: file.name,
         attachmentMime: "application/pdf",
+        attachmentSizeBytes: file.size,
         attachmentDataUrl: dataUrl || undefined,
+        isScannedPdf: extracted.isScanned,
+        pdfPageCount: extracted.pageCount,
       },
     ];
   }
@@ -1051,6 +1193,8 @@ export function reclassifyStageBatch(params: {
   const existingRegMap = new Map<string, LocalRegulationDoc>();
   for (const r of params.existingRegulations) existingRegMap.set(r.id, r);
 
+  const prevReg = params.batch.regulationDocs[0];
+  const prevCleanText = sanitizeCleanRegulationText(prevReg?.lampiranText);
   const syntheticPart: RawParsedPart = {
     id: params.batch.id,
     sourceLabel: params.batch.sourceLabel,
@@ -1059,10 +1203,12 @@ export function reclassifyStageBatch(params: {
     kind: params.batch.rawRows.length > 0 ? "tabular" : "text_doc",
     headers: params.batch.detectedHeaders,
     rows: params.batch.rawRows,
-    textSnippet: params.batch.regulationDocs[0]?.lampiranText || params.batch.regulationDocs[0]?.ringkasan || "",
-    attachmentName: params.batch.regulationDocs[0]?.lampiranNama,
-    attachmentMime: params.batch.regulationDocs[0]?.lampiranMime,
-    attachmentDataUrl: params.batch.regulationDocs[0]?.lampiranDataUrl,
+    textSnippet: prevCleanText,
+    attachmentName: prevReg?.lampiranNama,
+    attachmentMime: prevReg?.lampiranMime,
+    attachmentDataUrl: prevReg?.lampiranDataUrl,
+    attachmentSizeBytes: prevReg?.lampiranSizeBytes,
+    isScannedPdf: prevReg?.isScannedPdf,
   };
 
   return buildStageBatchFromPart({

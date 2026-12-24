@@ -496,14 +496,15 @@ export default function UpdateRegulasiModal({
                 <button
                   id="btn-modal-save-regulation"
                   type="submit"
-                  disabled={busy}
-                  className="min-h-[54px] flex-1 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[16px] font-extrabold cursor-pointer"
+                  disabled={!isUnlocked || busy}
+                  title={isUnlocked ? "Simpan & sinkronkan regulasi" : "Terkunci di Mode Baca"}
+                  className="min-h-[54px] flex-1 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-[16px] font-extrabold cursor-pointer"
                 >
                   {busy
                     ? "Menyimpan..."
                     : isUnlocked
                       ? "Simpan & Sinkronkan Regulasi"
-                      : "Buka Akses & Simpan Regulasi"}
+                      : "Simpan Terkunci (Mode Baca)"}
                 </button>
                 <button
                   type="button"
@@ -558,22 +559,25 @@ export default function UpdateRegulasiModal({
                       <div className="flex flex-wrap gap-2 pt-1">
                         <button
                           type="button"
+                          disabled={!isUnlocked}
                           onClick={() => openEdit(doc, "edit")}
-                          className="min-h-[44px] px-3.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/40 border border-sky-500/40 text-sky-200 text-[14px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          className="min-h-[44px] px-3.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/40 disabled:opacity-40 disabled:cursor-not-allowed border border-sky-500/40 text-sky-200 text-[14px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           <Edit3 className="w-4 h-4" />
                           <span>Revisi</span>
                         </button>
                         <button
                           type="button"
+                          disabled={!isUnlocked}
                           onClick={() => openEdit(doc, "replace")}
-                          className="min-h-[44px] px-3.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/40 border border-amber-500/40 text-amber-200 text-[14px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          className="min-h-[44px] px-3.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/40 disabled:opacity-40 disabled:cursor-not-allowed border border-amber-500/40 text-amber-200 text-[14px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           <ArrowRight className="w-4 h-4" />
                           <span>Ganti / Cabut</span>
                         </button>
                         <button
                           type="button"
+                          disabled={!isUnlocked}
                           onClick={async () => {
                             if (!isUnlocked) {
                               onRequestUnlock();
@@ -586,7 +590,7 @@ export default function UpdateRegulasiModal({
                               setFeedback({ ok: false, text: res.error || "Gagal menghapus regulasi." });
                             }
                           }}
-                          className="min-h-[44px] px-3.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/40 border border-rose-500/40 text-rose-200 text-[14px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          className="min-h-[44px] px-3.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/40 disabled:opacity-40 disabled:cursor-not-allowed border border-rose-500/40 text-rose-200 text-[14px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
                           <span>Hapus</span>

@@ -10,6 +10,7 @@ import {
   ClientPatiSyncMetadata
 } from "../data/patiData";
 import { Personnel } from "../mockData";
+import { comparePersonnelByRankAndNrp } from "../utils/rankHierarchy";
 import {
   Award,
   Shield,
@@ -237,45 +238,47 @@ export default function PejabatPatiTable({
     }
   };
 
-  // Filtered PATI dataset
+  // Filtered PATI dataset (urut pangkat tertinggi -> NRP terkecil)
   const filteredData = useMemo(() => {
-    return patiList.filter((item) => {
-      // Search check
-      const query = searchTerm.toLowerCase();
-      const matchSearch =
-        !searchTerm ||
-        item.nama.toLowerCase().includes(query) ||
-        item.nrp.toLowerCase().includes(query) ||
-        item.jabatan.toLowerCase().includes(query) ||
-        item.satuan.toLowerCase().includes(query) ||
-        item.kotama.toLowerCase().includes(query) ||
-        item.almamater.toLowerCase().includes(query) ||
-        (item.dikmilti && item.dikmilti.toLowerCase().includes(query));
+    return patiList
+      .filter((item) => {
+        // Search check
+        const query = searchTerm.toLowerCase();
+        const matchSearch =
+          !searchTerm ||
+          item.nama.toLowerCase().includes(query) ||
+          item.nrp.toLowerCase().includes(query) ||
+          item.jabatan.toLowerCase().includes(query) ||
+          item.satuan.toLowerCase().includes(query) ||
+          item.kotama.toLowerCase().includes(query) ||
+          item.almamater.toLowerCase().includes(query) ||
+          (item.dikmilti && item.dikmilti.toLowerCase().includes(query));
 
-      // Star filter
-      const matchStar = starFilter === "all" || item.bintang === starFilter;
+        // Star filter
+        const matchStar = starFilter === "all" || item.bintang === starFilter;
 
-      // Lingkup filter
-      const matchLingkup =
-        lingkupFilter === "all" ||
-        item.lingkup === lingkupFilter ||
-        (lingkupFilter === "Luar Formasi TNI AU" &&
-          (item.lingkup.includes("Luar") ||
-            item.lingkup.includes("Kementerian") ||
-            item.kotama.includes("Kemhan") ||
-            item.kotama.includes("Mabes TNI") ||
-            item.kotama.includes("Lemhannas") ||
-            item.kotama.includes("BSSN")));
+        // Lingkup filter
+        const matchLingkup =
+          lingkupFilter === "all" ||
+          item.lingkup === lingkupFilter ||
+          (lingkupFilter === "Luar Formasi TNI AU" &&
+            (item.lingkup.includes("Luar") ||
+              item.lingkup.includes("Kementerian") ||
+              item.kotama.includes("Kemhan") ||
+              item.kotama.includes("Mabes TNI") ||
+              item.kotama.includes("Lemhannas") ||
+              item.kotama.includes("BSSN")));
 
-      // Korps filter
-      const matchKorps =
-        korpsFilter === "all" ||
-        item.korps.toLowerCase() === korpsFilter.toLowerCase() ||
-        (korpsFilter.toLowerCase() === "pasgat" && (item.korps.toLowerCase() === "pas" || item.korps.toLowerCase() === "pasgat")) ||
-        ((korpsFilter.toLowerCase() === "log" || korpsFilter.toLowerCase() === "kal") && (item.korps.toLowerCase() === "kal" || item.korps.toLowerCase() === "log"));
+        // Korps filter
+        const matchKorps =
+          korpsFilter === "all" ||
+          item.korps.toLowerCase() === korpsFilter.toLowerCase() ||
+          (korpsFilter.toLowerCase() === "pasgat" && (item.korps.toLowerCase() === "pas" || item.korps.toLowerCase() === "pasgat")) ||
+          ((korpsFilter.toLowerCase() === "log" || korpsFilter.toLowerCase() === "kal") && (item.korps.toLowerCase() === "kal" || item.korps.toLowerCase() === "log"));
 
-      return matchSearch && matchStar && matchLingkup && matchKorps;
-    });
+        return matchSearch && matchStar && matchLingkup && matchKorps;
+      })
+      .sort((a, b) => comparePersonnelByRankAndNrp(a, b, "asc"));
   }, [patiList, searchTerm, starFilter, lingkupFilter, korpsFilter]);
 
   // Pagination logic
