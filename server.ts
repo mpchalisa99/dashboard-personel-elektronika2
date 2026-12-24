@@ -2476,9 +2476,8 @@ function buildSmartContext(message: string, personnelList: any[]) {
 // Konfigurasi Model AI Utama dan Model Cadangan (Fallback Models)
 // Jika model utama sibuk atau mengalami kendala (503/429/timeout), kueri dialihkan secara otomatis ke model yang lebih ringan
 const AI_MODEL_CANDIDATES = [
-  { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash (Model Utama)", isLightweight: false },
-  { id: "gemini-3.1-flash-lite", name: "Gemini 3.1 Flash Lite (Model Cadangan Ringan)", isLightweight: true },
-  { id: "gemini-flash-latest", name: "Gemini Flash Latest (Model Cadangan Alternatif)", isLightweight: true },
+  { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen (Model Utama)", isLightweight: false },
+  { id: "gemini-helium", name: "Gemini Helium (Model Cadangan Cepat)", isLightweight: true },
 ];
 
 /**
@@ -2868,21 +2867,17 @@ RINGKASAN DATABASE PERSONEL ELEKTRONIKA AKTIF:
 DATA PERSONEL RELEVAN SESUAI PERTANYAAN (DIVERIFIKASI SECARA KETAT):
 ${stats.sampleRows}`;
 
-    const contents = [];
-    if (chatHistory && Array.isArray(chatHistory)) {
-      // Limit chat history to last 6 turns to keep token count low
-      const recentHistory = chatHistory.slice(-6);
-      for (const turn of recentHistory) {
-        contents.push({
-          role: turn.role === "user" ? "user" : "model",
-          parts: [{ text: turn.text }]
-        });
-      }
-    }
-    contents.push({
-      role: "user",
-      parts: [{ text: message }]
-    });
+    const formattedHistory =
+      chatHistory && Array.isArray(chatHistory)
+        ? chatHistory
+            .slice(-6)
+            .map((t: any) => `${t.role === "user" ? "Komando/Pengguna" : "Asisten"}: ${String(t.text || "")}`)
+            .join("\n")
+        : "";
+
+    const combinedInput = formattedHistory
+      ? `Riwayat percakapan singkat:\n${formattedHistory}\n\nPertanyaan terbaru:\n${message}`
+      : message;
 
     const ai = getAiClient();
     let replyText = "";
@@ -2890,50 +2885,47 @@ ${stats.sampleRows}`;
     let fallbackTriggered = false;
     let fallbackReason = "";
 
-    // Eksekusi Model dengan Rantai Cadangan (Fallback Chain)
-    // Menggunakan temperature: 0.0 demi konsistensi mutlak, deterministik, dan anti-halusinasi
+    // Eksekusi Model dengan Rantai Cadangan (Fallback Chain) via Interactions API
     for (let i = 0; i < AI_MODEL_CANDIDATES.length; i++) {
       const candidate = AI_MODEL_CANDIDATES[i];
       try {
         console.log(`[AI Assistant] Mencoba model: ${candidate.id} (${candidate.name})...`);
-        const timeoutMs = candidate.isLightweight ? 10000 : 6000;
+        const timeoutMs = candidate.isLightweight ? 10000 : 8000;
         const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error(`Model ${candidate.id} timeout (${timeoutMs}ms) karena antrean/beban tinggi`)), timeoutMs)
+          setTimeout(() => reject(new Error(`Model ${candidate.id} timeout (${timeoutMs}ms)`)), timeoutMs)
         );
 
-        const response: any = await Promise.race([
-          ai.models.generateContent({
+        const interaction: any = await Promise.race([
+          ai.interactions.create({
             model: candidate.id,
-            contents,
-            config: {
-              systemInstruction,
-              temperature: 0.0,
-            }
+            input: combinedInput,
+            system_instruction: systemInstruction,
+            store: false,
           }),
-          timeoutPromise
+          timeoutPromise,
         ]);
 
-        if (response && response.text && response.text.trim()) {
-          replyText = response.text.trim();
+        const outText = typeof interaction?.output_text === "string" ? interaction.output_text.trim() : "";
+        if (outText) {
+          replyText = outText;
           modelUsed = candidate.name;
           if (i > 0) {
             fallbackTriggered = true;
             console.log(`[AI Assistant] Berhasil dialihkan ke model cadangan: ${candidate.name}`);
           }
-          break; // Sukses, keluar dari loop
+          break;
         }
       } catch (genError: any) {
-        const errMsg = genError.message || String(genError);
-        console.warn(`[AI Assistant] Model ${candidate.id} mengalami kendala: ${errMsg}`);
+        const errMsg = genError?.message || String(genError);
+        console.log(`[AI Assistant] Model ${candidate.id} beralih (${errMsg.slice(0, 100)})`);
         fallbackReason = errMsg;
-        // Lanjutkan ke kandidat model cadangan berikutnya
       }
     }
 
-    // Apabila seluruh model AI eksternal sedang mengalami gangguan antrean / 503 / down:
+    // Apabila seluruh model AI eksternal sedang mengalami gangguan antrean / 429 / 503 / down:
     // Gunakan Mesin Analisis Data Cadangan Internal agar pengguna tidak pernah melihat pesan error teknis
     if (!replyText) {
-      console.warn("[AI Assistant] Seluruh model AI eksternal sedang sibuk/down. Mengaktifkan Mesin Analisis Data Cadangan Internal...");
+      console.log("[AI Assistant] Mengaktifkan Mesin Analisis Data Internal (Cadangan)...");
       modelUsed = "Mesin Analisis Data Internal (Cadangan)";
       fallbackTriggered = true;
       replyText = generateLocalEngineResponse(message, stats);

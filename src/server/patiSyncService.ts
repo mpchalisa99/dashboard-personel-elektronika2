@@ -266,28 +266,62 @@ Kembalikan jawaban dalam bentuk JSON murni yang berisi:
   ]
 }`;
 
-      console.log("[PATI Internet Sync] Mengirim kueri ke Gemini dengan Google Search Grounding...");
-      const response = await aiClient.models.generateContent({
-        model: "gemini-3.8-flash",
-        contents: searchPrompt,
-        config: {
-          tools: [{ googleSearch: {} }],
-          temperature: 0.1,
-        },
-      });
+      console.log("[PATI Internet Sync] Mengirim kueri ke Gemini Interactions API dengan Google Search Grounding...");
+      let replyText = "";
+      const extractedCitations: Array<{ url: string; title?: string }> = [];
+      const modelCandidates = ["gemini-helium", "gemini-4-hydrogen"] as const;
 
-      const replyText = response.text || "";
-      if (replyText) {
-        // Ekstraksi sumber grounding dari candidate jika tersedia
-        const groundingMetadata = (response.candidates?.[0] as any)?.groundingMetadata;
-        if (groundingMetadata?.webSearchQueries) {
-          console.log("[PATI Internet Sync] Grounding Queries:", groundingMetadata.webSearchQueries);
-        }
-        if (groundingMetadata?.groundingChunks) {
-          for (const chunk of groundingMetadata.groundingChunks) {
-            if (chunk.web?.uri && !sourcesGathered.includes(chunk.web.uri)) {
-              sourcesGathered.push(chunk.web.title ? `${chunk.web.title} (${chunk.web.uri})` : chunk.web.uri);
+      for (const modelId of modelCandidates) {
+        try {
+          const interaction: any = await aiClient.interactions.create({
+            model: modelId,
+            input: searchPrompt,
+            tools: [{ type: "google_search" }],
+            store: false,
+          });
+
+          if (interaction?.output_text && String(interaction.output_text).trim()) {
+            replyText = String(interaction.output_text).trim();
+            for (const step of interaction.steps ?? []) {
+              if (step?.type === "model_output") {
+                for (const block of step.content ?? []) {
+                  if (block?.type === "text") {
+                    for (const ann of block.annotations ?? []) {
+                      if (ann?.type === "url_citation" && ann.url) {
+                        extractedCitations.push({ url: ann.url, title: ann.title });
+                      }
+                    }
+                  }
+                }
+              }
             }
+            break;
+          }
+        } catch (modelErr: any) {
+          const msg = String(modelErr?.message || modelErr || "");
+          const isQuotaOrRate =
+            msg.includes("429") ||
+            msg.includes("RESOURCE_EXHAUSTED") ||
+            msg.includes("quota") ||
+            msg.includes("503") ||
+            msg.includes("UNAVAILABLE");
+          if (isQuotaOrRate) {
+            console.log(
+              `[PATI Internet Sync] Model ${modelId} sedang padat/batas kuota tercapai, mencoba fallback lokal/model berikutnya.`
+            );
+          } else {
+            console.log(
+              `[PATI Internet Sync] Model ${modelId} belum merespons (${msg.slice(0, 120)}), beralih ke cadangan.`
+            );
+          }
+        }
+      }
+
+      if (replyText) {
+        for (const cite of extractedCitations) {
+          const label = cite.title ? `${cite.title} (${cite.url})` : cite.url;
+          if (!sourcesGathered.includes(label)) {
+            sourcesGathered.push(label);
           }
         }
 
@@ -305,13 +339,13 @@ Kembalikan jawaban dalam bentuk JSON murni yang berisi:
                 });
               }
             }
-          } catch (e) {
-            console.warn("[PATI Internet Sync] Gagal parse JSON dari respons Gemini:", e);
+          } catch {
+            console.log("[PATI Internet Sync] Respons JSON belum lengkap; menggunakan basis data PATI terverifikasi.");
           }
         }
       }
-    } catch (err: any) {
-      console.warn("[PATI Internet Sync] Panggilan Google Search Gemini mengalami hambatan:", err.message);
+    } catch {
+      console.log("[PATI Internet Sync] Layanan pencarian web sedang tidak tersedia; menggunakan basis data PATI terverifikasi.");
     }
   }
 
@@ -997,8 +1031,10 @@ export function initPatiWeeklySyncScheduler(aiClient: GoogleGenAI | null) {
     }
   };
 
-  // Jalankan pemeriksaan awal
-  checkAndRunWeeklySync();
+  // Jadwalkan pemeriksaan pertama 15 detik setelah startup agar tidak membebani boot
+  setTimeout(() => {
+    void checkAndRunWeeklySync();
+  }, 15000);
 
   // Periksa setiap 1 jam sekali apakah siklus 7 hari telah terpenuhi
   const CHECK_INTERVAL_MS = 60 * 60 * 1000;
