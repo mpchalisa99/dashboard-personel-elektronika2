@@ -73,6 +73,7 @@ interface UpdateSumberDataModalProps {
     includePersonnelAndKaporlap: boolean;
   }) => Promise<{ ok: boolean; summary?: string; error?: string }>;
   onPurgeAllLocalData?: () => Promise<{ ok: boolean; summary?: string; error?: string }>;
+  onOpenManageRegulations?: () => void;
 }
 
 const CATEGORY_OPTIONS: Array<{ id: PersonnelCategory; label: string; desc: string }> = [
@@ -100,6 +101,7 @@ export default function UpdateSumberDataModal({
   onClearRegulations,
   onResetLocalCache,
   onPurgeAllLocalData,
+  onOpenManageRegulations,
 }: UpdateSumberDataModalProps) {
   const [section, setSection] = useState<"smart" | "upload" | "single" | "backup" | "vault">(initialSection);
 
@@ -407,10 +409,10 @@ export default function UpdateSumberDataModal({
             </div>
             <div className="min-w-0">
               <h2 id="update-data-modal-title" className="text-[18px] font-extrabold text-white truncate">
-                Update Sumber Data &amp; Backup
+                Update Data &amp; Regulasi (Satu Pintu)
               </h2>
-              <p className="text-[14px] text-zinc-300">
-                Unggah Excel/CSV/JSON dari HP/tablet atau pindah paket Backup
+              <p className="text-[13.5px] text-zinc-300">
+                Satu pintu input Personel &amp; Regulasi · Enkripsi AES-256-GCM (.lekenc) ke Google Drive
               </p>
             </div>
           </div>
@@ -440,7 +442,7 @@ export default function UpdateSumberDataModal({
             }`}
           >
             <Sparkles className="w-4 h-4 shrink-0" />
-            <span>Smart Auto-Upload</span>
+            <span>Satu Pintu Input</span>
           </button>
           <button
             type="button"
@@ -679,17 +681,33 @@ export default function UpdateSumberDataModal({
               </div>
             </div>
           ) : section === "smart" ? (
-            <SmartAutoUploadPanel
-              isUnlocked={isUnlocked}
-              onRequestUnlock={onRequestUnlock}
-              currentPersonnel={currentPersonnel}
-              currentKaporlap={currentKaporlap}
-              currentRegulations={currentRegulations}
-              onCommitSmartBatch={
-                onApplySmartBatch ||
-                (async () => ({ ok: false, error: "Handler Smart Auto-Upload belum terhubung." }))
-              }
-            />
+            <div className="space-y-4">
+              <SmartAutoUploadPanel
+                isUnlocked={isUnlocked}
+                onRequestUnlock={onRequestUnlock}
+                currentPersonnel={currentPersonnel}
+                currentKaporlap={currentKaporlap}
+                currentRegulations={currentRegulations}
+                onCommitSmartBatch={
+                  onApplySmartBatch ||
+                  (async () => ({ ok: false, error: "Handler Satu Pintu Input belum terhubung." }))
+                }
+              />
+              {onOpenManageRegulations && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-3 text-[13px] text-zinc-300">
+                  <span>
+                    Perlu mengedit atau menghapus regulasi satuan yang sudah tersimpan ({currentRegulationsCount} dokumen)?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onOpenManageRegulations}
+                    className="min-h-[38px] px-3.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-amber-300 font-bold cursor-pointer"
+                  >
+                    Kelola Daftar Regulasi
+                  </button>
+                </div>
+              )}
+            </div>
           ) : section === "upload" ? (
             <div className="space-y-4">
               {/* 1. Pilih Kategori */}

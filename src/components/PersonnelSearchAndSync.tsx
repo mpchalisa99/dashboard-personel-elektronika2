@@ -37,6 +37,8 @@ interface PersonnelSearchAndSyncProps {
   totalPersonnel: number;
   lastSyncedAt?: string;
   lastCheckedAt?: string;
+  activeVersionAt?: string;
+  isPendingUpload?: boolean;
   isSyncing?: boolean;
   pendingOutboxCount?: number;
   isNetworkOnline?: boolean;
@@ -60,6 +62,8 @@ export function PersonnelSearchAndSync({
   totalPersonnel,
   lastSyncedAt,
   lastCheckedAt,
+  activeVersionAt,
+  isPendingUpload = false,
   isSyncing = false,
   pendingOutboxCount = 0,
   isNetworkOnline = true,
@@ -198,10 +202,22 @@ export function PersonnelSearchAndSync({
               </span>
             ) : null}
 
-            {pendingOutboxCount > 0 && (
+            {activeVersionAt && (
+              <>
+                <span className="text-[var(--theme-text-muted)]" aria-hidden="true">·</span>
+                <span className="text-[var(--theme-text-secondary)] tabular-nums">
+                  Versi Aktif:{" "}
+                  <strong className="text-sky-300 font-mono font-bold">
+                    {formatIndonesianTimestamp(activeVersionAt)}
+                  </strong>
+                </span>
+              </>
+            )}
+
+            {(pendingOutboxCount > 0 || isPendingUpload) && (
               <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-950/35 px-2.5 py-1 text-[13px] font-bold text-amber-200 tabular-nums">
                 <CloudOff className="w-4 h-4 shrink-0 text-amber-400" />
-                <span>Antrean Lokal ({pendingOutboxCount})</span>
+                <span>pending_upload ({Math.max(1, pendingOutboxCount)} antrean)</span>
               </span>
             )}
           </div>

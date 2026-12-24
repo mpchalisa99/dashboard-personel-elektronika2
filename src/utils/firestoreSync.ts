@@ -661,6 +661,10 @@ export async function replayOutboxItemToFirestore(
   const endpoint = item.endpoint || "";
   const method = item.method || "";
 
+  if (op === "drive_upload_lekenc") {
+    return { ok: false, reason: "Antrean unggah .lekenc ditangani oleh Google Drive Bridge." };
+  }
+
   if (op === "personnel_import" || endpoint === "/api/hub/personnel/import") {
     return await pushAllPersonnelToFirestore(currentContext.personnel, "Administrator");
   }

@@ -12,6 +12,9 @@ import {
   Shirt,
   Users,
   BookOpen,
+  Eye,
+  EyeOff,
+  ShieldCheck,
 } from "lucide-react";
 import type {
   LocalKaporlapRecord,
@@ -33,6 +36,7 @@ import { formatIndonesianDateDisplay } from "../utils/personnelNormalizer";
 export interface SmartBatchCommitPayload {
   mode: "merge" | "replace";
   batches: SmartUploadStageBatch[];
+  passphrase: string;
 }
 
 interface SmartAutoUploadPanelProps {
@@ -90,12 +94,15 @@ export default function SmartAutoUploadPanel({
   const [pastedText, setPastedText] = useState("");
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
-  const [mergeMode, setMergeMode] = useState<"merge" | "replace">("merge");
+  const [mergeMode, setMergeMode] = useState<"merge" | "replace">("replace");
   const [analyzing, setAnalyzing] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [batches, setBatches] = useState<SmartUploadStageBatch[]>([]);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [vaultPassphrase, setVaultPassphrase] = useState("");
+  const [vaultPassphraseConfirm, setVaultPassphraseConfirm] = useState("");
+  const [showVaultPass, setShowVaultPass] = useState(false);
 
   const appendFiles = (incoming: FileList | File[]) => {
     const arr = Array.from(incoming || []);
@@ -204,14 +211,39 @@ export default function SmartAutoUploadPanel({
     }
     if (batches.length === 0) return;
 
+    const cleanPass = vaultPassphrase.trim();
+    if (!cleanPass) {
+      setStatusMsg({
+        ok: false,
+        text: "Masukkan passphrase enkripsi AES-256-GCM terlebih dahulu sebelum menyimpan & mengunggah ke Drive.",
+      });
+      return;
+    }
+    if (vaultPassphraseConfirm && cleanPass !== vaultPassphraseConfirm.trim()) {
+      setStatusMsg({
+        ok: false,
+        text: "Konfirmasi passphrase AES-256-GCM tidak cocok.",
+      });
+      return;
+    }
+
     setCommitting(true);
     setStatusMsg(null);
     try {
-      const res = await onCommitSmartBatch({ mode: mergeMode, batches });
+      const res = await onCommitSmartBatch({
+        mode: mergeMode,
+        batches,
+        passphrase: cleanPass,
+      });
+      // Segera bersihkan passphrase dari memori React setelah proses enkripsi selesai
+      setVaultPassphrase("");
+      setVaultPassphraseConfirm("");
       if (res.ok) {
         setStatusMsg({
           ok: true,
-          text: res.summary || "Seluruh batch Smart Auto-Upload berhasil diterapkan ke IndexedDB & antrean sync.",
+          text:
+            res.summary ||
+            "Seluruh paket terenkripsi AES-256-GCM tersimpan di IndexedDB & diproses untuk Google Drive.",
         });
         setBatches([]);
         setSelectedFiles([]);
@@ -220,7 +252,7 @@ export default function SmartAutoUploadPanel({
       } else {
         setStatusMsg({
           ok: false,
-          text: res.error || "Gagal menerapkan batch Smart Auto-Upload.",
+          text: res.error || "Gagal menerapkan batch Satu Pintu.",
         });
       }
     } finally {
@@ -301,10 +333,10 @@ export default function SmartAutoUploadPanel({
           <Sparkles className="w-6 h-6" />
         </div>
         <h3 className="text-[16px] font-extrabold text-white">
-          Smart Auto-Upload (Satu Inputan Multi-Berkas)
+          Satu Pintu Input (Personel &amp; Regulasi Sekaligus)
         </h3>
         <p className="text-[13px] text-zinc-300 mt-1 max-w-xl mx-auto leading-relaxed">
-          Pilih atau seret satu/banyak berkas sekaligus (<strong>.xlsx, .xls, .csv, .json, .pdf, .txt</strong>). Sistem otomatis memindai sheet, mengenali kolom non-standar, memisahkan TTL, &amp; memilah ke Master Perwira, Bintara, Tamtama, Kaporlap, atau Regulasi.
+          Seret atau pilih banyak berkas sekaligus (<strong>.xlsx, .xls, .csv, .docx, .pdf, .jpg/.png, .json, .txt</strong>). Smart Auto-Classifier otomatis memilah Data Personel &amp; Regulasi, lalu mengenkripsi menjadi <code className="text-emerald-300">.lekenc</code> (AES-256-GCM) sebelum dikirim ke Google Drive.
         </p>
 
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
@@ -313,14 +345,14 @@ export default function SmartAutoUploadPanel({
             className="min-h-[48px] px-5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-[14px] font-extrabold inline-flex items-center gap-2 cursor-pointer"
           >
             <Upload className="w-4 h-4" />
-            <span>Pilih Banyak File / Dokumen</span>
+            <span>Pilih File Personel &amp; Regulasi</span>
           </label>
           <input
             ref={fileInputRef}
             id="smart-auto-upload-input"
             type="file"
             multiple
-            accept=".xlsx,.xls,.csv,.json,.pdf,.txt"
+            accept=".xlsx,.xls,.csv,.docx,.pdf,.jpg,.jpeg,.png,.webp,.json,.txt"
             onChange={(e) => {
               const picked = e.target.files ? Array.from<File>(e.target.files) : [];
               // Reset value input segera agar file yang sama bisa dipilih ulang tanpa konflik form
@@ -399,18 +431,7 @@ export default function SmartAutoUploadPanel({
       {(selectedFiles.length > 0 || pastedText.trim().length > 0) && (
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950 p-3">
           <div className="flex flex-wrap items-center gap-2 text-[13px]">
-            <span className="font-bold text-zinc-300">Mode Simpan:</span>
-            <button
-              type="button"
-              onClick={() => setMergeMode("merge")}
-              className={`min-h-[38px] px-3 rounded-lg border font-bold cursor-pointer ${
-                mergeMode === "merge"
-                  ? "border-emerald-400 bg-emerald-600/20 text-emerald-200"
-                  : "border-zinc-700 bg-zinc-900 text-zinc-300"
-              }`}
-            >
-              Merge Aman (Coalesce NRP)
-            </button>
+            <span className="font-bold text-zinc-300">Aturan Versi:</span>
             <button
               type="button"
               onClick={() => setMergeMode("replace")}
@@ -420,7 +441,18 @@ export default function SmartAutoUploadPanel({
                   : "border-zinc-700 bg-zinc-900 text-zinc-300"
               }`}
             >
-              Ganti Kategori Terpilih
+              Latest-Wins (Ganti Versi Lama)
+            </button>
+            <button
+              type="button"
+              onClick={() => setMergeMode("merge")}
+              className={`min-h-[38px] px-3 rounded-lg border font-bold cursor-pointer ${
+                mergeMode === "merge"
+                  ? "border-emerald-400 bg-emerald-600/20 text-emerald-200"
+                  : "border-zinc-700 bg-zinc-900 text-zinc-300"
+              }`}
+            >
+              Gabung Aman (Coalesce NRP)
             </button>
           </div>
 
@@ -877,26 +909,83 @@ export default function SmartAutoUploadPanel({
             })}
           </div>
 
+          {/* Enkripsi AES-256-GCM Sisi Klien sebelum Kirim / Antre ke Google Drive */}
+          <div className="rounded-2xl border border-emerald-500/40 bg-emerald-950/20 p-4 space-y-3">
+            <div className="flex items-start gap-2.5">
+              <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <div className="text-[14px] font-extrabold text-emerald-200">
+                  Enkripsi AES-256-GCM (.lekenc) — Passphrase Hanya di Memori
+                </div>
+                <p className="text-[12.5px] text-zinc-300 leading-snug">
+                  Paket Personel (<code className="text-sky-300">LEK_MASTER_</code>) &amp; Regulasi (<code className="text-amber-300">LEK_REG_</code>) dienkripsi PBKDF2 SHA-256 + random salt &amp; IV sebelum dikirim ke Google Drive. Jika perangkat offline, data tetap aktif di IndexedDB dengan status <code className="text-amber-300">pending_upload</code>.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="relative">
+                <label htmlFor="smart-upload-vault-pass" className="block text-[12px] font-bold text-zinc-300 mb-1">
+                  Passphrase AES-256-GCM
+                </label>
+                <div className="relative">
+                  <input
+                    id="smart-upload-vault-pass"
+                    type={showVaultPass ? "text" : "password"}
+                    value={vaultPassphrase}
+                    onChange={(e) => setVaultPassphrase(e.target.value)}
+                    placeholder="Masukkan passphrase brankas..."
+                    autoComplete="new-password"
+                    className="w-full min-h-[44px] rounded-xl border border-zinc-700 bg-zinc-950 pl-3.5 pr-10 text-[14px] text-white focus:border-emerald-400 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowVaultPass((v) => !v)}
+                    aria-label={showVaultPass ? "Sembunyikan passphrase" : "Tampilkan passphrase"}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
+                  >
+                    {showVaultPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="smart-upload-vault-pass-confirm" className="block text-[12px] font-bold text-zinc-300 mb-1">
+                  Konfirmasi Passphrase
+                </label>
+                <input
+                  id="smart-upload-vault-pass-confirm"
+                  type={showVaultPass ? "text" : "password"}
+                  value={vaultPassphraseConfirm}
+                  onChange={(e) => setVaultPassphraseConfirm(e.target.value)}
+                  placeholder="Ulangi passphrase..."
+                  autoComplete="new-password"
+                  className="w-full min-h-[44px] rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 text-[14px] text-white focus:border-emerald-400 focus:outline-none"
+                />
+              </div>
+            </div>
+          </div>
+
           <div className="flex flex-col sm:flex-row gap-2.5">
             <button
               id="btn-commit-smart-upload"
               type="button"
-              disabled={!isUnlocked || committing || totalStagedItems === 0}
+              disabled={!isUnlocked || committing || totalStagedItems === 0 || !vaultPassphrase.trim()}
               onClick={handleCommit}
               title={
                 isUnlocked
-                  ? "Terapkan seluruh batch ke IndexedDB & antrean sinkronisasi Firestore"
+                  ? "Simpan offline-first ke IndexedDB, enkripsi .lekenc (AES-256-GCM), lalu kirim ke Google Drive"
                   : "Terkunci di Mode Baca — Masuk sebagai Administrator untuk menyimpan"
               }
               className="flex-1 min-h-[54px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-[15px] font-extrabold flex items-center justify-center gap-2 cursor-pointer px-4"
             >
-              {isUnlocked ? <CheckCircle2 className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
+              {isUnlocked ? <Lock className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
               <span>
                 {committing
-                  ? "Menyimpan ke IndexedDB & Antrean Sync..."
+                  ? "Mengenkripsi (.lekenc) & Menyimpan..."
                   : isUnlocked
-                    ? `Terapkan ke IndexedDB & Antrekan Sync (${totalStagedItems} Item)`
-                    : "Commit Terkunci (Mode Baca — Masuk Administrator)"}
+                    ? `Simpan, Enkripsi (.lekenc) & Kirim Drive (${totalStagedItems} Item)`
+                    : "Terkunci (Mode Baca — Masuk Administrator)"}
               </span>
             </button>
 

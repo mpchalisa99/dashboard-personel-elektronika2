@@ -31,18 +31,22 @@ import {
   PersonnelCategory,
   appendLocalAuditEntry,
   clearLocalRegulationsDB,
+  enqueueDriveUploadOutbox,
   enqueueOutboxMutation,
   formatIndonesianTimestamp,
   getOutboxCount,
   inferPersonnelCategory,
+  loadDriveFileManifest,
   loadLocalHubState,
   removeOutboxItem,
   resetLocalCacheDB,
+  saveDriveFileManifest,
   saveLocalKaporlap,
   saveLocalPersonnel,
   saveLocalRegulations,
   saveSnapshotToLocalDB,
   touchLocalCheckTimestamp,
+  updateHubMetaFields,
 } from "./utils/localHubDb";
 import {
   mergeNormalizedPersonnel,
@@ -98,8 +102,14 @@ import DriveReaderModal from "./components/DriveReaderModal";
 import SmartAnalyzerPanel from "./components/SmartAnalyzerPanel";
 import { purgeAllLocalCollectionsData } from "./utils/localHubDb";
 import {
+  COLLECTIONS,
+  encryptVaultPackageToBase64,
+  getStoredDriveFolderId,
+} from "./utils/googleDriveVault";
+import {
   syncFromAppsScriptBridge,
   decryptPendingDriveVaultFiles,
+  uploadEncryptedPackageToAppsScript,
   type PendingEncryptedDriveFile,
 } from "./utils/driveBridgeSync";
 
@@ -196,6 +206,7 @@ export default function App() {
   const [hubRevision, setHubRevision] = useState<number>(0);
   const [lastSyncedAt, setLastSyncedAt] = useState<string>("");
   const [lastCheckedAt, setLastCheckedAt] = useState<string>("");
+  const [activeVersionAt, setActiveVersionAt] = useState<string>("");
   const [pendingOutboxCount, setPendingOutboxCount] = useState<number>(0);
   const [isNetworkOnline, setIsNetworkOnline] = useState<boolean>(() =>
     typeof navigator !== "undefined" ? navigator.onLine : true
@@ -319,6 +330,9 @@ export default function App() {
     }
 
     for (const item of localState.outbox) {
+      if (item.op === "drive_upload_lekenc") {
+        continue;
+      }
       const res = await replayOutboxItemToFirestore(item, {
         personnel: dataRef.current,
         kaporlap: kaporlapRef.current,
@@ -492,14 +506,14 @@ export default function App() {
     [kasubdis.isUnlocked, flushOutboxIfPossible]
   );
 
-  // Auto-Sync Google Drive via Google Apps Script Web App (/exec) dengan perbandingan id + modifiedTime di IndexedDB
+  // Auto-Sync Google Drive via Google Apps Script Web App (/exec): flush antrean pending_upload + Latest-Wins doGet
   const runAppsScriptDriveSync = useCallback(
     async (initiatedByUser = false, forceFullResync = false) => {
       if (syncingRef.current) return;
       syncingRef.current = true;
       setSyncing(true);
       setSyncStatus("syncing");
-      setSyncDetail("Menyinkronkan data dari Google Drive...");
+      setSyncDetail("Menyinkronkan data & antrean Google Drive...");
 
       try {
         const res = await syncFromAppsScriptBridge({
@@ -510,11 +524,19 @@ export default function App() {
         });
 
         setLastCheckedAt(res.syncedAt);
+        setPendingOutboxCount(res.remainingPendingCount);
+        if (res.uploadedAt) {
+          setActiveVersionAt(res.uploadedAt);
+        }
 
         if (res.offline) {
           setIsNetworkOnline(false);
-          setSyncStatus("offline");
-          setSyncDetail("Offline · Cache IndexedDB");
+          setSyncStatus(res.remainingPendingCount > 0 ? "pending_upload" : "offline");
+          setSyncDetail(
+            res.remainingPendingCount > 0
+              ? `Offline · ${res.remainingPendingCount} antrean pending_upload`
+              : "Offline · Cache IndexedDB"
+          );
           if (initiatedByUser) {
             setSyncNotice({
               type: "info",
@@ -527,8 +549,12 @@ export default function App() {
         setIsNetworkOnline(true);
 
         if (!res.ok) {
-          setSyncStatus("local_fallback");
-          setSyncDetail("Cache Lokal IndexedDB");
+          setSyncStatus(res.remainingPendingCount > 0 ? "pending_upload" : "local_fallback");
+          setSyncDetail(
+            res.remainingPendingCount > 0
+              ? `${res.remainingPendingCount} antrean pending_upload`
+              : "Cache Lokal IndexedDB"
+          );
           if (initiatedByUser || res.failedFiles.length > 0) {
             setSyncNotice({
               type: res.failedFiles.length > 0 ? "warning" : "info",
@@ -547,13 +573,15 @@ export default function App() {
         setKaporlapList(res.kaporlap);
         setRegulations(res.regulations);
         setLastSyncedAt(res.syncedAt);
-        setSyncStatus("synced");
+        setSyncStatus(res.remainingPendingCount > 0 ? "pending_upload" : "synced");
         setSyncDetail(
-          res.failedFiles.length > 0
-            ? `Sync Parsial (${res.failedFiles.length} kendala)`
-            : res.upToDate
-              ? "Data sudah mutakhir (Sync OK)"
-              : "Sync OK"
+          res.remainingPendingCount > 0
+            ? `${res.remainingPendingCount} antrean pending_upload`
+            : res.failedFiles.length > 0
+              ? `Sync Parsial (${res.failedFiles.length} kendala)`
+              : res.upToDate
+                ? "Versi Terbaru Aktif (Sync OK)"
+                : "Latest-Wins Sync OK"
         );
 
         if (res.pendingEncryptedFiles.length > 0) {
@@ -564,6 +592,7 @@ export default function App() {
         if (
           initiatedByUser ||
           !res.upToDate ||
+          res.flushedUploadCount > 0 ||
           res.pendingEncryptedFiles.length > 0 ||
           res.failedFiles.length > 0
         ) {
@@ -580,10 +609,20 @@ export default function App() {
       } catch {
         const online = typeof navigator !== "undefined" ? navigator.onLine : true;
         const checkedIso = await touchLocalCheckTimestamp(dataCountRef.current);
+        const remaining = await getOutboxCount();
         setLastCheckedAt(checkedIso);
+        setPendingOutboxCount(remaining);
         setIsNetworkOnline(online);
-        setSyncStatus(online ? "local_fallback" : "offline");
-        setSyncDetail(online ? "Cache Lokal IndexedDB" : "Offline · Cache IndexedDB");
+        setSyncStatus(
+          remaining > 0 ? "pending_upload" : online ? "local_fallback" : "offline"
+        );
+        setSyncDetail(
+          remaining > 0
+            ? `${remaining} antrean pending_upload`
+            : online
+              ? "Cache Lokal IndexedDB"
+              : "Offline · Cache IndexedDB"
+        );
         if (initiatedByUser) {
           setSyncNotice({
             type: "info",
@@ -612,25 +651,34 @@ export default function App() {
       regulationsRef.current = local.regulations;
       dataCountRef.current = local.personnel.length;
 
+      setAuditLog(local.auditLog);
+      setPendingOutboxCount(local.outbox.length);
+
+      if (local.meta) {
+        setHubRevision(local.meta.revision);
+        setLastSyncedAt(local.meta.lastSyncedAt || "");
+        setLastCheckedAt(local.meta.lastCheckedAt || local.meta.lastSyncedAt || "");
+        setActiveVersionAt(
+          local.meta.uploadedAt ||
+            local.meta.activePersonnelVersionAt ||
+            local.meta.activeRegulationVersionAt ||
+            local.meta.lastSyncedAt ||
+            ""
+        );
+        if (local.outbox.length > 0 || local.meta.syncStatus === "pending_upload") {
+          setSyncStatus("pending_upload");
+          setSyncDetail(`${local.outbox.length || 1} antrean pending_upload`);
+        }
+      }
+
       if (local.personnel.length > 0 || local.regulations.length > 0 || local.kaporlap.length > 0) {
         setData(local.personnel);
         setKaporlapList(local.kaporlap);
         setRegulations(local.regulations);
-        setAuditLog(local.auditLog);
-        setPendingOutboxCount(local.outbox.length);
-        if (local.meta) {
-          setHubRevision(local.meta.revision);
-          setLastSyncedAt(local.meta.lastSyncedAt);
-          if (local.meta.lastCheckedAt || local.meta.lastSyncedAt) {
-            setLastCheckedAt(local.meta.lastCheckedAt || local.meta.lastSyncedAt);
-          }
-        }
       } else {
         setData([]);
         setKaporlapList([]);
         setRegulations([]);
-        setAuditLog([]);
-        setPendingOutboxCount(0);
       }
       setLoading(false);
 
@@ -776,6 +824,17 @@ export default function App() {
       if (!payload.batches || payload.batches.length === 0) {
         return { ok: false, error: "Tidak ada batch siap simpan." };
       }
+      const pass = (payload.passphrase || "").trim();
+      if (!pass) {
+        return {
+          ok: false,
+          error: "Masukkan passphrase enkripsi AES-256-GCM sebelum menyimpan ke Drive.",
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      const compactStamp = nowIso.replace(/[-:T.]/g, "").slice(0, 14);
+      const folderId = getStoredDriveFolderId();
 
       const replaceCategories = new Set<PersonnelCategory>();
       let replaceKaporlap = false;
@@ -792,7 +851,7 @@ export default function App() {
         }
       }
 
-      // 1. Gabung Personel secara non-destructive (Coalesce by NRP)
+      // 1. Gabung / Ganti Personel secara terkontrol (Latest-Wins saat mode replace)
       const pMap = new Map<string, LocalPersonnelRecord>();
       for (const p of data) {
         const cat = p.kategori || inferPersonnelCategory(p.PANGKAT);
@@ -804,7 +863,7 @@ export default function App() {
       let persUpdated = 0;
       let hasPersonnelBatch = false;
 
-      // 2. Gabung Kaporlap
+      // 2. Kaporlap
       const kMap = new Map<string, LocalKaporlapRecord>();
       if (!replaceKaporlap) {
         for (const k of kaporlapList) kMap.set(normalizeNrp(k.nrp), k);
@@ -812,7 +871,7 @@ export default function App() {
       let kapCount = 0;
       let hasKaporlapBatch = false;
 
-      // 3. Gabung Regulasi
+      // 3. Regulasi
       const rMap = new Map<string, LocalRegulationDoc>();
       if (!replaceRegs) {
         for (const r of regulations) rMap.set(r.id, r);
@@ -836,7 +895,10 @@ export default function App() {
               updatedBy: "Administrator",
             });
             if (merged) {
-              pMap.set(nrpKey, merged as LocalPersonnelRecord);
+              pMap.set(nrpKey, {
+                ...(merged as LocalPersonnelRecord),
+                uploadedAt: nowIso,
+              });
             }
           }
         }
@@ -845,7 +907,7 @@ export default function App() {
           for (const k of batch.kaporlapRecords) {
             const nrpKey = normalizeNrp(k.nrp);
             if (!nrpKey) continue;
-            kMap.set(nrpKey, k);
+            kMap.set(nrpKey, { ...k, updatedAt: nowIso, updatedBy: "Administrator" });
             kapCount++;
           }
         }
@@ -853,87 +915,257 @@ export default function App() {
           hasRegBatch = true;
           for (const reg of batch.regulationDocs) {
             if (!reg?.id) continue;
-            rMap.set(reg.id, reg);
+            rMap.set(reg.id, {
+              ...reg,
+              uploadedAt: nowIso,
+              updatedAt: nowIso,
+              updatedBy: "Administrator",
+            });
             regCount++;
           }
         }
       }
 
-      const nextPersonnel = hasPersonnelBatch ? Array.from(pMap.values()) : data;
+      const nextPersonnel = hasPersonnelBatch
+        ? Array.from(pMap.values()).map((p) => ({ ...p, uploadedAt: p.uploadedAt || nowIso }))
+        : data;
       const nextKaporlap = hasKaporlapBatch ? Array.from(kMap.values()) : kaporlapList;
       const nextRegs = hasRegBatch
-        ? Array.from(rMap.values()).sort((a, b) =>
-            String(b.effectiveDate || b.tanggalTerbit || "").localeCompare(
-              String(a.effectiveDate || a.tanggalTerbit || "")
+        ? Array.from(rMap.values())
+            .map((r) => ({ ...r, uploadedAt: r.uploadedAt || nowIso }))
+            .sort((a, b) =>
+              String(b.effectiveDate || b.tanggalTerbit || "").localeCompare(
+                String(a.effectiveDate || a.tanggalTerbit || "")
+              )
             )
-          )
         : regulations;
 
-      if (hasPersonnelBatch) {
-        setData(nextPersonnel);
-        await saveLocalPersonnel(nextPersonnel);
-      }
-      if (hasKaporlapBatch) {
-        setKaporlapList(nextKaporlap);
-        await saveLocalKaporlap(nextKaporlap);
-      }
-      if (hasRegBatch) {
-        setRegulations(nextRegs);
-        await saveLocalRegulations(nextRegs);
-      }
+      // Perbarui state memori & simpan ke IndexedDB terlebih dahulu (100% Offline-First)
+      dataRef.current = nextPersonnel;
+      kaporlapRef.current = nextKaporlap;
+      regulationsRef.current = nextRegs;
+      dataCountRef.current = nextPersonnel.length;
+      setData(nextPersonnel);
+      setKaporlapList(nextKaporlap);
+      setRegulations(nextRegs);
+      setActiveVersionAt(nowIso);
+
+      await saveSnapshotToLocalDB({
+        personnel: nextPersonnel,
+        kaporlap: nextKaporlap,
+        regulations: nextRegs,
+        revision: Date.now(),
+        syncedAt: lastSyncedAt || nowIso,
+        uploadedAt: nowIso,
+        activePersonnelVersionAt: hasPersonnelBatch || hasKaporlapBatch ? nowIso : undefined,
+        activeRegulationVersionAt: hasRegBatch ? nowIso : undefined,
+        syncStatus: "pending_upload",
+        lastUpdatedBy: "Satu Pintu Input (Administrator)",
+      });
 
       const summaryParts: string[] = [];
-      if (hasPersonnelBatch) summaryParts.push(`Personel (+${persAdded} baru, ${persUpdated} merge)`);
+      if (hasPersonnelBatch) summaryParts.push(`Personel (+${persAdded} baru, ${persUpdated} diperbarui)`);
       if (hasKaporlapBatch) summaryParts.push(`Kaporlap (${kapCount} data)`);
       if (hasRegBatch) summaryParts.push(`Regulasi (${regCount} dokumen)`);
-      const summaryText = `Smart Auto-Upload (${payload.batches.length} sumber): ${summaryParts.join(", ") || "Selesai"}`;
+      const summaryText = `Satu Pintu (${payload.batches.length} sumber): ${summaryParts.join(", ") || "Selesai"}`;
 
       const auditEntry = await appendLocalAuditEntry({
         category: hasPersonnelBatch ? "Data" : hasKaporlapBatch ? "Kaporlap" : "Regulasi",
-        targetId: `smart-batch-${Date.now()}`,
-        action: "SMART_AUTO_UPLOAD",
+        targetId: `satu-pintu-${compactStamp}`,
+        action: "SATU_PINTU_ENCRYPT_UPLOAD",
         summary: summaryText,
         actor: "Administrator",
       });
       setAuditLog((prev) => [auditEntry, ...prev].slice(0, 200));
 
-      const fsRes = await restoreBackupToFirestore({
-        mode: "replace",
-        personnel: nextPersonnel,
-        kaporlap: nextKaporlap,
-        regulations: nextRegs,
-      });
+      // Enkripsi sisi klien AES-256-GCM menjadi paket .lekenc per kategori (passphrase hanya di memori)
+      interface EncryptedUploadJob {
+        category: "personel" | "regulasi";
+        replacePrefix: "LEK_MASTER_" | "LEK_REG_";
+        name: string;
+        base64: string;
+        recordCount: number;
+      }
+      const uploadJobs: EncryptedUploadJob[] = [];
 
-      if (!fsRes.ok) {
-        await enqueueOutboxMutation({
-          op: "restore_backup",
-          body: { mode: "merge", source: "smart_auto_upload" },
-          summary: summaryText,
+      if (hasPersonnelBatch || hasKaporlapBatch) {
+        const personnelPkg = {
+          format: "diskomlekau_vault_lekenc_v1",
+          category: "personel",
+          uploadedAt: nowIso,
+          exportedAt: nowIso,
+          driveFolderId: folderId,
+          collections: {
+            [COLLECTIONS.MASTER_PERWIRA]: nextPersonnel,
+            master_bata_records: nextPersonnel,
+            [COLLECTIONS.KAPORLAP]: nextKaporlap,
+          },
+          meta: {
+            uploadedAt: nowIso,
+            totalPersonnel: nextPersonnel.length,
+            totalKaporlap: nextKaporlap.length,
+          },
+        };
+        const { base64: base64Pers } = await encryptVaultPackageToBase64(personnelPkg, pass);
+        uploadJobs.push({
+          category: "personel",
+          replacePrefix: "LEK_MASTER_",
+          name: `LEK_MASTER_${compactStamp}.lekenc`,
+          base64: base64Pers,
+          recordCount: nextPersonnel.length,
         });
-        setPendingOutboxCount(await getOutboxCount());
-        setLastCheckedAt(await touchLocalCheckTimestamp(nextPersonnel.length));
-        setSyncStatus(
-          typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "local_fallback"
-        );
+      }
+
+      if (hasRegBatch) {
+        const regPkg = {
+          format: "diskomlekau_vault_lekenc_v1",
+          category: "regulasi",
+          uploadedAt: nowIso,
+          exportedAt: nowIso,
+          driveFolderId: folderId,
+          collections: {
+            [COLLECTIONS.REGULATIONS]: nextRegs,
+          },
+          meta: {
+            uploadedAt: nowIso,
+            totalRegulations: nextRegs.length,
+          },
+        };
+        const { base64: base64Reg } = await encryptVaultPackageToBase64(regPkg, pass);
+        uploadJobs.push({
+          category: "regulasi",
+          replacePrefix: "LEK_REG_",
+          name: `LEK_REG_${compactStamp}.lekenc`,
+          base64: base64Reg,
+          recordCount: nextRegs.length,
+        });
+      }
+
+      const online = typeof navigator !== "undefined" ? navigator.onLine : true;
+      setIsNetworkOnline(online);
+
+      const uploadedNames: string[] = [];
+      const queuedNames: string[] = [];
+      const uploadErrors: string[] = [];
+      const manifest = await loadDriveFileManifest();
+
+      for (const job of uploadJobs) {
+        if (!online) {
+          await enqueueDriveUploadOutbox({
+            body: {
+              category: job.category,
+              replacePrefix: job.replacePrefix,
+              name: job.name,
+              mimeType: "application/octet-stream",
+              base64: job.base64,
+              uploadedAt: nowIso,
+              syncStatus: "pending_upload",
+              recordCount: job.recordCount,
+              folderId,
+            },
+            summary: `Upload terenkripsi ${job.name} (${job.recordCount} entitas)`,
+          });
+          queuedNames.push(job.name);
+          continue;
+        }
+
+        const upRes = await uploadEncryptedPackageToAppsScript({
+          folderId,
+          payload: {
+            name: job.name,
+            mimeType: "application/octet-stream",
+            base64: job.base64,
+            replacePrefix: job.replacePrefix,
+          },
+        });
+
+        if (upRes.ok) {
+          uploadedNames.push(job.name);
+          // Bersihkan manifest entri lama dengan prefix sama agar Latest-Wins tetap sinkron
+          for (const [mId, mRec] of Object.entries(manifest)) {
+            if (String(mRec?.name || "").startsWith(job.replacePrefix)) {
+              delete manifest[mId];
+            }
+          }
+          if (upRes.fileId) {
+            manifest[upRes.fileId] = {
+              id: upRes.fileId,
+              name: upRes.name || job.name,
+              mimeType: "application/octet-stream",
+              modifiedTime: upRes.modifiedTime || nowIso,
+              uploadedAt: nowIso,
+              lastSyncedAt: nowIso,
+              classification: job.category,
+            };
+          }
+        } else {
+          await enqueueDriveUploadOutbox({
+            body: {
+              category: job.category,
+              replacePrefix: job.replacePrefix,
+              name: job.name,
+              mimeType: "application/octet-stream",
+              base64: job.base64,
+              uploadedAt: nowIso,
+              syncStatus: "pending_upload",
+              recordCount: job.recordCount,
+              folderId,
+            },
+            summary: `Antre ulang ${job.name} (${job.recordCount} entitas)`,
+          });
+          queuedNames.push(job.name);
+          if (upRes.reason) uploadErrors.push(upRes.reason);
+        }
+      }
+
+      if (uploadedNames.length > 0) {
+        await saveDriveFileManifest(manifest);
+      }
+
+      const outboxCnt = await getOutboxCount();
+      setPendingOutboxCount(outboxCnt);
+
+      if (queuedNames.length > 0 || outboxCnt > 0) {
+        await updateHubMetaFields({
+          uploadedAt: nowIso,
+          lastCheckedAt: nowIso,
+          syncStatus: "pending_upload",
+        });
+        setLastCheckedAt(nowIso);
+        setSyncStatus(online ? "pending_upload" : "offline");
+        setSyncDetail(`${outboxCnt || queuedNames.length} antrean pending_upload`);
+        setSyncNotice({
+          type: "info",
+          text: `${summaryText} tersimpan di IndexedDB (pending_upload: ${queuedNames.join(", ")}). Akan otomatis diunggah ke Google Drive saat koneksi kembali online.`,
+        });
         return {
           ok: true,
-          summary: `${summaryText} · Tersimpan di Mode Lokal Aman (IndexedDB) & masuk antrean sinkronisasi.`,
+          summary: `${summaryText} · Tersimpan di IndexedDB dengan status pending_upload (${queuedNames.join(", ")})${
+            uploadErrors.length > 0 ? ` · Catatan: ${uploadErrors[0]}` : " — otomatis dikirim saat online."
+          }`,
         };
       }
 
-      if (fsRes.meta) {
-        setHubRevision(fsRes.meta.revision);
-        setLastSyncedAt(fsRes.meta.syncedAt);
-        setLastCheckedAt(fsRes.meta.syncedAt);
-        await touchLocalCheckTimestamp(nextPersonnel.length, fsRes.meta.syncedAt);
-      }
+      await updateHubMetaFields({
+        uploadedAt: nowIso,
+        lastSyncedAt: nowIso,
+        lastCheckedAt: nowIso,
+        syncStatus: "synced",
+      });
+      setLastSyncedAt(nowIso);
+      setLastCheckedAt(nowIso);
       setSyncStatus("synced");
+      setSyncDetail("Versi Terbaru Aktif (Sync OK)");
+      setSyncNotice({
+        type: "success",
+        text: `${summaryText} · Paket terenkripsi AES-256-GCM (${uploadedNames.join(", ")}) berhasil diunggah ke Google Drive.`,
+      });
       return {
         ok: true,
-        summary: `${summaryText} · Tersimpan di IndexedDB & tersinkron ke Firestore.`,
+        summary: `${summaryText} · Terenkripsi AES-256-GCM (${uploadedNames.join(", ")}) & berhasil diunggah ke Google Drive.`,
       };
     },
-    [kasubdis.isUnlocked, data, kaporlapList, regulations]
+    [kasubdis.isUnlocked, data, kaporlapList, regulations, lastSyncedAt]
   );
 
   const handleSaveSinglePersonnel = useCallback(
@@ -1393,6 +1625,7 @@ export default function App() {
     setHubRevision(1);
     setLastSyncedAt("");
     setLastCheckedAt("");
+    setActiveVersionAt("");
     const online = typeof navigator !== "undefined" ? navigator.onLine : true;
     setSyncStatus(online ? "local_fallback" : "offline");
     setSyncDetail(online ? "Cache Lokal Bersih (0 Data)" : "Offline · Cache IndexedDB");
@@ -1528,6 +1761,30 @@ export default function App() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {/* Label Versi Aktif (Latest-Wins) + Status Pending Upload */}
+              <span
+                id="header-active-version-badge"
+                className={`min-h-[44px] px-3 rounded-xl border text-[12.5px] sm:text-[13px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums ${
+                  syncStatus === "pending_upload" || pendingOutboxCount > 0
+                    ? "border-amber-500/50 bg-amber-950/35 text-amber-200"
+                    : activeVersionAt
+                      ? "border-sky-500/40 bg-sky-950/30 text-sky-200"
+                      : "border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] text-[var(--theme-text-muted)]"
+                }`}
+                title="Versi data aktif berdasarkan waktu unggahan terakhir (aturan Latest-Wins)"
+              >
+                <Database className="w-4 h-4 shrink-0 text-sky-400" />
+                <span>
+                  Versi Aktif:{" "}
+                  {activeVersionAt ? formatIndonesianTimestamp(activeVersionAt) : "Belum ada data"}
+                </span>
+                {(syncStatus === "pending_upload" || pendingOutboxCount > 0) && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/50 text-[11px] font-extrabold text-amber-200">
+                    pending_upload
+                  </span>
+                )}
+              </span>
+
               {/* Badge Status Peran Ringkas di Header */}
               <span
                 id="header-role-status-badge"
@@ -1580,20 +1837,20 @@ export default function App() {
                 </button>
               )}
 
-              {/* Tombol Update Data & Regulasi (Terkunci/Nonaktif di Mode Baca) */}
+              {/* Tombol Update Data & Regulasi (Langsung Satu Pintu Input Terenkripsi) */}
               <button
                 id="btn-open-update-hub"
                 type="button"
                 disabled={!kasubdis.isUnlocked}
                 onClick={() => {
                   if (!kasubdis.isUnlocked) return;
-                  setShowUpdateChooser(true);
+                  openUpdateTarget("smart");
                 }}
                 aria-haspopup="dialog"
-                aria-expanded={showUpdateChooser}
+                aria-expanded={showUpdateDataModal}
                 title={
                   kasubdis.isUnlocked
-                    ? "Buka menu Update Data & Regulasi"
+                    ? "Buka Satu Pintu Input (Personel & Regulasi sekaligus + Enkripsi AES-256-GCM ke Google Drive)"
                     : "Terkunci di Mode Baca — Masuk sebagai Administrator untuk membuka menu tulis"
                 }
                 className="min-h-[48px] px-4 btn-level-1 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer flex items-center gap-2 text-[14px] sm:text-[15px] font-bold whitespace-nowrap shrink-0"
@@ -1675,8 +1932,10 @@ export default function App() {
           totalPersonnel={data.length}
           lastSyncedAt={lastSyncedAt}
           lastCheckedAt={lastCheckedAt}
+          activeVersionAt={activeVersionAt}
           isSyncing={syncing}
           pendingOutboxCount={pendingOutboxCount}
+          isPendingUpload={syncStatus === "pending_upload" || pendingOutboxCount > 0}
           isNetworkOnline={isNetworkOnline}
           syncStatus={syncStatus}
           syncDetail={syncDetail}
@@ -1997,6 +2256,10 @@ export default function App() {
         onClearRegulations={handleClearRegulations}
         onResetLocalCache={handleResetLocalCache}
         onPurgeAllLocalData={handlePurgeAllLocalData}
+        onOpenManageRegulations={() => {
+          setShowUpdateDataModal(false);
+          setShowUpdateRegulasiModal(true);
+        }}
       />
 
       <UpdateRegulasiModal
@@ -2034,6 +2297,7 @@ export default function App() {
           });
           setLastSyncedAt(nowIso);
           setLastCheckedAt(nowIso);
+          setActiveVersionAt(nowIso);
           setSyncStatus("synced");
           setSyncDetail("Data dimuat manual (Sync OK)");
           if (result.openAnalyzerAfter) {
@@ -2110,8 +2374,10 @@ export default function App() {
                   setRegulations(dec.regulations);
                   setLastSyncedAt(nowIso);
                   setLastCheckedAt(nowIso);
+                  setActiveVersionAt(dec.uploadedAt || nowIso);
+                  setPendingOutboxCount(await getOutboxCount());
                   setSyncStatus("synced");
-                  setSyncDetail("Data sudah mutakhir (Sync OK)");
+                  setSyncDetail("Versi Terbaru Aktif (Sync OK)");
                   setSyncNotice({ type: "success", text: dec.message });
                   setPendingVaultFiles([]);
                   setVaultPassInput("");

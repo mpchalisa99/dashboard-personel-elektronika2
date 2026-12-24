@@ -18,6 +18,7 @@ export type RegulationStatus = "Berlaku" | "Revisi" | "Dicabut";
 
 export interface LocalPersonnelRecord extends Personnel {
   kategori?: PersonnelCategory;
+  uploadedAt?: string;
   updatedAt?: string;
   updatedBy?: string;
   _SOURCE_META?: PersonnelSourceMeta;
@@ -67,6 +68,7 @@ export interface LocalRegulationDoc {
   isScannedPdf?: boolean;
   replacedById?: string;
   isSeedData?: boolean;
+  uploadedAt?: string;
   updatedAt: string;
   updatedBy: string;
 }
@@ -95,6 +97,7 @@ export interface LocalAuditEntry {
 }
 
 export type OutboxOpType =
+  | "drive_upload_lekenc"
   | "personnel_import"
   | "personnel_upsert"
   | "kaporlap_upsert"
@@ -105,6 +108,18 @@ export type OutboxOpType =
   | "restore_backup"
   | "reset_cache";
 
+export interface DriveUploadOutboxBody {
+  category: "personel" | "regulasi";
+  replacePrefix: "LEK_MASTER_" | "LEK_REG_";
+  name: string;
+  mimeType: "application/octet-stream";
+  base64: string;
+  uploadedAt: string;
+  syncStatus: "pending_upload";
+  recordCount: number;
+  folderId?: string;
+}
+
 export interface OutboxMutation {
   id: string;
   op?: OutboxOpType;
@@ -112,6 +127,7 @@ export interface OutboxMutation {
   method?: "POST" | "PUT" | "DELETE";
   body?: any;
   summary: string;
+  syncStatus?: "pending_upload" | "synced";
   createdAt: string;
 }
 
@@ -119,6 +135,10 @@ export interface LocalHubMeta {
   revision: number;
   lastSyncedAt: string;
   lastCheckedAt?: string;
+  uploadedAt?: string;
+  activePersonnelVersionAt?: string;
+  activeRegulationVersionAt?: string;
+  syncStatus?: "synced" | "pending_upload" | "offline" | "local_fallback";
   lastUpdatedBy: string;
   totalPersonnel: number;
 }
@@ -128,6 +148,7 @@ export interface SyncedDriveFileRecord {
   name: string;
   mimeType: string;
   modifiedTime: string;
+  uploadedAt?: string;
   lastSyncedAt: string;
   classification?: string;
 }
@@ -216,10 +237,21 @@ export async function saveSnapshotToLocalDB(params: {
   auditLog?: LocalAuditEntry[];
   revision: number;
   syncedAt: string;
+  uploadedAt?: string;
+  activePersonnelVersionAt?: string;
+  activeRegulationVersionAt?: string;
+  syncStatus?: LocalHubMeta["syncStatus"];
   lastUpdatedBy?: string;
 }): Promise<void> {
+  let prevMeta: LocalHubMeta | null = null;
   try {
     const db = await openDB();
+    prevMeta = await new Promise<LocalHubMeta | null>((resolve) => {
+      const tx = db.transaction("meta", "readonly");
+      const req = tx.objectStore("meta").get("hub_meta");
+      req.onsuccess = () => resolve((req.result as LocalHubMeta) || null);
+      req.onerror = () => resolve(null);
+    });
     const tx = db.transaction(["personnel", "kaporlap", "regulations", "audit_log", "meta"], "readwrite");
     const pStore = tx.objectStore("personnel");
     const kStore = tx.objectStore("kaporlap");
@@ -249,10 +281,17 @@ export async function saveSnapshotToLocalDB(params: {
       }
     }
 
+    const effectiveUploadedAt = params.uploadedAt || prevMeta?.uploadedAt || params.syncedAt;
     const meta: LocalHubMeta = {
       revision: params.revision,
       lastSyncedAt: params.syncedAt,
       lastCheckedAt: params.syncedAt,
+      uploadedAt: effectiveUploadedAt,
+      activePersonnelVersionAt:
+        params.activePersonnelVersionAt ?? prevMeta?.activePersonnelVersionAt,
+      activeRegulationVersionAt:
+        params.activeRegulationVersionAt ?? prevMeta?.activeRegulationVersionAt,
+      syncStatus: params.syncStatus ?? prevMeta?.syncStatus ?? "synced",
       lastUpdatedBy: params.lastUpdatedBy || "Pos Pusat",
       totalPersonnel: params.personnel.length,
     };
@@ -264,12 +303,19 @@ export async function saveSnapshotToLocalDB(params: {
 
   // Simpan metadata ringan di localStorage sebagai fallback cepat
   try {
+    const effectiveUploadedAt = params.uploadedAt || prevMeta?.uploadedAt || params.syncedAt;
     localStorage.setItem(
       "diskomlekau_hub_meta_v2",
       JSON.stringify({
         revision: params.revision,
         lastSyncedAt: params.syncedAt,
         lastCheckedAt: params.syncedAt,
+        uploadedAt: effectiveUploadedAt,
+        activePersonnelVersionAt:
+          params.activePersonnelVersionAt ?? prevMeta?.activePersonnelVersionAt,
+        activeRegulationVersionAt:
+          params.activeRegulationVersionAt ?? prevMeta?.activeRegulationVersionAt,
+        syncStatus: params.syncStatus ?? prevMeta?.syncStatus ?? "synced",
         lastUpdatedBy: params.lastUpdatedBy || "Pos Pusat",
         totalPersonnel: params.personnel.length,
       })
@@ -278,6 +324,57 @@ export async function saveSnapshotToLocalDB(params: {
   } catch {
     // abaikan jika kuota localStorage penuh
   }
+}
+
+export async function updateHubMetaFields(
+  patch: Partial<LocalHubMeta>
+): Promise<LocalHubMeta> {
+  const nowIso = new Date().toISOString();
+  let updatedMeta: LocalHubMeta = {
+    revision: Date.now(),
+    lastSyncedAt: "",
+    lastCheckedAt: nowIso,
+    lastUpdatedBy: "Administrator",
+    totalPersonnel: 0,
+    ...patch,
+  };
+
+  try {
+    const db = await openDB();
+    const existing = await new Promise<LocalHubMeta | null>((resolve) => {
+      const tx = db.transaction("meta", "readonly");
+      const req = tx.objectStore("meta").get("hub_meta");
+      req.onsuccess = () => resolve((req.result as LocalHubMeta) || null);
+      req.onerror = () => resolve(null);
+    });
+    if (existing) {
+      updatedMeta = {
+        ...existing,
+        ...patch,
+      };
+    }
+    const tx = db.transaction("meta", "readwrite");
+    tx.objectStore("meta").put(updatedMeta, "hub_meta");
+    await txDone(tx);
+  } catch {
+    // fallback ke localStorage
+  }
+
+  try {
+    const raw = localStorage.getItem("diskomlekau_hub_meta_v2");
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<LocalHubMeta>;
+      updatedMeta = {
+        ...parsed,
+        ...updatedMeta,
+      };
+    }
+    localStorage.setItem("diskomlekau_hub_meta_v2", JSON.stringify(updatedMeta));
+  } catch {
+    // abaikan
+  }
+
+  return updatedMeta;
 }
 
 export async function touchLocalCheckTimestamp(
@@ -685,6 +782,7 @@ export async function enqueueOutboxMutation(
   const item: OutboxMutation = {
     id: `out-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     createdAt: new Date().toISOString(),
+    syncStatus: mutation.syncStatus ?? "pending_upload",
     ...mutation,
   };
   try {
@@ -696,6 +794,59 @@ export async function enqueueOutboxMutation(
     // ignore
   }
   return item;
+}
+
+export async function enqueueDriveUploadOutbox(params: {
+  body: DriveUploadOutboxBody;
+  summary: string;
+}): Promise<OutboxMutation> {
+  // Latest-Wins pada antrean lokal juga: ganti antrean lama untuk kategori/replacePrefix yang sama
+  try {
+    const db = await openDB();
+    const existing = await readAllFromStore<OutboxMutation>(db, "outbox");
+    const tx = db.transaction("outbox", "readwrite");
+    const store = tx.objectStore("outbox");
+    for (const oldItem of existing) {
+      if (
+        oldItem.op === "drive_upload_lekenc" &&
+        oldItem.body?.replacePrefix === params.body.replacePrefix
+      ) {
+        store.delete(oldItem.id);
+      }
+    }
+    const item: OutboxMutation = {
+      id: `drv-${params.body.replacePrefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      op: "drive_upload_lekenc",
+      method: "POST",
+      syncStatus: "pending_upload",
+      body: params.body,
+      summary: params.summary,
+      createdAt: params.body.uploadedAt || new Date().toISOString(),
+    };
+    store.put(item);
+    await txDone(tx);
+    return item;
+  } catch {
+    return enqueueOutboxMutation({
+      op: "drive_upload_lekenc",
+      method: "POST",
+      syncStatus: "pending_upload",
+      body: params.body,
+      summary: params.summary,
+    });
+  }
+}
+
+export async function getDriveUploadOutboxItems(): Promise<OutboxMutation[]> {
+  try {
+    const db = await openDB();
+    const all = await readAllFromStore<OutboxMutation>(db, "outbox");
+    return all
+      .filter((item) => item.op === "drive_upload_lekenc")
+      .sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
+  } catch {
+    return [];
+  }
 }
 
 export async function removeOutboxItem(id: string): Promise<void> {

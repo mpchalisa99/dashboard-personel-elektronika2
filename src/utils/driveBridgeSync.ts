@@ -5,10 +5,16 @@ import {
   getStoredDriveFolderId,
 } from "./googleDriveVault";
 import {
+  getDriveUploadOutboxItems,
   loadDriveFileManifest,
+  loadLocalHubState,
+  removeOutboxItem,
   saveDriveFileManifest,
   saveSnapshotToLocalDB,
   touchLocalCheckTimestamp,
+  updateHubMetaFields,
+  type DriveUploadOutboxBody,
+  type LocalHubMeta,
   type LocalKaporlapRecord,
   type LocalPersonnelRecord,
   type LocalRegulationDoc,
@@ -18,13 +24,20 @@ import {
   inspectAndClassifyDriveFiles,
   type DriveClassifiedItemReport,
 } from "./driveSmartClassifier";
-import { mergeNormalizedPersonnel, normalizeNrp } from "./personnelNormalizer";
 
 export interface AppsScriptRemoteFile {
   id: string;
   name: string;
   mimeType: string;
   modifiedTime: string;
+  uploadedAt?: string;
+}
+
+export interface EncryptedDriveUploadPayload {
+  name: string;
+  mimeType: "application/octet-stream";
+  base64: string;
+  replacePrefix: "LEK_MASTER_" | "LEK_REG_";
 }
 
 export interface DriveFailedFileInfo {
@@ -34,6 +47,7 @@ export interface DriveFailedFileInfo {
 
 export interface PendingEncryptedDriveFile {
   remoteMeta: AppsScriptRemoteFile;
+  categoryHint: "personel" | "regulasi" | "vault";
   file: File;
 }
 
@@ -43,6 +57,9 @@ export interface AppsScriptSyncResult {
   upToDate?: boolean;
   message: string;
   downloadedCount: number;
+  ignoredOlderCount: number;
+  flushedUploadCount: number;
+  remainingPendingCount: number;
   totalRemoteFiles: number;
   personnel: LocalPersonnelRecord[];
   kaporlap: LocalKaporlapRecord[];
@@ -51,6 +68,10 @@ export interface AppsScriptSyncResult {
   pendingEncryptedFiles: PendingEncryptedDriveFile[];
   failedFiles: DriveFailedFileInfo[];
   syncedAt: string;
+  uploadedAt?: string;
+  activePersonnelVersionAt?: string;
+  activeRegulationVersionAt?: string;
+  syncStatus: NonNullable<LocalHubMeta["syncStatus"]>;
 }
 
 function buildBridgeListUrl(bridgeUrl: string, folderId: string): string {
@@ -81,6 +102,21 @@ function buildBridgeFileUrl(bridgeUrl: string, fileId: string): string {
   }
 }
 
+function buildBridgeUploadUrl(bridgeUrl: string, folderId: string): string {
+  const base = (bridgeUrl || DEFAULT_APPS_SCRIPT_BRIDGE_URL).trim();
+  const fId = (folderId || DEFAULT_DRIVE_FOLDER_ID).trim();
+  try {
+    const u = new URL(base);
+    u.searchParams.delete("fileId");
+    if (fId) {
+      u.searchParams.set("folderId", fId);
+    }
+    return u.toString();
+  } catch {
+    return base;
+  }
+}
+
 function base64ToUint8Array(base64Input: string): Uint8Array {
   let cleaned = base64Input.trim().replace(/\s+/g, "");
   const commaIdx = cleaned.indexOf(",");
@@ -100,6 +136,369 @@ function base64ToUint8Array(base64Input: string): Uint8Array {
     bytes[i] = binaryStr.charCodeAt(i);
   }
   return bytes;
+}
+
+function getRemoteTimeIso(f: Pick<AppsScriptRemoteFile, "uploadedAt" | "modifiedTime">): string {
+  return String(f.uploadedAt || f.modifiedTime || "").trim();
+}
+
+function getRemoteTimeMs(f: Pick<AppsScriptRemoteFile, "uploadedAt" | "modifiedTime">): number {
+  const iso = getRemoteTimeIso(f);
+  if (!iso) return 0;
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? t : 0;
+}
+
+function pickNewestIso(candidates: Array<string | undefined | null>): string {
+  let bestIso = "";
+  let bestMs = -1;
+  for (const c of candidates) {
+    if (!c) continue;
+    const ms = Date.parse(c);
+    if (Number.isFinite(ms) && ms > bestMs) {
+      bestMs = ms;
+      bestIso = c;
+    }
+  }
+  return bestIso;
+}
+
+export function classifyRemoteFileCategoryHint(
+  file: Pick<AppsScriptRemoteFile, "name" | "mimeType">
+): "personel" | "regulasi" | "vault" {
+  const upper = String(file.name || "").toUpperCase();
+  const mime = String(file.mimeType || "").toLowerCase();
+
+  if (upper.startsWith("LEK_MASTER_")) return "personel";
+  if (upper.startsWith("LEK_REG_")) return "regulasi";
+
+  if (
+    /\b(REGULASI|PERKASAU|PERPANG|PERPRES|PERMENHAN|JUKNIS|JUKMIN|JUKLAK|SKEP|KEP|SURAT|SE_)\b/i.test(
+      upper
+    ) ||
+    /\.(PDF|DOCX|DOC|TXT|JPG|JPEG|PNG|WEBP)$/i.test(upper) ||
+    mime.includes("pdf") ||
+    mime.includes("wordprocessingml") ||
+    mime.startsWith("image/")
+  ) {
+    return "regulasi";
+  }
+
+  if (
+    /\b(MASTER|PERSONEL|PERWIRA|BINTARA|TAMTAMA|BATA|KAPORLAP|PRAJURIT|PA|BA|TA)\b/i.test(upper) ||
+    /\.(XLSX|XLS|CSV)$/i.test(upper) ||
+    mime.includes("spreadsheet") ||
+    mime.includes("csv")
+  ) {
+    return "personel";
+  }
+
+  if (upper.endsWith(".LEKENC")) return "vault";
+  return "personel";
+}
+
+function sortFilesNewestFirst(files: AppsScriptRemoteFile[]): AppsScriptRemoteFile[] {
+  return [...files].sort((a, b) => {
+    const diff = getRemoteTimeMs(b) - getRemoteTimeMs(a);
+    if (diff !== 0) return diff;
+    return String(b.name || "").localeCompare(String(a.name || ""));
+  });
+}
+
+export function selectLatestFilesPerCategory(eligibleFiles: AppsScriptRemoteFile[]): {
+  targetFiles: Array<{ meta: AppsScriptRemoteFile; categoryHint: "personel" | "regulasi" | "vault" }>;
+  latestPersonelFile: AppsScriptRemoteFile | null;
+  latestRegulasiFile: AppsScriptRemoteFile | null;
+  ignoredOlderCount: number;
+} {
+  const personelCandidates = sortFilesNewestFirst(
+    eligibleFiles.filter((f) => {
+      const hint = classifyRemoteFileCategoryHint(f);
+      return hint === "personel" || hint === "vault";
+    })
+  );
+  const regulasiCandidates = sortFilesNewestFirst(
+    eligibleFiles.filter((f) => {
+      const hint = classifyRemoteFileCategoryHint(f);
+      return hint === "regulasi" || hint === "vault";
+    })
+  );
+
+  const latestPersonelFile = personelCandidates[0] || null;
+  const latestRegulasiFile = regulasiCandidates[0] || null;
+
+  const targetMap = new Map<
+    string,
+    { meta: AppsScriptRemoteFile; categoryHint: "personel" | "regulasi" | "vault" }
+  >();
+
+  if (latestPersonelFile) {
+    targetMap.set(latestPersonelFile.id, {
+      meta: latestPersonelFile,
+      categoryHint: classifyRemoteFileCategoryHint(latestPersonelFile),
+    });
+  }
+  if (latestRegulasiFile) {
+    const existing = targetMap.get(latestRegulasiFile.id);
+    if (existing) {
+      existing.categoryHint = "vault";
+    } else {
+      targetMap.set(latestRegulasiFile.id, {
+        meta: latestRegulasiFile,
+        categoryHint: classifyRemoteFileCategoryHint(latestRegulasiFile),
+      });
+    }
+  }
+
+  const targetFiles = Array.from(targetMap.values());
+  const ignoredOlderCount = Math.max(0, eligibleFiles.length - targetFiles.length);
+
+  return {
+    targetFiles,
+    latestPersonelFile,
+    latestRegulasiFile,
+    ignoredOlderCount,
+  };
+}
+
+/**
+ * Mengirim paket .lekenc terenkripsi AES-256-GCM ke Google Apps Script (/exec) via POST.
+ * JSON payload: { name, mimeType: "application/octet-stream", base64, replacePrefix }.
+ */
+export async function uploadEncryptedPackageToAppsScript(params: {
+  payload: EncryptedDriveUploadPayload;
+  bridgeUrl?: string;
+  folderId?: string;
+}): Promise<{
+  ok: boolean;
+  fileId?: string;
+  name?: string;
+  modifiedTime?: string;
+  uploadedAt?: string;
+  reason?: string;
+}> {
+  const bridgeUrl = (
+    params.bridgeUrl ||
+    getStoredAppsScriptUrl() ||
+    DEFAULT_APPS_SCRIPT_BRIDGE_URL
+  ).trim();
+  const folderId = (
+    params.folderId ||
+    getStoredDriveFolderId() ||
+    DEFAULT_DRIVE_FOLDER_ID
+  ).trim();
+  const targetUrl = buildBridgeUploadUrl(bridgeUrl, folderId);
+
+  let directReason: string | null = null;
+
+  // 1. Coba POST langsung ke Google Apps Script Web App (/exec)
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 35000);
+    const res = await fetch(targetUrl, {
+      method: "POST",
+      redirect: "follow",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "text/plain;charset=utf-8",
+      },
+      body: JSON.stringify(params.payload),
+    });
+    clearTimeout(timer);
+
+    const text = await res.text();
+    try {
+      const json = JSON.parse(text);
+      if (json && json.ok === false) {
+        return {
+          ok: false,
+          reason: String(json.error || json.message || "Apps Script menolak unggahan."),
+        };
+      }
+      if (res.ok && json) {
+        return {
+          ok: true,
+          fileId: json.id || json.fileId || undefined,
+          name: json.name || params.payload.name,
+          modifiedTime: json.modifiedTime || json.uploadedAt || new Date().toISOString(),
+          uploadedAt: json.uploadedAt || json.modifiedTime || new Date().toISOString(),
+        };
+      }
+      directReason = `HTTP ${res.status}`;
+    } catch {
+      if (!res.ok) directReason = `HTTP ${res.status}`;
+    }
+  } catch {
+    // CORS/redirect pada preview browser/WebView — lanjut ke proxy /api/drive-bridge/upload
+  }
+
+  // 2. Fallback melalui server proxy (/api/drive-bridge/upload)
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45000);
+    const proxyRes = await fetch("/api/drive-bridge/upload", {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        url: targetUrl,
+        payload: params.payload,
+      }),
+    });
+    clearTimeout(timer);
+
+    const json = await proxyRes.json().catch(() => null);
+    if (!proxyRes.ok || !json || json.ok === false) {
+      return {
+        ok: false,
+        reason:
+          json?.error ||
+          json?.message ||
+          directReason ||
+          `Server proxy gagal mengirim berkas ke Apps Script (HTTP ${proxyRes.status}).`,
+      };
+    }
+
+    return {
+      ok: true,
+      fileId: json.id || json.fileId || undefined,
+      name: json.name || params.payload.name,
+      modifiedTime: json.modifiedTime || json.uploadedAt || new Date().toISOString(),
+      uploadedAt: json.uploadedAt || json.modifiedTime || new Date().toISOString(),
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      reason:
+        err?.name === "AbortError"
+          ? "Timeout saat mengirim paket terenkripsi ke Apps Script."
+          : directReason || "Tidak dapat menghubungi Apps Script untuk unggah berkas.",
+    };
+  }
+}
+
+/**
+ * Mengirim otomatis seluruh antrean unggahan .lekenc (`syncStatus: "pending_upload"`) di IndexedDB
+ * ke Google Drive via POST Apps Script (/exec).
+ */
+export async function flushPendingDriveUploads(params?: {
+  bridgeUrl?: string;
+  folderId?: string;
+}): Promise<{
+  uploadedCount: number;
+  remainingCount: number;
+  uploadedCategories: Array<"personel" | "regulasi">;
+  latestUploadedAt?: string;
+  errors: string[];
+}> {
+  const queue = await getDriveUploadOutboxItems();
+  if (queue.length === 0) {
+    return {
+      uploadedCount: 0,
+      remainingCount: 0,
+      uploadedCategories: [],
+      errors: [],
+    };
+  }
+
+  const isOnline = typeof navigator !== "undefined" ? navigator.onLine : true;
+  if (!isOnline) {
+    return {
+      uploadedCount: 0,
+      remainingCount: queue.length,
+      uploadedCategories: [],
+      errors: ["Perangkat masih offline."],
+    };
+  }
+
+  let uploadedCount = 0;
+  const uploadedCategories: Array<"personel" | "regulasi"> = [];
+  const errors: string[] = [];
+  let latestUploadedAt = "";
+  const metaPatch: Partial<LocalHubMeta> = {};
+  const manifest = await loadDriveFileManifest();
+  let manifestChanged = false;
+
+  for (const item of queue) {
+    const body = item.body as DriveUploadOutboxBody | undefined;
+    if (!body?.base64 || !body?.name || !body?.replacePrefix) {
+      await removeOutboxItem(item.id);
+      continue;
+    }
+
+    const res = await uploadEncryptedPackageToAppsScript({
+      bridgeUrl: params?.bridgeUrl,
+      folderId: body.folderId || params?.folderId,
+      payload: {
+        name: body.name,
+        mimeType: "application/octet-stream",
+        base64: body.base64,
+        replacePrefix: body.replacePrefix,
+      },
+    });
+
+    if (res.ok) {
+      await removeOutboxItem(item.id);
+      uploadedCount++;
+      const cat = body.category || (body.replacePrefix === "LEK_REG_" ? "regulasi" : "personel");
+      if (!uploadedCategories.includes(cat)) uploadedCategories.push(cat);
+      const effectiveTime = res.uploadedAt || res.modifiedTime || body.uploadedAt || new Date().toISOString();
+      latestUploadedAt = pickNewestIso([latestUploadedAt, effectiveTime]) || effectiveTime;
+
+      if (cat === "personel") {
+        metaPatch.activePersonnelVersionAt = pickNewestIso([
+          metaPatch.activePersonnelVersionAt,
+          effectiveTime,
+        ]);
+      } else {
+        metaPatch.activeRegulationVersionAt = pickNewestIso([
+          metaPatch.activeRegulationVersionAt,
+          effectiveTime,
+        ]);
+      }
+
+      if (res.fileId) {
+        manifest[res.fileId] = {
+          id: res.fileId,
+          name: res.name || body.name,
+          mimeType: "application/octet-stream",
+          modifiedTime: res.modifiedTime || effectiveTime,
+          uploadedAt: effectiveTime,
+          lastSyncedAt: new Date().toISOString(),
+          classification: cat,
+        };
+        manifestChanged = true;
+      }
+    } else {
+      errors.push(`${body.name}: ${res.reason || "Gagal dikirim ke Apps Script."}`);
+    }
+  }
+
+  if (manifestChanged) {
+    await saveDriveFileManifest(manifest);
+  }
+
+  const remaining = await getDriveUploadOutboxItems();
+  const nowIso = new Date().toISOString();
+  if (uploadedCount > 0) {
+    await updateHubMetaFields({
+      ...metaPatch,
+      uploadedAt: latestUploadedAt || nowIso,
+      lastSyncedAt: nowIso,
+      lastCheckedAt: nowIso,
+      syncStatus: remaining.length > 0 ? "pending_upload" : "synced",
+    });
+  }
+
+  return {
+    uploadedCount,
+    remainingCount: remaining.length,
+    uploadedCategories,
+    latestUploadedAt: latestUploadedAt || undefined,
+    errors,
+  };
 }
 
 async function fetchAppsScriptListing(bridgeUrl: string, folderId: string): Promise<{
@@ -124,7 +523,8 @@ async function fetchAppsScriptListing(bridgeUrl: string, folderId: string): Prom
         id: String(f.id),
         name: String(f.name),
         mimeType: String(f.mimeType || "application/octet-stream"),
-        modifiedTime: String(f.modifiedTime || ""),
+        modifiedTime: String(f.modifiedTime || f.uploadedAt || ""),
+        uploadedAt: f.uploadedAt ? String(f.uploadedAt) : undefined,
       }));
     return { ok: true, files: normalized };
   };
@@ -306,9 +706,10 @@ async function downloadRemoteDriveFile(
     ) as ArrayBuffer;
     const fileName = String(payload.name || meta.name);
     const mimeType = String(payload.mimeType || meta.mimeType || "application/octet-stream");
+    const tsMs = getRemoteTimeMs(meta) || Date.now();
     const file = new File([arrayBuffer], fileName, {
       type: mimeType,
-      lastModified: meta.modifiedTime ? new Date(meta.modifiedTime).getTime() || Date.now() : Date.now(),
+      lastModified: tsMs,
     });
     return { ok: true, file };
   } catch {
@@ -320,58 +721,6 @@ async function downloadRemoteDriveFile(
   }
 }
 
-function mergeClassifiedIntoExisting(params: {
-  existingPersonnel: LocalPersonnelRecord[];
-  existingKaporlap: LocalKaporlapRecord[];
-  existingRegulations: LocalRegulationDoc[];
-  incomingPersonnel: LocalPersonnelRecord[];
-  incomingKaporlap: LocalKaporlapRecord[];
-  incomingRegulations: LocalRegulationDoc[];
-}): {
-  personnel: LocalPersonnelRecord[];
-  kaporlap: LocalKaporlapRecord[];
-  regulations: LocalRegulationDoc[];
-} {
-  const pMap = new Map<string, LocalPersonnelRecord>();
-  for (const p of params.existingPersonnel) {
-    const nrp = normalizeNrp(p.NRP);
-    if (nrp) pMap.set(nrp, p);
-  }
-  for (const rec of params.incomingPersonnel) {
-    const nrp = normalizeNrp(rec.NRP);
-    if (!nrp) continue;
-    const merged = mergeNormalizedPersonnel(pMap.get(nrp), rec, {
-      sourceLabel: rec._SOURCE_META?.sourceLabels?.[0] || rec.updatedBy || "Auto-Sync Google Drive",
-      updatedBy: "Auto-Sync Drive",
-    });
-    if (merged) pMap.set(nrp, merged as LocalPersonnelRecord);
-  }
-
-  const kMap = new Map<string, LocalKaporlapRecord>();
-  for (const k of params.existingKaporlap) {
-    const nrp = normalizeNrp(k.nrp);
-    if (nrp) kMap.set(nrp, k);
-  }
-  for (const k of params.incomingKaporlap) {
-    const nrp = normalizeNrp(k.nrp);
-    if (nrp) kMap.set(nrp, k);
-  }
-
-  const rMap = new Map<string, LocalRegulationDoc>();
-  for (const r of params.existingRegulations) {
-    if (r?.id) rMap.set(r.id, r);
-  }
-  for (const r of params.incomingRegulations) {
-    if (r?.id) rMap.set(r.id, r);
-  }
-
-  return {
-    personnel: Array.from(pMap.values()),
-    kaporlap: Array.from(kMap.values()),
-    regulations: Array.from(rMap.values()),
-  };
-}
-
 function formatFailureSummary(failedFiles: DriveFailedFileInfo[]): string {
   if (failedFiles.length === 0) return "";
   return failedFiles
@@ -381,9 +730,10 @@ function formatFailureSummary(failedFiles: DriveFailedFileInfo[]): string {
 }
 
 /**
- * Sinkronisasi Inkemental Google Drive via Google Apps Script Web App (/exec).
- * Daftar file diambil dari ?folderId=... dan tiap file baru/berubah diunduh via ?fileId=... (JSON base64).
- * Bila ada 1 file gagal diunduh/dibaca, alasan dicatat jelas dan file lain tetap diproses.
+ * Sinkronisasi Offline-First + Aturan Latest-Wins via Google Apps Script Web App (/exec).
+ * 1. Kirim dulu antrean lokal `pending_upload` (POST) bila perangkat online.
+ * 2. Tarik listing Drive (doGet), lalu pilih HANYA versi paling akhir per kategori (Personel & Regulasi).
+ * 3. Abaikan file versi lama agar data lama tidak tergabung kembali.
  */
 export async function syncFromAppsScriptBridge(params: {
   existingPersonnel: LocalPersonnelRecord[];
@@ -396,14 +746,20 @@ export async function syncFromAppsScriptBridge(params: {
 }): Promise<AppsScriptSyncResult> {
   const nowIso = new Date().toISOString();
   const isOnline = typeof navigator !== "undefined" ? navigator.onLine : true;
+  const localState = await loadLocalHubState();
+  const localMeta = localState.meta;
 
   if (!isOnline) {
+    const queue = await getDriveUploadOutboxItems();
     await touchLocalCheckTimestamp(params.existingPersonnel.length, nowIso);
     return {
       ok: false,
       offline: true,
       message: "Perangkat sedang offline — menggunakan cache IndexedDB terakhir.",
       downloadedCount: 0,
+      ignoredOlderCount: 0,
+      flushedUploadCount: 0,
+      remainingPendingCount: queue.length,
       totalRemoteFiles: 0,
       personnel: params.existingPersonnel,
       kaporlap: params.existingKaporlap,
@@ -412,19 +768,37 @@ export async function syncFromAppsScriptBridge(params: {
       pendingEncryptedFiles: [],
       failedFiles: [],
       syncedAt: nowIso,
+      uploadedAt: localMeta?.uploadedAt,
+      activePersonnelVersionAt: localMeta?.activePersonnelVersionAt,
+      activeRegulationVersionAt: localMeta?.activeRegulationVersionAt,
+      syncStatus: queue.length > 0 ? "pending_upload" : "offline",
     };
   }
 
   const bridgeUrl = (params.bridgeUrl || getStoredAppsScriptUrl() || DEFAULT_APPS_SCRIPT_BRIDGE_URL).trim();
   const folderId = (params.folderId || getStoredDriveFolderId() || DEFAULT_DRIVE_FOLDER_ID).trim();
 
+  // Langkah 1: Kirim otomatis antrean upload offline (`syncStatus: "pending_upload"`) ke Google Drive via POST
+  const flushRes = await flushPendingDriveUploads({ bridgeUrl, folderId });
+  const remainingQueue = await getDriveUploadOutboxItems();
+  const pendingCategories = new Set(
+    remainingQueue.map((q) => (q.body?.category || (q.body?.replacePrefix === "LEK_REG_" ? "regulasi" : "personel")) as "personel" | "regulasi")
+  );
+
+  // Langkah 2: Ambil daftar berkas Drive terbaru (doGet)
   const listing = await fetchAppsScriptListing(bridgeUrl, folderId);
   if (!listing.ok) {
     await touchLocalCheckTimestamp(params.existingPersonnel.length, nowIso);
     return {
-      ok: false,
-      message: listing.reason || "Koneksi Jembatan Drive tertunda — menggunakan cache lokal.",
+      ok: flushRes.uploadedCount > 0,
+      message:
+        flushRes.uploadedCount > 0
+          ? `${flushRes.uploadedCount} paket terenkripsi berhasil diunggah ke Drive. Daftar remote belum merespons — memakai cache lokal.`
+          : listing.reason || "Koneksi Jembatan Drive tertunda — menggunakan cache lokal.",
       downloadedCount: 0,
+      ignoredOlderCount: 0,
+      flushedUploadCount: flushRes.uploadedCount,
+      remainingPendingCount: remainingQueue.length,
       totalRemoteFiles: 0,
       personnel: params.existingPersonnel,
       kaporlap: params.existingKaporlap,
@@ -433,57 +807,127 @@ export async function syncFromAppsScriptBridge(params: {
       pendingEncryptedFiles: [],
       failedFiles: [],
       syncedAt: nowIso,
+      uploadedAt: pickNewestIso([flushRes.latestUploadedAt, localMeta?.uploadedAt]) || localMeta?.uploadedAt,
+      activePersonnelVersionAt: localMeta?.activePersonnelVersionAt,
+      activeRegulationVersionAt: localMeta?.activeRegulationVersionAt,
+      syncStatus: remainingQueue.length > 0 ? "pending_upload" : "local_fallback",
     };
   }
 
-  const remoteFiles = listing.files;
-  const manifest = params.forceFullResync ? {} : await loadDriveFileManifest();
-  const isLocalEmpty =
-    params.existingPersonnel.length === 0 &&
-    params.existingRegulations.length === 0 &&
-    params.existingKaporlap.length === 0;
-
-  // Abaikan folder Google Drive jika ada entry folder di list
-  const eligibleFiles = remoteFiles.filter(
+  const eligibleFiles = listing.files.filter(
     (f) => f.mimeType !== "application/vnd.google-apps.folder"
   );
 
-  const changedFiles = eligibleFiles.filter((f) => {
-    if (isLocalEmpty) return true;
-    const prev = manifest[f.id];
+  // Langkah 3: Aturan Latest-Wins — ambil HANYA file paling baru per kategori (Personel & Regulasi)
+  const { targetFiles, ignoredOlderCount } = selectLatestFilesPerCategory(eligibleFiles);
+
+  const manifest = params.forceFullResync ? {} : await loadDriveFileManifest();
+  const refreshedMeta = (await loadLocalHubState()).meta || localMeta;
+  const localPersMs = refreshedMeta?.activePersonnelVersionAt
+    ? Date.parse(refreshedMeta.activePersonnelVersionAt) || 0
+    : 0;
+  const localRegMs = refreshedMeta?.activeRegulationVersionAt
+    ? Date.parse(refreshedMeta.activeRegulationVersionAt) || 0
+    : 0;
+
+  const isPersEmpty = params.existingPersonnel.length === 0;
+  const isRegEmpty = params.existingRegulations.length === 0;
+
+  const changedTargets = targetFiles.filter(({ meta, categoryHint }) => {
+    const remoteMs = getRemoteTimeMs(meta);
+
+    // Jangan timpa kategori yang masih memiliki pending_upload lokal yang belum terkirim
+    if (categoryHint === "personel" && pendingCategories.has("personel")) return false;
+    if (categoryHint === "regulasi" && pendingCategories.has("regulasi")) return false;
+    if (categoryHint === "vault" && pendingCategories.size > 0) return false;
+
+    if (params.forceFullResync) return true;
+    if (categoryHint === "personel" && isPersEmpty) return true;
+    if (categoryHint === "regulasi" && isRegEmpty) return true;
+    if (categoryHint === "vault" && (isPersEmpty || isRegEmpty)) return true;
+
+    // Jika versi lokal strictly lebih baru dari versi Drive (mis. baru saja diupload lokal), abaikan file Drive lebih lama
+    if (categoryHint === "personel" && localPersMs > remoteMs && remoteMs > 0) return false;
+    if (categoryHint === "regulasi" && localRegMs > remoteMs && remoteMs > 0) return false;
+
+    const prev = manifest[meta.id];
     if (!prev) return true;
-    if (f.modifiedTime && prev.modifiedTime !== f.modifiedTime) return true;
+    if (meta.modifiedTime && prev.modifiedTime !== meta.modifiedTime) return true;
     return false;
   });
 
-  if (changedFiles.length === 0) {
-    await touchLocalCheckTimestamp(params.existingPersonnel.length, nowIso);
+  if (changedTargets.length === 0) {
+    const latestActiveIso =
+      pickNewestIso([
+        flushRes.latestUploadedAt,
+        refreshedMeta?.uploadedAt,
+        refreshedMeta?.activePersonnelVersionAt,
+        refreshedMeta?.activeRegulationVersionAt,
+        targetFiles[0] ? getRemoteTimeIso(targetFiles[0].meta) : "",
+      ]) || refreshedMeta?.uploadedAt;
+
+    if (latestActiveIso && latestActiveIso !== refreshedMeta?.uploadedAt) {
+      await updateHubMetaFields({
+        uploadedAt: latestActiveIso,
+        lastCheckedAt: nowIso,
+        syncStatus: remainingQueue.length > 0 ? "pending_upload" : "synced",
+      });
+    } else {
+      await touchLocalCheckTimestamp(params.existingPersonnel.length, nowIso);
+    }
+
+    const flushText =
+      flushRes.uploadedCount > 0
+        ? `${flushRes.uploadedCount} antrean offline berhasil diunggah ke Drive · `
+        : "";
+    const ignoreText =
+      ignoredOlderCount > 0 ? ` · ${ignoredOlderCount} file versi lama diabaikan (Latest-Wins)` : "";
+
     return {
       ok: true,
-      upToDate: true,
-      message: `Data sudah mutakhir (Sync OK) · ${eligibleFiles.length} berkas Drive terpantau`,
+      upToDate: flushRes.uploadedCount === 0,
+      message: `${flushText}Data sudah versi terbaru (Sync OK)${ignoreText}`,
       downloadedCount: 0,
+      ignoredOlderCount,
+      flushedUploadCount: flushRes.uploadedCount,
+      remainingPendingCount: remainingQueue.length,
       totalRemoteFiles: eligibleFiles.length,
       personnel: params.existingPersonnel,
       kaporlap: params.existingKaporlap,
       regulations: params.existingRegulations,
       reports: [],
       pendingEncryptedFiles: [],
-      failedFiles: [],
+      failedFiles: flushRes.errors.map((err) => ({ fileName: "Antrean Upload", reason: err })),
       syncedAt: nowIso,
+      uploadedAt: latestActiveIso || nowIso,
+      activePersonnelVersionAt: refreshedMeta?.activePersonnelVersionAt,
+      activeRegulationVersionAt: refreshedMeta?.activeRegulationVersionAt,
+      syncStatus: remainingQueue.length > 0 ? "pending_upload" : "synced",
     };
   }
 
-  const downloadedPairs: Array<{ meta: AppsScriptRemoteFile; file: File }> = [];
-  const failedFiles: DriveFailedFileInfo[] = [];
+  // Unduh HANYA file versi terbaru yang berubah
+  const downloadedPairs: Array<{
+    meta: AppsScriptRemoteFile;
+    categoryHint: "personel" | "regulasi" | "vault";
+    file: File;
+  }> = [];
+  const failedFiles: DriveFailedFileInfo[] = flushRes.errors.map((err) => ({
+    fileName: "Antrean Upload",
+    reason: err,
+  }));
 
-  for (const remoteMeta of changedFiles) {
-    const dl = await downloadRemoteDriveFile(bridgeUrl, remoteMeta);
+  for (const target of changedTargets) {
+    const dl = await downloadRemoteDriveFile(bridgeUrl, target.meta);
     if (dl.ok && dl.file) {
-      downloadedPairs.push({ meta: remoteMeta, file: dl.file });
+      downloadedPairs.push({
+        meta: target.meta,
+        categoryHint: target.categoryHint,
+        file: dl.file,
+      });
     } else {
       failedFiles.push({
-        fileName: dl.fileName || remoteMeta.name,
+        fileName: dl.fileName || target.meta.name,
         reason: dl.reason || "Gagal mengunduh berkas dari Apps Script.",
       });
     }
@@ -493,11 +937,14 @@ export async function syncFromAppsScriptBridge(params: {
     await touchLocalCheckTimestamp(params.existingPersonnel.length, nowIso);
     const detailText = formatFailureSummary(failedFiles);
     return {
-      ok: false,
+      ok: flushRes.uploadedCount > 0,
       message: detailText
-        ? `Gagal mengunduh berkas dari Drive:\n${detailText}`
-        : "Berkas baru terdeteksi namun gagal diunduh dari Jembatan Apps Script.",
+        ? `Gagal mengunduh versi terbaru dari Drive:\n${detailText}`
+        : "Berkas terbaru terdeteksi namun gagal diunduh dari Jembatan Apps Script.",
       downloadedCount: 0,
+      ignoredOlderCount,
+      flushedUploadCount: flushRes.uploadedCount,
+      remainingPendingCount: remainingQueue.length,
       totalRemoteFiles: eligibleFiles.length,
       personnel: params.existingPersonnel,
       kaporlap: params.existingKaporlap,
@@ -506,22 +953,31 @@ export async function syncFromAppsScriptBridge(params: {
       pendingEncryptedFiles: [],
       failedFiles,
       syncedAt: nowIso,
+      uploadedAt: refreshedMeta?.uploadedAt,
+      activePersonnelVersionAt: refreshedMeta?.activePersonnelVersionAt,
+      activeRegulationVersionAt: refreshedMeta?.activeRegulationVersionAt,
+      syncStatus: remainingQueue.length > 0 ? "pending_upload" : "local_fallback",
     };
   }
 
   const hasPassphrase = Boolean(params.passphrase?.trim());
   const plainPairs = downloadedPairs.filter((p) => !p.file.name.toLowerCase().endsWith(".lekenc"));
   const encryptedPairs = downloadedPairs.filter((p) => p.file.name.toLowerCase().endsWith(".lekenc"));
-
   const pairsToProcess = hasPassphrase ? downloadedPairs : plainPairs;
 
   const allReports: DriveClassifiedItemReport[] = [];
-  const incomingPersonnel: LocalPersonnelRecord[] = [];
-  const incomingKaporlap: LocalKaporlapRecord[] = [];
-  const incomingRegulations: LocalRegulationDoc[] = [];
-  const succeededPairs: Array<{ meta: AppsScriptRemoteFile; report?: DriveClassifiedItemReport }> = [];
+  let nextPersonnel = params.existingPersonnel;
+  let nextKaporlap = params.existingKaporlap;
+  let nextRegulations = params.existingRegulations;
+  let nextPersVerAt = refreshedMeta?.activePersonnelVersionAt || "";
+  let nextRegVerAt = refreshedMeta?.activeRegulationVersionAt || "";
 
-  // Proses per-file agar kegagalan 1 berkas tidak menggagalkan berkas lainnya
+  const succeededPairs: Array<{
+    meta: AppsScriptRemoteFile;
+    report?: DriveClassifiedItemReport;
+  }> = [];
+
+  // Latest-Wins: Ganti seluruh kategori dengan data dari file terbaru (JANGAN gabungkan ulang data versi lama)
   for (const pair of pairsToProcess) {
     try {
       const singleRes = await inspectAndClassifyDriveFiles({
@@ -545,9 +1001,26 @@ export async function syncFromAppsScriptBridge(params: {
         continue;
       }
 
-      incomingPersonnel.push(...singleRes.personnel);
-      incomingKaporlap.push(...singleRes.kaporlap);
-      incomingRegulations.push(...singleRes.regulations);
+      const remoteTimeIso = getRemoteTimeIso(pair.meta) || nowIso;
+
+      if (singleRes.personnel.length > 0) {
+        nextPersonnel = singleRes.personnel.map((p) => ({
+          ...p,
+          uploadedAt: p.uploadedAt || remoteTimeIso,
+        }));
+        nextPersVerAt = pickNewestIso([nextPersVerAt, remoteTimeIso]) || remoteTimeIso;
+      }
+      if (singleRes.kaporlap.length > 0) {
+        nextKaporlap = singleRes.kaporlap;
+      }
+      if (singleRes.regulations.length > 0) {
+        nextRegulations = singleRes.regulations.map((r) => ({
+          ...r,
+          uploadedAt: r.uploadedAt || remoteTimeIso,
+        }));
+        nextRegVerAt = pickNewestIso([nextRegVerAt, remoteTimeIso]) || remoteTimeIso;
+      }
+
       succeededPairs.push({ meta: pair.meta, report: reports[0] });
     } catch (err) {
       failedFiles.push({
@@ -557,81 +1030,110 @@ export async function syncFromAppsScriptBridge(params: {
     }
   }
 
-  const merged = mergeClassifiedIntoExisting({
-    existingPersonnel: params.existingPersonnel,
-    existingKaporlap: params.existingKaporlap,
-    existingRegulations: params.existingRegulations,
-    incomingPersonnel,
-    incomingKaporlap,
-    incomingRegulations,
-  });
+  const latestUploadedIso =
+    pickNewestIso([flushRes.latestUploadedAt, nextPersVerAt, nextRegVerAt, refreshedMeta?.uploadedAt]) ||
+    nowIso;
+
+  const finalSyncStatus: NonNullable<LocalHubMeta["syncStatus"]> =
+    remainingQueue.length > 0 ? "pending_upload" : "synced";
 
   if (succeededPairs.length > 0) {
     await saveSnapshotToLocalDB({
-      personnel: merged.personnel,
-      kaporlap: merged.kaporlap,
-      regulations: merged.regulations,
+      personnel: nextPersonnel,
+      kaporlap: nextKaporlap,
+      regulations: nextRegulations,
       revision: Date.now(),
       syncedAt: nowIso,
-      lastUpdatedBy: "Auto-Sync Apps Script Drive",
+      uploadedAt: latestUploadedIso,
+      activePersonnelVersionAt: nextPersVerAt || undefined,
+      activeRegulationVersionAt: nextRegVerAt || undefined,
+      syncStatus: finalSyncStatus,
+      lastUpdatedBy: "Latest-Wins Apps Script Drive",
     });
 
-    const nextManifest: Record<string, SyncedDriveFileRecord> = { ...manifest };
+    // Simpan manifest HANYA untuk file aktif terbaru (bersihkan histori file lama yang sudah tergantikan)
+    const nextManifest: Record<string, SyncedDriveFileRecord> = {};
+    for (const target of targetFiles) {
+      if (manifest[target.meta.id]) {
+        nextManifest[target.meta.id] = manifest[target.meta.id];
+      }
+    }
     for (const item of succeededPairs) {
       nextManifest[item.meta.id] = {
         id: item.meta.id,
         name: item.meta.name,
         mimeType: item.meta.mimeType,
         modifiedTime: item.meta.modifiedTime,
+        uploadedAt: getRemoteTimeIso(item.meta) || nowIso,
         lastSyncedAt: nowIso,
         classification: item.report?.classification,
       };
     }
     await saveDriveFileManifest(nextManifest);
   } else {
-    await touchLocalCheckTimestamp(params.existingPersonnel.length, nowIso);
+    await touchLocalCheckTimestamp(nextPersonnel.length, nowIso);
   }
 
   const pendingEncryptedFiles: PendingEncryptedDriveFile[] = hasPassphrase
     ? []
-    : encryptedPairs.map((p) => ({ remoteMeta: p.meta, file: p.file }));
+    : encryptedPairs.map((p) => ({
+        remoteMeta: p.meta,
+        categoryHint: p.categoryHint,
+        file: p.file,
+      }));
 
   const processedCount = succeededPairs.length;
   const failDetails = formatFailureSummary(failedFiles);
+  const ignoreSuffix =
+    ignoredOlderCount > 0 ? ` (${ignoredOlderCount} versi lama diabaikan)` : "";
 
   let message = "";
   if (processedCount === 0 && pendingEncryptedFiles.length === 0 && failedFiles.length > 0) {
-    message = `Gagal memproses berkas Drive:\n${failDetails}`;
+    message = `Gagal memproses berkas terbaru dari Drive:\n${failDetails}`;
   } else if (pendingEncryptedFiles.length > 0) {
-    message = `Sinkronisasi parsial: ${processedCount} file diproses, ${pendingEncryptedFiles.length} file .lekenc menunggu passphrase di memori.`;
+    message = `Ditemukan ${pendingEncryptedFiles.length} file .lekenc terbaru menunggu passphrase di memori${ignoreSuffix}.`;
+    if (processedCount > 0) {
+      message = `${processedCount} file terbaru diproses & ${pendingEncryptedFiles.length} file .lekenc menunggu passphrase di memori${ignoreSuffix}.`;
+    }
     if (failDetails) {
       message += `\nKendala ${failedFiles.length} file:\n${failDetails}`;
     }
   } else {
-    message = `Sync Drive selesai: ${processedCount} file diproses (${merged.personnel.length} Personel, ${merged.regulations.length} Regulasi).`;
+    message = `Latest-Wins Sync selesai: ${processedCount} versi terbaru aktif (${nextPersonnel.length} Personel, ${nextRegulations.length} Regulasi)${ignoreSuffix}.`;
+    if (flushRes.uploadedCount > 0) {
+      message = `${flushRes.uploadedCount} antrean terenkripsi terkirim & ${message}`;
+    }
     if (failDetails) {
-      message += `\nKendala ${failedFiles.length} file tetap dilewati agar data lain tetap masuk:\n${failDetails}`;
+      message += `\nKendala ${failedFiles.length} file dilewati:\n${failDetails}`;
     }
   }
 
   return {
-    ok: processedCount > 0 || pendingEncryptedFiles.length > 0,
+    ok: processedCount > 0 || pendingEncryptedFiles.length > 0 || flushRes.uploadedCount > 0,
     upToDate: false,
     message,
     downloadedCount: processedCount,
+    ignoredOlderCount,
+    flushedUploadCount: flushRes.uploadedCount,
+    remainingPendingCount: remainingQueue.length,
     totalRemoteFiles: eligibleFiles.length,
-    personnel: merged.personnel,
-    kaporlap: merged.kaporlap,
-    regulations: merged.regulations,
+    personnel: nextPersonnel,
+    kaporlap: nextKaporlap,
+    regulations: nextRegulations,
     reports: allReports,
     pendingEncryptedFiles,
     failedFiles,
     syncedAt: nowIso,
+    uploadedAt: latestUploadedIso,
+    activePersonnelVersionAt: nextPersVerAt || undefined,
+    activeRegulationVersionAt: nextRegVerAt || undefined,
+    syncStatus: finalSyncStatus,
   };
 }
 
 /**
- * Mendekripsi file .lekenc yang tertunda di memori menggunakan passphrase sementara (tanpa pernah menyimpan passphrase).
+ * Mendekripsi file .lekenc versi terbaru yang tertunda di memori menggunakan passphrase sementara
+ * (tanpa pernah menyimpan passphrase) dan menerapkannya dengan aturan Latest-Wins per kategori.
  */
 export async function decryptPendingDriveVaultFiles(params: {
   pendingFiles: PendingEncryptedDriveFile[];
@@ -643,6 +1145,9 @@ export async function decryptPendingDriveVaultFiles(params: {
   personnel: LocalPersonnelRecord[];
   kaporlap: LocalKaporlapRecord[];
   regulations: LocalRegulationDoc[];
+  uploadedAt: string;
+  activePersonnelVersionAt?: string;
+  activeRegulationVersionAt?: string;
   message: string;
 }> {
   const pass = params.passphrase.trim();
@@ -650,48 +1155,91 @@ export async function decryptPendingDriveVaultFiles(params: {
     throw new Error("Masukkan passphrase AES-256-GCM terlebih dahulu.");
   }
 
-  const parsed = await inspectAndClassifyDriveFiles({
-    files: params.pendingFiles.map((p) => p.file),
-    passphrase: pass,
-    enableImageAiVision: false,
-  });
-
-  const merged = mergeClassifiedIntoExisting({
-    existingPersonnel: params.existingPersonnel,
-    existingKaporlap: params.existingKaporlap,
-    existingRegulations: params.existingRegulations,
-    incomingPersonnel: parsed.personnel,
-    incomingKaporlap: parsed.kaporlap,
-    incomingRegulations: parsed.regulations,
-  });
-
   const nowIso = new Date().toISOString();
-  await saveSnapshotToLocalDB({
-    personnel: merged.personnel,
-    kaporlap: merged.kaporlap,
-    regulations: merged.regulations,
-    revision: Date.now(),
-    syncedAt: nowIso,
-    lastUpdatedBy: "Dekripsi Brankas Auto-Sync (.lekenc)",
+  const localMeta = (await loadLocalHubState()).meta;
+  let nextPersonnel = params.existingPersonnel;
+  let nextKaporlap = params.existingKaporlap;
+  let nextRegulations = params.existingRegulations;
+  let nextPersVerAt = localMeta?.activePersonnelVersionAt || "";
+  let nextRegVerAt = localMeta?.activeRegulationVersionAt || "";
+
+  // Urutkan agar jika ada lebih dari 1 vault, yang paling baru menang (Latest-Wins)
+  const sortedPending = [...params.pendingFiles].sort((a, b) => {
+    const diff = getRemoteTimeMs(a.remoteMeta) - getRemoteTimeMs(b.remoteMeta);
+    if (diff !== 0) return diff;
+    return String(a.remoteMeta.name).localeCompare(String(b.remoteMeta.name));
   });
 
   const manifest = await loadDriveFileManifest();
-  for (const item of params.pendingFiles) {
+
+  for (const item of sortedPending) {
+    const parsed = await inspectAndClassifyDriveFiles({
+      files: [item.file],
+      passphrase: pass,
+      enableImageAiVision: false,
+    });
+
+    const itemTimeIso = getRemoteTimeIso(item.remoteMeta) || nowIso;
+
+    if (parsed.personnel.length > 0 || item.categoryHint === "personel") {
+      if (parsed.personnel.length > 0) {
+        nextPersonnel = parsed.personnel.map((p) => ({
+          ...p,
+          uploadedAt: p.uploadedAt || itemTimeIso,
+        }));
+      }
+      if (parsed.kaporlap.length > 0) {
+        nextKaporlap = parsed.kaporlap;
+      }
+      nextPersVerAt = pickNewestIso([nextPersVerAt, itemTimeIso]) || itemTimeIso;
+    }
+
+    if (parsed.regulations.length > 0 || item.categoryHint === "regulasi") {
+      if (parsed.regulations.length > 0) {
+        nextRegulations = parsed.regulations.map((r) => ({
+          ...r,
+          uploadedAt: r.uploadedAt || itemTimeIso,
+        }));
+      }
+      nextRegVerAt = pickNewestIso([nextRegVerAt, itemTimeIso]) || itemTimeIso;
+    }
+
     manifest[item.remoteMeta.id] = {
       id: item.remoteMeta.id,
       name: item.remoteMeta.name,
       mimeType: item.remoteMeta.mimeType,
       modifiedTime: item.remoteMeta.modifiedTime,
+      uploadedAt: itemTimeIso,
       lastSyncedAt: nowIso,
-      classification: "vault",
+      classification: item.categoryHint,
     };
   }
+
+  const latestUploadedIso =
+    pickNewestIso([nextPersVerAt, nextRegVerAt, localMeta?.uploadedAt, nowIso]) || nowIso;
+
+  await saveSnapshotToLocalDB({
+    personnel: nextPersonnel,
+    kaporlap: nextKaporlap,
+    regulations: nextRegulations,
+    revision: Date.now(),
+    syncedAt: nowIso,
+    uploadedAt: latestUploadedIso,
+    activePersonnelVersionAt: nextPersVerAt || undefined,
+    activeRegulationVersionAt: nextRegVerAt || undefined,
+    syncStatus: "synced",
+    lastUpdatedBy: "Dekripsi Latest-Wins (.lekenc)",
+  });
+
   await saveDriveFileManifest(manifest);
 
   return {
-    personnel: merged.personnel,
-    kaporlap: merged.kaporlap,
-    regulations: merged.regulations,
-    message: `Brankas .lekenc terdekripsi di memori: ${merged.personnel.length} Personel, ${merged.regulations.length} Regulasi.`,
+    personnel: nextPersonnel,
+    kaporlap: nextKaporlap,
+    regulations: nextRegulations,
+    uploadedAt: latestUploadedIso,
+    activePersonnelVersionAt: nextPersVerAt || undefined,
+    activeRegulationVersionAt: nextRegVerAt || undefined,
+    message: `Brankas .lekenc versi terbaru terdekripsi (Latest-Wins): ${nextPersonnel.length} Personel, ${nextRegulations.length} Regulasi.`,
   };
 }

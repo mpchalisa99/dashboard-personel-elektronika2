@@ -3299,6 +3299,58 @@ app.get("/api/drive-bridge/list", async (req, res) => {
   }
 });
 
+app.post("/api/drive-bridge/upload", async (req, res) => {
+  try {
+    const rawUrl = String(req.body?.url || req.query.url || "").trim();
+    const parsed = isAllowedGoogleBridgeUrl(rawUrl);
+    if (!parsed) {
+      return res.status(400).json({ ok: false, error: "URL Jembatan Apps Script tidak valid atau tidak diizinkan." });
+    }
+
+    const payload = req.body?.payload;
+    if (!payload || typeof payload !== "object" || !payload.name || !payload.base64) {
+      return res.status(400).json({ ok: false, error: "Payload upload terenkripsi tidak lengkap." });
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45000);
+    const upstream = await fetch(parsed.toString(), {
+      method: "POST",
+      redirect: "follow",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "text/plain;charset=utf-8",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+    clearTimeout(timer);
+
+    const text = await upstream.text();
+    if (!upstream.ok) {
+      return res.status(upstream.status).json({
+        ok: false,
+        error: `Apps Script upload mengembalikan status ${upstream.status}.`,
+      });
+    }
+
+    try {
+      const json = JSON.parse(text);
+      return res.json(json);
+    } catch {
+      return res.status(502).json({
+        ok: false,
+        error: "Respons POST dari Apps Script bukan JSON valid (pastikan doPost sudah di-deploy ulang dengan akses 'Anyone').",
+      });
+    }
+  } catch (err: any) {
+    return res.status(502).json({
+      ok: false,
+      error: err?.name === "AbortError" ? "Timeout saat mengunggah berkas terenkripsi ke Apps Script." : "Gagal mengunggah berkas terenkripsi ke Apps Script.",
+    });
+  }
+});
+
 // Serve frontend with Vite in dev, static files in prod
 async function startServer() {
   try {

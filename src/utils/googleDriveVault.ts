@@ -65,7 +65,24 @@ async function deriveKeyFromPassphrase(passphrase: string, salt: Uint8Array): Pr
   );
 }
 
-export async function encryptVaultPackage(payload: Record<string, any>, passphrase: string): Promise<Blob> {
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    parts.push(String.fromCharCode(...Array.from(slice)));
+  }
+  return btoa(parts.join(""));
+}
+
+export async function encryptVaultPackageToBytes(
+  payload: Record<string, any>,
+  passphrase: string
+): Promise<Uint8Array> {
+  const cleanPass = passphrase.trim();
+  if (!cleanPass) {
+    throw new Error("Passphrase AES-256-GCM wajib diisi.");
+  }
   const jsonStr = JSON.stringify(payload);
   const enc = new TextEncoder();
   const encoded = enc.encode(jsonStr);
@@ -73,7 +90,7 @@ export async function encryptVaultPackage(payload: Record<string, any>, passphra
   const salt = window.crypto.getRandomValues(new Uint8Array(16));
   const iv = window.crypto.getRandomValues(new Uint8Array(12));
 
-  const key = await deriveKeyFromPassphrase(passphrase, salt);
+  const key = await deriveKeyFromPassphrase(cleanPass, salt);
   const ciphertext = await window.crypto.subtle.encrypt(
     {
       name: "AES-GCM",
@@ -87,8 +104,23 @@ export async function encryptVaultPackage(payload: Record<string, any>, passphra
   combined.set(salt, 0);
   combined.set(iv, salt.byteLength);
   combined.set(new Uint8Array(ciphertext), salt.byteLength + iv.byteLength);
+  return combined;
+}
 
-  return new Blob([combined], { type: "application/octet-stream" });
+export async function encryptVaultPackage(payload: Record<string, any>, passphrase: string): Promise<Blob> {
+  const combined = await encryptVaultPackageToBytes(payload, passphrase);
+  return new Blob([combined as unknown as BlobPart], { type: "application/octet-stream" });
+}
+
+export async function encryptVaultPackageToBase64(
+  payload: Record<string, any>,
+  passphrase: string
+): Promise<{ base64: string; byteLength: number }> {
+  const combined = await encryptVaultPackageToBytes(payload, passphrase);
+  return {
+    base64: uint8ArrayToBase64(combined),
+    byteLength: combined.byteLength,
+  };
 }
 
 export async function decryptVaultPackage(arrayBuffer: ArrayBuffer, passphrase: string): Promise<Record<string, any>> {

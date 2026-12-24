@@ -125,7 +125,7 @@ function findHeaderAndSubheader(matrix: any[][]): {
   return { headerIdx: bestHeaderIdx, subHeaderIdx, dataStartIdx };
 }
 
-function parseExcelMatrixWithSubheaders(sheet: XLSX.WorkSheet): {
+export function parseExcelMatrixWithSubheaders(sheet: XLSX.WorkSheet): {
   headers: string[];
   rows: Record<string, any>[];
 } {
@@ -435,10 +435,25 @@ export async function inspectAndClassifyDriveFiles(params: {
       const buf = await file.arrayBuffer();
       const payload = await decryptVaultPackage(buf, pass);
       const cols = payload.collections || {};
-      const persList = normalizePersonnelList(
-        (cols.personnel || cols.master_perwira_records || cols.master_bata_records || []) as Record<string, any>[],
-        { sourceLabel: file.name }
-      ) as LocalPersonnelRecord[];
+      const payloadUploadedAt = String(
+        payload.uploadedAt ||
+          payload.exportedAt ||
+          payload.meta?.uploadedAt ||
+          payload.meta?.lastSyncedAt ||
+          (file.lastModified ? new Date(file.lastModified).toISOString() : new Date().toISOString())
+      );
+
+      const rawPersList = (cols.personnel ||
+        cols.master_perwira ||
+        cols.master_perwira_records ||
+        cols.master_bata_records ||
+        []) as Record<string, any>[];
+      const persList = (
+        normalizePersonnelList(rawPersList, { sourceLabel: file.name }) as LocalPersonnelRecord[]
+      ).map((p) => ({
+        ...p,
+        uploadedAt: p.uploadedAt || payloadUploadedAt,
+      }));
       mergePersonnel(persList, file.name);
 
       const kapList = (cols.kaporlap || []) as LocalKaporlapRecord[];
@@ -447,7 +462,10 @@ export async function inspectAndClassifyDriveFiles(params: {
         if (key) kaporlapMap.set(key, k);
       }
 
-      const regList = (cols.regulations || []) as LocalRegulationDoc[];
+      const regList = ((cols.regulations || []) as LocalRegulationDoc[]).map((r) => ({
+        ...r,
+        uploadedAt: r.uploadedAt || payloadUploadedAt,
+      }));
       for (const r of regList) {
         if (r?.id) regMap.set(r.id, r);
       }

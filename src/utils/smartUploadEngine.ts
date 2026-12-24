@@ -2,6 +2,7 @@ import * as XLSX from "xlsx";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { extractDocxText } from "./smartMultiFormatReader";
+import { parseExcelMatrixWithSubheaders } from "./driveSmartClassifier";
 import type {
   LocalKaporlapRecord,
   LocalPersonnelRecord,
@@ -147,37 +148,7 @@ function sheetToSmartRows(sheet: XLSX.WorkSheet): {
   headers: string[];
   rows: Record<string, any>[];
 } {
-  const matrix = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: "" });
-  if (!matrix || matrix.length === 0) return { headers: [], rows: [] };
-
-  const headerIdx = findHeaderRowIndex(matrix);
-  const rawHeaderRow = matrix[headerIdx] || [];
-  const headers: string[] = [];
-  const seenHeaders = new Map<string, number>();
-
-  rawHeaderRow.forEach((cell: any, colIdx: number) => {
-    let base = String(cell ?? "").replace(/\s+/g, " ").trim();
-    if (!base) base = `KOLOM_${colIdx + 1}`;
-    const count = seenHeaders.get(base) || 0;
-    seenHeaders.set(base, count + 1);
-    headers.push(count > 0 ? `${base}_${count + 1}` : base);
-  });
-
-  const rows: Record<string, any>[] = [];
-  for (let r = headerIdx + 1; r < matrix.length; r++) {
-    const arr = matrix[r];
-    if (!Array.isArray(arr)) continue;
-    let hasValue = false;
-    const obj: Record<string, any> = {};
-    for (let c = 0; c < headers.length; c++) {
-      const val = arr[c] ?? "";
-      if (val !== "" && val !== null && val !== undefined) hasValue = true;
-      obj[headers[c]] = val;
-    }
-    if (hasValue) rows.push(obj);
-  }
-
-  return { headers, rows };
+  return parseExcelMatrixWithSubheaders(sheet);
 }
 
 function fileToDataUrl(file: File): Promise<string> {
