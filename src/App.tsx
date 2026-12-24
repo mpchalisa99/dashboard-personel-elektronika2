@@ -29,6 +29,7 @@ import {
   LocalPersonnelRecord,
   LocalRegulationDoc,
   PersonnelCategory,
+  appendLocalAuditEntry,
   clearLocalRegulationsDB,
   enqueueOutboxMutation,
   formatIndonesianTimestamp,
@@ -43,6 +44,12 @@ import {
   saveSnapshotToLocalDB,
   touchLocalCheckTimestamp,
 } from "./utils/localHubDb";
+import {
+  mergeNormalizedPersonnel,
+  normalizeNrp,
+  normalizePersonnelList,
+} from "./utils/personnelNormalizer";
+import type { SmartBatchCommitPayload } from "./components/SmartAutoUploadPanel";
 import {
   clearRegulationsInFirestore,
   deleteKaporlapFromFirestore,
@@ -194,12 +201,12 @@ export default function App() {
   const [showUpdateChooser, setShowUpdateChooser] = useState<boolean>(false);
   const [showUpdateDataModal, setShowUpdateDataModal] = useState<boolean>(false);
   const [updateDataInitialSection, setUpdateDataInitialSection] = useState<
-    "upload" | "single" | "backup"
+    "smart" | "upload" | "single" | "backup"
   >("upload");
   const [showUpdateRegulasiModal, setShowUpdateRegulasiModal] = useState<boolean>(false);
-  const [pendingUpdateTarget, setPendingUpdateTarget] = useState<"data" | "regulasi" | null>(
-    null
-  );
+  const [pendingUpdateTarget, setPendingUpdateTarget] = useState<
+    "smart" | "data" | "regulasi" | null
+  >(null);
   const [searchScrollNonce, setSearchScrollNonce] = useState<number>(0);
 
   const revisionRef = useRef<number>(0);
@@ -226,8 +233,11 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const openUpdateTarget = useCallback((target: "data" | "regulasi") => {
-    if (target === "data") {
+  const openUpdateTarget = useCallback((target: "smart" | "data" | "regulasi") => {
+    if (target === "smart") {
+      setUpdateDataInitialSection("smart");
+      setShowUpdateDataModal(true);
+    } else if (target === "data") {
       setUpdateDataInitialSection("upload");
       setShowUpdateDataModal(true);
     } else {
@@ -236,7 +246,7 @@ export default function App() {
   }, []);
 
   const handleSelectUpdateTarget = useCallback(
-    (target: "data" | "regulasi") => {
+    (target: "smart" | "data" | "regulasi") => {
       setShowUpdateChooser(false);
       if (kasubdis.isUnlocked) {
         openUpdateTarget(target);
@@ -464,8 +474,11 @@ export default function App() {
           }
           setLoading(false);
         } else {
-          setData(mockPersonnelData);
-          await saveLocalPersonnel(mockPersonnelData);
+          const normalizedMock = normalizePersonnelList(mockPersonnelData, {
+            sourceLabel: "Master Bawaan",
+          }) as LocalPersonnelRecord[];
+          setData(normalizedMock);
+          await saveLocalPersonnel(normalizedMock);
           setLoading(false);
         }
       }
@@ -560,31 +573,42 @@ export default function App() {
         return { ok: false, error: "Akses Administrator belum dibuka." };
       }
 
-      // Perbarui IndexedDB lokal lebih dulu agar langsung terasa cepat
-      const now = new Date().toISOString();
+      // Perbarui IndexedDB lokal lebih dulu dengan Coalesce Non-Destructive (Master Perwira/Bata saling melengkapi)
       const map = new Map<string, LocalPersonnelRecord>();
       let addedCount = 0;
       let updatedCount = 0;
       for (const p of data) {
         const cat = p.kategori || inferPersonnelCategory(p.PANGKAT);
         if (params.mode === "replace" && cat === params.category) continue;
-        map.set(p.NRP, p);
+        map.set(normalizeNrp(p.NRP), p);
       }
       for (const rec of params.records) {
-        const existing = map.get(rec.NRP);
+        const nrpKey = normalizeNrp(rec.NRP);
+        if (!nrpKey) continue;
+        const existing = map.get(nrpKey);
         if (existing) updatedCount += 1;
         else addedCount += 1;
-        map.set(rec.NRP, {
-          ...(existing || {}),
-          ...rec,
-          kategori: params.category,
-          updatedAt: now,
+        const merged = mergeNormalizedPersonnel(existing, rec, {
+          categoryHint: params.category,
+          sourceLabel: params.sourceFileName || `Master ${params.category}`,
           updatedBy: "Administrator",
         });
+        if (merged) {
+          map.set(nrpKey, merged as LocalPersonnelRecord);
+        }
       }
       const nextLocal = Array.from(map.values());
       setData(nextLocal);
       await saveLocalPersonnel(nextLocal);
+
+      const auditEntry = await appendLocalAuditEntry({
+        category: "Data",
+        targetId: params.category,
+        action: `IMPOR_${params.mode.toUpperCase()}`,
+        summary: `Impor ${params.sourceFileName || params.category}: +${addedCount} baru, ${updatedCount} diperbarui`,
+        actor: "Administrator",
+      });
+      setAuditLog((prev) => [auditEntry, ...prev].slice(0, 200));
 
       const pushRes = await pushAllPersonnelToFirestore(nextLocal, "Administrator");
       if (!pushRes.ok) {
@@ -600,7 +624,7 @@ export default function App() {
         );
         return {
           ok: true,
-          summary: `Tersimpan di Mode Lokal Aman (IndexedDB: ${params.records.length} baris, Kaporlap terjaga) & masuk antrean lokal untuk sinkronisasi Firestore.`,
+          summary: `Tersimpan di Mode Lokal Aman (IndexedDB: +${addedCount} baru, ${updatedCount} merge aman, Kaporlap terjaga) & masuk antrean lokal untuk sinkronisasi Firestore.`,
         };
       }
 
@@ -617,6 +641,174 @@ export default function App() {
       };
     },
     [data, kasubdis.isUnlocked]
+  );
+
+  const handleApplySmartBatch = useCallback(
+    async (payload: SmartBatchCommitPayload) => {
+      if (!kasubdis.isUnlocked) {
+        return { ok: false, error: "Buka akses Administrator terlebih dahulu." };
+      }
+      if (!payload.batches || payload.batches.length === 0) {
+        return { ok: false, error: "Tidak ada batch siap simpan." };
+      }
+
+      const replaceCategories = new Set<PersonnelCategory>();
+      let replaceKaporlap = false;
+      let replaceRegs = false;
+      if (payload.mode === "replace") {
+        for (const b of payload.batches) {
+          if (b.category === "perwira" || b.category === "bintara" || b.category === "tamtama") {
+            replaceCategories.add(b.category);
+          } else if (b.category === "kaporlap") {
+            replaceKaporlap = true;
+          } else if (b.category === "regulasi") {
+            replaceRegs = true;
+          }
+        }
+      }
+
+      // 1. Gabung Personel secara non-destructive (Coalesce by NRP)
+      const pMap = new Map<string, LocalPersonnelRecord>();
+      for (const p of data) {
+        const cat = p.kategori || inferPersonnelCategory(p.PANGKAT);
+        if (replaceCategories.has(cat)) continue;
+        pMap.set(normalizeNrp(p.NRP), p);
+      }
+
+      let persAdded = 0;
+      let persUpdated = 0;
+      let hasPersonnelBatch = false;
+
+      // 2. Gabung Kaporlap
+      const kMap = new Map<string, LocalKaporlapRecord>();
+      if (!replaceKaporlap) {
+        for (const k of kaporlapList) kMap.set(normalizeNrp(k.nrp), k);
+      }
+      let kapCount = 0;
+      let hasKaporlapBatch = false;
+
+      // 3. Gabung Regulasi
+      const rMap = new Map<string, LocalRegulationDoc>();
+      if (!replaceRegs) {
+        for (const r of regulations) rMap.set(r.id, r);
+      }
+      let regCount = 0;
+      let hasRegBatch = false;
+
+      for (const batch of payload.batches) {
+        if (batch.personnelRecords.length > 0) {
+          hasPersonnelBatch = true;
+          const catHint = batch.category as PersonnelCategory;
+          for (const rec of batch.personnelRecords) {
+            const nrpKey = normalizeNrp(rec.NRP);
+            if (!nrpKey) continue;
+            const prev = pMap.get(nrpKey);
+            if (prev) persUpdated++;
+            else persAdded++;
+            const merged = mergeNormalizedPersonnel(prev, rec, {
+              categoryHint: catHint,
+              sourceLabel: batch.sourceLabel,
+              updatedBy: "Administrator",
+            });
+            if (merged) {
+              pMap.set(nrpKey, merged as LocalPersonnelRecord);
+            }
+          }
+        }
+        if (batch.kaporlapRecords.length > 0) {
+          hasKaporlapBatch = true;
+          for (const k of batch.kaporlapRecords) {
+            const nrpKey = normalizeNrp(k.nrp);
+            if (!nrpKey) continue;
+            kMap.set(nrpKey, k);
+            kapCount++;
+          }
+        }
+        if (batch.regulationDocs.length > 0) {
+          hasRegBatch = true;
+          for (const reg of batch.regulationDocs) {
+            if (!reg?.id) continue;
+            rMap.set(reg.id, reg);
+            regCount++;
+          }
+        }
+      }
+
+      const nextPersonnel = hasPersonnelBatch ? Array.from(pMap.values()) : data;
+      const nextKaporlap = hasKaporlapBatch ? Array.from(kMap.values()) : kaporlapList;
+      const nextRegs = hasRegBatch
+        ? Array.from(rMap.values()).sort((a, b) =>
+            String(b.effectiveDate || b.tanggalTerbit || "").localeCompare(
+              String(a.effectiveDate || a.tanggalTerbit || "")
+            )
+          )
+        : regulations;
+
+      if (hasPersonnelBatch) {
+        setData(nextPersonnel);
+        await saveLocalPersonnel(nextPersonnel);
+      }
+      if (hasKaporlapBatch) {
+        setKaporlapList(nextKaporlap);
+        await saveLocalKaporlap(nextKaporlap);
+      }
+      if (hasRegBatch) {
+        setRegulations(nextRegs);
+        await saveLocalRegulations(nextRegs);
+      }
+
+      const summaryParts: string[] = [];
+      if (hasPersonnelBatch) summaryParts.push(`Personel (+${persAdded} baru, ${persUpdated} merge)`);
+      if (hasKaporlapBatch) summaryParts.push(`Kaporlap (${kapCount} data)`);
+      if (hasRegBatch) summaryParts.push(`Regulasi (${regCount} dokumen)`);
+      const summaryText = `Smart Auto-Upload (${payload.batches.length} sumber): ${summaryParts.join(", ") || "Selesai"}`;
+
+      const auditEntry = await appendLocalAuditEntry({
+        category: hasPersonnelBatch ? "Data" : hasKaporlapBatch ? "Kaporlap" : "Regulasi",
+        targetId: `smart-batch-${Date.now()}`,
+        action: "SMART_AUTO_UPLOAD",
+        summary: summaryText,
+        actor: "Administrator",
+      });
+      setAuditLog((prev) => [auditEntry, ...prev].slice(0, 200));
+
+      const fsRes = await restoreBackupToFirestore({
+        mode: "replace",
+        personnel: nextPersonnel,
+        kaporlap: nextKaporlap,
+        regulations: nextRegs,
+      });
+
+      if (!fsRes.ok) {
+        await enqueueOutboxMutation({
+          op: "restore_backup",
+          body: { mode: "merge", source: "smart_auto_upload" },
+          summary: summaryText,
+        });
+        setPendingOutboxCount(await getOutboxCount());
+        setLastCheckedAt(await touchLocalCheckTimestamp(nextPersonnel.length));
+        setSyncStatus(
+          typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "local_fallback"
+        );
+        return {
+          ok: true,
+          summary: `${summaryText} · Tersimpan di Mode Lokal Aman (IndexedDB) & masuk antrean sinkronisasi.`,
+        };
+      }
+
+      if (fsRes.meta) {
+        setHubRevision(fsRes.meta.revision);
+        setLastSyncedAt(fsRes.meta.syncedAt);
+        setLastCheckedAt(fsRes.meta.syncedAt);
+        await touchLocalCheckTimestamp(nextPersonnel.length, fsRes.meta.syncedAt);
+      }
+      setSyncStatus("synced");
+      return {
+        ok: true,
+        summary: `${summaryText} · Tersimpan di IndexedDB & tersinkron ke Firestore.`,
+      };
+    },
+    [kasubdis.isUnlocked, data, kaporlapList, regulations]
   );
 
   const handleSaveSinglePersonnel = useCallback(
@@ -874,11 +1066,21 @@ export default function App() {
       let finalPersonnel = data;
       if (pkg.personnel.length > 0 || mode === "replace") {
         if (mode === "replace") {
-          finalPersonnel = pkg.personnel;
+          finalPersonnel = normalizePersonnelList(pkg.personnel, {
+            sourceLabel: "Restore Backup",
+          }) as LocalPersonnelRecord[];
         } else {
           const map = new Map<string, LocalPersonnelRecord>();
-          for (const p of data) map.set(p.NRP, p);
-          for (const p of pkg.personnel) map.set(p.NRP, p);
+          for (const p of data) map.set(normalizeNrp(p.NRP), p);
+          for (const p of pkg.personnel) {
+            const key = normalizeNrp(p.NRP);
+            if (!key) continue;
+            const merged = mergeNormalizedPersonnel(map.get(key), p, {
+              sourceLabel: "Restore Backup",
+              updatedBy: "Administrator",
+            });
+            if (merged) map.set(key, merged as LocalPersonnelRecord);
+          }
           finalPersonnel = Array.from(map.values());
         }
         setData(finalPersonnel);
@@ -1364,6 +1566,7 @@ export default function App() {
                 externalSearchMode={globalSearchMode}
                 hideSearchBar={true}
                 resultsScrollNonce={searchScrollNonce}
+                isAdminUnlocked={kasubdis.isUnlocked}
               />
             </div>
 
@@ -1413,6 +1616,7 @@ export default function App() {
         isOpen={showUpdateChooser}
         isUnlocked={kasubdis.isUnlocked}
         onClose={() => setShowUpdateChooser(false)}
+        onSelectSmartUpload={() => handleSelectUpdateTarget("smart")}
         onSelectData={() => handleSelectUpdateTarget("data")}
         onSelectRegulasi={() => handleSelectUpdateTarget("regulasi")}
       />
@@ -1429,11 +1633,13 @@ export default function App() {
         expiresAt={kasubdis.expiresAt}
         auditLog={auditLog}
         redirectLabel={
-          pendingUpdateTarget === "data"
-            ? "Update Data / Backup"
-            : pendingUpdateTarget === "regulasi"
-              ? "Update Regulasi"
-              : null
+          pendingUpdateTarget === "smart"
+            ? "Smart Auto-Upload (Satu Inputan)"
+            : pendingUpdateTarget === "data"
+              ? "Update Data / Backup"
+              : pendingUpdateTarget === "regulasi"
+                ? "Update Regulasi"
+                : null
         }
         onUnlockSuccess={handleKasubdisUnlockSuccess}
         onUnlock={kasubdis.unlock}
@@ -1448,12 +1654,14 @@ export default function App() {
         isUnlocked={kasubdis.isUnlocked}
         onRequestUnlock={() => {
           setShowUpdateDataModal(false);
-          setPendingUpdateTarget("data");
+          setPendingUpdateTarget(updateDataInitialSection === "smart" ? "smart" : "data");
           setShowKasubdisModal(true);
         }}
         currentPersonnel={data}
         currentKaporlap={kaporlapList}
+        currentRegulations={regulations}
         currentRegulationsCount={regulations.length}
+        onApplySmartBatch={handleApplySmartBatch}
         onApplyImport={handleApplyPersonnelImport}
         onSaveSinglePersonnel={handleSaveSinglePersonnel}
         onBuildBackup={handleBuildBackup}

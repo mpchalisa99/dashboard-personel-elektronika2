@@ -1,5 +1,10 @@
 import * as XLSX from "xlsx";
 import type { Personnel } from "../mockData";
+import {
+  normalizePersonnelList,
+  normalizePersonnelRecord,
+  type PersonnelSourceMeta,
+} from "./personnelNormalizer";
 
 export type PersonnelCategory = "perwira" | "bintara" | "tamtama";
 export type RegulationType =
@@ -14,6 +19,7 @@ export interface LocalPersonnelRecord extends Personnel {
   kategori?: PersonnelCategory;
   updatedAt?: string;
   updatedBy?: string;
+  _SOURCE_META?: PersonnelSourceMeta;
 }
 
 export interface LocalKaporlapRecord {
@@ -350,7 +356,18 @@ export async function loadLocalHubState(): Promise<{
         )
       );
 
-    return { personnel, kaporlap, regulations: cleanRegulations, auditLog, outbox, meta };
+    const normalizedPersonnel = normalizePersonnelList(personnel, {
+      sourceLabel: "IndexedDB Lokal",
+    }) as LocalPersonnelRecord[];
+
+    return {
+      personnel: normalizedPersonnel,
+      kaporlap,
+      regulations: cleanRegulations,
+      auditLog,
+      outbox,
+      meta,
+    };
   } catch {
     let fallbackMeta: LocalHubMeta | null = null;
     try {
@@ -371,18 +388,42 @@ export async function loadLocalHubState(): Promise<{
 }
 
 export async function saveLocalPersonnel(records: LocalPersonnelRecord[]): Promise<void> {
+  const normalized = normalizePersonnelList(records);
   try {
     const db = await openDB();
     const tx = db.transaction("personnel", "readwrite");
     const store = tx.objectStore("personnel");
     store.clear();
-    for (const p of records) {
+    for (const p of normalized) {
       if (p?.NRP) store.put({ ...p, NRP: String(p.NRP).trim() });
     }
     await txDone(tx);
   } catch {
     // ignore
   }
+}
+
+export async function appendLocalAuditEntry(
+  entry: Omit<LocalAuditEntry, "id" | "timestamp"> & { id?: string; timestamp?: string }
+): Promise<LocalAuditEntry> {
+  const fullEntry: LocalAuditEntry = {
+    id: entry.id || `aud-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: entry.timestamp || new Date().toISOString(),
+    category: entry.category,
+    targetId: entry.targetId,
+    action: entry.action,
+    summary: entry.summary,
+    actor: entry.actor || "Administrator",
+  };
+  try {
+    const db = await openDB();
+    const tx = db.transaction("audit_log", "readwrite");
+    tx.objectStore("audit_log").put(fullEntry);
+    await txDone(tx);
+  } catch {
+    // ignore
+  }
+  return fullEntry;
 }
 
 export async function saveLocalKaporlap(records: LocalKaporlapRecord[]): Promise<void> {
@@ -559,51 +600,17 @@ export async function getOutboxCount(): Promise<number> {
 
 export function normalizeUploadedPersonnelRow(
   raw: Record<string, any>,
-  category: PersonnelCategory
+  category: PersonnelCategory,
+  sourceLabel?: string
 ): LocalPersonnelRecord | null {
-  const upper: Record<string, any> = {};
-  for (const [k, v] of Object.entries(raw || {})) {
-    const key = k.toUpperCase().trim().replace(/\s+/g, "_");
-    upper[key] = typeof v === "string" ? v.trim() : v;
-  }
-
-  const nrpRaw =
-    upper.NRP ??
-    upper["N_R_P"] ??
-    upper.NO_NRP ??
-    upper.NIP ??
-    "";
-  const nrp = String(nrpRaw).replace(/\.0$/, "").trim();
-  const nama = String(upper.NAMA ?? upper.NAMA_LENGKAP ?? upper.NAME ?? "").trim();
-  if (!nrp || !nama) return null;
-
-  const pangkat = String(upper.PANGKAT ?? upper.PKT ?? upper.RANK ?? "").trim();
-  const tahunRaw = Number(upper.TAHUN_LULUS ?? upper.LETING ?? upper.TAHUN ?? 0) || 0;
-  const sumberMasuk = String(upper.SUMBER_PA ?? upper.SUMBER_MASUK ?? upper.SUMBER ?? "").trim();
-
+  const normalized = normalizePersonnelRecord(raw, {
+    categoryHint: category,
+    sourceLabel: sourceLabel || `Unggah Manual (${category})`,
+    requireName: true,
+  });
+  if (!normalized) return null;
   return {
-    NRP: nrp,
-    NAMA: nama,
-    PANGKAT: pangkat,
-    SUB_KORPS: String(upper.SUB_KORPS ?? upper.SUB_KORP ?? upper.PROFESI ?? upper.KORPS ?? "Elektronika").trim(),
-    PROFESI: String(upper.PROFESI ?? upper.SUB_KORPS ?? upper.SUB_KORP ?? "Elektronika").trim(),
-    JABATAN: String(upper.JABATAN ?? upper.JAB ?? "-").trim(),
-    KOTAMA: String(upper.KOTAMA ?? "").trim() || undefined,
-    KOTAS: String(upper.KOTAS ?? "").trim() || undefined,
-    SATUAN: String(upper.SATUAN ?? upper.KESATUAN ?? upper.SATKER ?? "").trim() || undefined,
-    STATUS_DINAS: String(upper.STATUS_DINAS ?? upper.STATUS ?? "Struktural").trim(),
-    TMP_LAHIR: String(upper.TMP_LAHIR ?? upper.TEMPAT_LAHIR ?? "").trim() || undefined,
-    TGL_LAHIR: String(upper.TGL_LAHIR ?? upper.TANGGAL_LAHIR ?? "").trim(),
-    TMT_PANGKAT: String(upper.TMT_PANGKAT ?? upper.TMT_PKT ?? "").trim(),
-    TMT_JABATAN: String(upper.TMT_JABATAN ?? upper.TMT_JAB ?? "").trim() || undefined,
-    TGL_SKEP: String(upper.TGL_SKEP ?? "").trim() || undefined,
-    SUMBER_PA: sumberMasuk,
-    sumber_masuk: sumberMasuk,
-    TAHUN_LULUS: tahunRaw,
-    tahun_lulus: tahunRaw,
-    DIKBANG: String(upper.DIKBANG ?? upper.DIK_MIL ?? "").trim(),
-    PENDIDIKAN: String(upper.PENDIDIKAN ?? upper.DIK_UMUM ?? "").trim(),
-    TGL_PENSIUN: String(upper.TGL_PENSIUN ?? upper.PENSIUN ?? "").trim() || undefined,
+    ...normalized,
     kategori: category,
     updatedAt: new Date().toISOString(),
     updatedBy: "Administrator",
@@ -626,30 +633,35 @@ export async function parsePersonnelUploadFile(
       : Array.isArray(parsed?.data)
       ? parsed.data
       : [];
-    return list
-      .map((row: any) => normalizeUploadedPersonnelRow(row, category))
+    const normalizedRows = list
+      .map((row: any) => normalizeUploadedPersonnelRow(row, category, file.name))
       .filter((r: LocalPersonnelRecord | null): r is LocalPersonnelRecord => r !== null);
+    return normalizePersonnelList(normalizedRows, {
+      categoryHint: category,
+      sourceLabel: file.name,
+    }) as LocalPersonnelRecord[];
   }
 
   // .xlsx / .xls / .csv dibaca langsung di perangkat menggunakan library XLSX
   const arrayBuffer = await file.arrayBuffer();
   const workbook = XLSX.read(arrayBuffer, { type: "array" });
-  const results: LocalPersonnelRecord[] = [];
-  const seen = new Set<string>();
+  const collected: LocalPersonnelRecord[] = [];
 
   for (const sheetName of workbook.SheetNames) {
     const sheet = workbook.Sheets[sheetName];
     if (!sheet) continue;
     const rows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, { defval: "" });
     for (const row of rows) {
-      const normalized = normalizeUploadedPersonnelRow(row, category);
-      if (normalized && !seen.has(normalized.NRP)) {
-        seen.add(normalized.NRP);
-        results.push(normalized);
+      const normalized = normalizeUploadedPersonnelRow(row, category, `${file.name} [${sheetName}]`);
+      if (normalized) {
+        collected.push(normalized);
       }
     }
   }
-  return results;
+  return normalizePersonnelList(collected, {
+    categoryHint: category,
+    sourceLabel: file.name,
+  }) as LocalPersonnelRecord[];
 }
 
 export function downloadBackupJson(pkg: BackupPackageV1) {

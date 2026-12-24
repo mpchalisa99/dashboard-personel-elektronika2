@@ -23,6 +23,7 @@ import {
   OutboxMutation,
   isLegacyOrSeedRegulation,
 } from "./localHubDb";
+import { normalizePersonnelList } from "./personnelNormalizer";
 
 const META_COLLECTION = "diskomlekau_meta";
 const META_DOC_ID = "hub_state";
@@ -61,7 +62,7 @@ export function sanitizeForFirestore<T>(value: T): T {
   if (typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (v === undefined) continue;
+      if (v === undefined || k === "_SOURCE_META") continue;
       out[k] = sanitizeForFirestore(v);
     }
     return out as T;
@@ -246,6 +247,10 @@ export async function pullSnapshotFromFirestore(
       )
     );
 
+    const normalizedPersonnel = normalizePersonnelList(personnel, {
+      sourceLabel: "Firebase Firestore",
+    }) as LocalPersonnelRecord[];
+
     return {
       ok: true,
       initialized: true,
@@ -253,7 +258,7 @@ export async function pullSnapshotFromFirestore(
       revision: meta.revision,
       syncedAt: meta.syncedAt,
       lastUpdatedBy: meta.lastUpdatedBy,
-      personnel,
+      personnel: normalizedPersonnel,
       kaporlap,
       regulations,
     };

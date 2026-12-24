@@ -1,65 +1,33 @@
 import { Personnel } from "../mockData";
 import { calculateBUPAndPensionDate } from "./pensionRules";
+import { getSafeBirthAge, parseFlexibleDate, toLocalDateFromFlexible } from "./personnelNormalizer";
 
-// Helper: Calculate age from birthdate
+// Helper: Calculate age from birthdate (supports ISO, DD/MM/YYYY, DD-MM-YYYY, Excel serial)
 export function calculateAge(birthDateStr: string | null | undefined): number {
-  if (!birthDateStr) return 0;
-  const birth = new Date(birthDateStr);
-  if (isNaN(birth.getTime())) return 0;
-  const today = new Date();
-  let age = today.getFullYear() - birth.getFullYear();
-  const m = today.getMonth() - birth.getMonth();
-  if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) {
-    age--;
-  }
-  return age;
+  const safe = getSafeBirthAge(birthDateStr);
+  return safe.isValid && safe.age !== null ? safe.age : 0;
 }
 
 // Helper: Calculate Masa Dinas Dalam Pangkat (MDDP) in years from TMT_PANGKAT
 export function calculateMDDP(tmtPangkatStr: string | null | undefined): number {
-  if (!tmtPangkatStr) return 0;
-  const tmt = new Date(tmtPangkatStr);
-  if (isNaN(tmt.getTime())) return 0;
+  const tmt = toLocalDateFromFlexible(tmtPangkatStr);
+  if (!tmt) return 0;
   const today = new Date();
-  
-  // Calculate difference in fractional years
-  const diffTime = Math.abs(today.getTime() - tmt.getTime());
+  const diffTime = today.getTime() - tmt.getTime();
+  if (diffTime <= 0) return 0;
   const diffYears = diffTime / (1000 * 60 * 60 * 24 * 365.25);
   return parseFloat(diffYears.toFixed(2));
 }
 
 // Helper: Calculate Masa Jabatan / Durasi SKEP in years dynamically (real-time: Tanggal Saat Ini - Tanggal SKEP)
 export function calculateMasaJabatan(tmtJabatanStr: string | null | undefined, fallbackTmtPangkat?: string | null | undefined): number {
-  const dateStr = tmtJabatanStr || fallbackTmtPangkat;
-  if (!dateStr) return 0;
-  
-  let targetDate: Date | null = null;
-  const s = String(dateStr).trim();
-  
-  if (s.includes("-")) {
-    const parts = s.split("-");
-    if (parts[0].length === 4) {
-      targetDate = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
-    } else if (parts.length >= 3 && parts[2].length === 4) {
-      targetDate = new Date(parseInt(parts[2], 10), parseInt(parts[1], 10) - 1, parseInt(parts[0], 10));
-    }
-  } else if (s.includes("/")) {
-    const parts = s.split("/");
-    if (parts.length >= 3 && parts[2].length === 4) {
-      targetDate = new Date(parseInt(parts[2], 10), parseInt(parts[1], 10) - 1, parseInt(parts[0], 10));
-    }
-  }
-  
-  if (!targetDate || isNaN(targetDate.getTime())) {
-    targetDate = new Date(s);
-  }
-  
-  if (isNaN(targetDate.getTime())) return 0;
-  
+  const targetDate = toLocalDateFromFlexible(tmtJabatanStr) || toLocalDateFromFlexible(fallbackTmtPangkat);
+  if (!targetDate) return 0;
+
   const today = new Date();
   const diffTime = today.getTime() - targetDate.getTime();
   if (diffTime <= 0) return 0;
-  
+
   const diffYears = diffTime / (1000 * 60 * 60 * 24 * 365.25);
   return parseFloat(diffYears.toFixed(1));
 }
@@ -323,12 +291,18 @@ export function checkUKPBataEligibility(person: Personnel): EligibilityReport {
   if (!isMddpValid) isEligible = false;
 
   // Verifikasi Berkas Administrasi: Tempat, Tanggal Lahir (TTL) & Usia
-  const ttlBata = [person.TEMPAT_LAHIR || person.TMP_LAHIR, person.TGL_LAHIR].filter(Boolean).join(", ");
-  const currentAgeBata = calculateAge(person.TGL_LAHIR);
+  const birthPlaceBata = person.TEMPAT_LAHIR || person.TMP_LAHIR || "";
+  const parsedTglBata = parseFlexibleDate(person.TGL_LAHIR);
+  const ttlBata = [birthPlaceBata, parsedTglBata || person.TGL_LAHIR].filter(Boolean).join(", ");
+  const ageInfoBata = getSafeBirthAge(person.TGL_LAHIR);
   checklist.push({
     label: "Kelengkapan Berkas Tempat, Tanggal Lahir (TTL) & Usia",
-    status: person.TGL_LAHIR && currentAgeBata > 0 ? "pass" : "warning",
-    value: ttlBata ? `${ttlBata} (${currentAgeBata > 0 ? `${currentAgeBata} Thn` : "Perlu Verifikasi"})` : (person.TGL_LAHIR ? `${person.TGL_LAHIR} (${currentAgeBata} Thn)` : "Belum Terdata"),
+    status: ageInfoBata.isValid && Boolean(birthPlaceBata) ? "pass" : "warning",
+    value: ageInfoBata.isValid
+      ? `${ttlBata} (${ageInfoBata.shortLabel})`
+      : ttlBata
+        ? `${ttlBata} (Data Tgl Lahir tidak valid)`
+        : "- (Data sumber kosong)",
     required: "Data Tempat, Tanggal Lahir & Usia Terverifikasi Valid"
   });
 
@@ -593,9 +567,12 @@ export function checkDikbangumEligibility(person: Personnel): DikbangumReport {
   // Retirement Age (BUP) berdasarkan SE/23/VIII/2025 & UU No 3 Tahun 2025
   const bupResult = calculateBUPAndPensionDate(person.TGL_LAHIR, person.PANGKAT);
   const retirementAge = bupResult.bupAge || 58;
-  const yearsToRetire = person.TGL_PENSIUN
-    ? Math.max(0, (new Date(person.TGL_PENSIUN).getTime() - Date.now()) / (365.25 * 24 * 3600 * 1000))
-    : Math.max(0, retirementAge - age);
+  const pensiunDateObj = toLocalDateFromFlexible(person.TGL_PENSIUN || bupResult.tglPensiun);
+  const yearsToRetire = pensiunDateObj
+    ? Math.max(0, (pensiunDateObj.getTime() - Date.now()) / (365.25 * 24 * 3600 * 1000))
+    : age > 0
+      ? Math.max(0, retirementAge - age)
+      : 0;
   const ttlDikum = person.TEMPAT_LAHIR || person.TMP_LAHIR ? `${person.TEMPAT_LAHIR || person.TMP_LAHIR}, ` : "";
 
   // LEMHANNAS
@@ -1519,12 +1496,12 @@ export function calculateUKPEligibilityDetails(
 
   let computedDate = "";
   if (tmtPangkat) {
-    const tmtDate = new Date(tmtPangkat);
-    if (!isNaN(tmtDate.getTime())) {
+    const tmtDate = toLocalDateFromFlexible(tmtPangkat);
+    if (tmtDate) {
       const eligibleDate = new Date(tmtDate);
       eligibleDate.setFullYear(tmtDate.getFullYear() + Math.floor(mddpReq));
       eligibleDate.setMonth(tmtDate.getMonth() + Math.round((mddpReq % 1) * 12));
-      computedDate = eligibleDate.toISOString().split("T")[0];
+      computedDate = `${eligibleDate.getFullYear()}-${String(eligibleDate.getMonth() + 1).padStart(2, "0")}-${String(eligibleDate.getDate()).padStart(2, "0")}`;
     }
   }
 
@@ -1707,26 +1684,35 @@ export function checkGeneralUKPEligibility(person: Personnel): EligibilityReport
     }
   }
 
-  if (person.TGL_PENSIUN) {
-    const pensiunDate = new Date(person.TGL_PENSIUN);
+  const effectivePensiunIso = parseFlexibleDate(person.TGL_PENSIUN);
+  if (effectivePensiunIso) {
+    const pensiunDate = toLocalDateFromFlexible(effectivePensiunIso);
     const now = new Date();
-    const remainsActive = pensiunDate > now;
-    checklist.push({
-      label: "Status Dinas Aktif",
-      status: remainsActive ? "pass" : "fail",
-      value: person.TGL_PENSIUN,
-      required: "Aktif sebelum TMT Pensiun"
-    });
-    if (!remainsActive) isEligible = false;
+    if (pensiunDate) {
+      const remainsActive = pensiunDate > now;
+      checklist.push({
+        label: "Status Dinas Aktif",
+        status: remainsActive ? "pass" : "fail",
+        value: effectivePensiunIso,
+        required: "Aktif sebelum TMT Pensiun"
+      });
+      if (!remainsActive) isEligible = false;
+    }
   }
 
   // Verifikasi Berkas Administrasi: Tempat, Tanggal Lahir (TTL) & Usia
-  const ttlUkp = [person.TEMPAT_LAHIR || person.TMP_LAHIR, person.TGL_LAHIR].filter(Boolean).join(", ");
-  const currentAgeUkp = calculateAge(person.TGL_LAHIR);
+  const birthPlaceUkp = person.TEMPAT_LAHIR || person.TMP_LAHIR || "";
+  const parsedTglUkp = parseFlexibleDate(person.TGL_LAHIR);
+  const ttlUkp = [birthPlaceUkp, parsedTglUkp || person.TGL_LAHIR].filter(Boolean).join(", ");
+  const ageInfoUkp = getSafeBirthAge(person.TGL_LAHIR);
   checklist.push({
     label: "Kelengkapan Berkas Tempat, Tanggal Lahir (TTL) & Usia",
-    status: person.TGL_LAHIR && currentAgeUkp > 0 ? "pass" : "warning",
-    value: ttlUkp ? `${ttlUkp} (${currentAgeUkp > 0 ? `${currentAgeUkp} Thn` : "Perlu Verifikasi"})` : (person.TGL_LAHIR ? `${person.TGL_LAHIR} (${currentAgeUkp} Thn)` : "Belum Terdata"),
+    status: ageInfoUkp.isValid && Boolean(birthPlaceUkp) ? "pass" : "warning",
+    value: ageInfoUkp.isValid
+      ? `${ttlUkp} (${ageInfoUkp.shortLabel})`
+      : ttlUkp
+        ? `${ttlUkp} (Data Tgl Lahir tidak valid)`
+        : "- (Data sumber kosong)",
     required: "Data Tempat, Tanggal Lahir & Usia Terverifikasi Valid"
   });
 

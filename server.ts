@@ -2971,6 +2971,132 @@ ${stats.sampleRows}`;
   }
 });
 
+// Smart Auto-Upload AI Classifier (Hanya menerima header + maksimal 10 sampel baris / cuplikan regulasi)
+app.post("/api/smart-upload/classify", async (req, res) => {
+  try {
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (rawItems.length === 0) {
+      return res.json({ ok: true, classifications: [] });
+    }
+
+    const sanitizedItems = rawItems.slice(0, 12).map((item: any, idx: number) => ({
+      id: String(item?.id || `item_${idx}`),
+      sourceName: String(item?.sourceName || "file").slice(0, 120),
+      sheetName: item?.sheetName ? String(item.sheetName).slice(0, 80) : undefined,
+      headers: Array.isArray(item?.headers)
+        ? item.headers.slice(0, 60).map((h: any) => String(h || "").slice(0, 60))
+        : [],
+      sampleRows: Array.isArray(item?.sampleRows)
+        ? item.sampleRows.slice(0, 10).map((row: any) => {
+            if (!row || typeof row !== "object") return {};
+            const trimmed: Record<string, string> = {};
+            for (const [k, v] of Object.entries(row).slice(0, 40)) {
+              trimmed[String(k).slice(0, 50)] = String(v ?? "").slice(0, 120);
+            }
+            return trimmed;
+          })
+        : [],
+      textSnippet: item?.textSnippet ? String(item.textSnippet).slice(0, 3000) : undefined,
+    }));
+
+    if (!process.env.GEMINI_API_KEY) {
+      return res.json({ ok: false, fallback: true, reason: "GEMINI_API_KEY tidak tersedia", classifications: [] });
+    }
+
+    const schema = {
+      type: "object",
+      properties: {
+        classifications: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              category: {
+                type: "string",
+                enum: ["perwira", "bintara", "tamtama", "kaporlap", "regulasi", "unknown"],
+              },
+              confidence: { type: "number" },
+              columnMappings: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    sourceColumn: { type: "string" },
+                    targetField: { type: "string" },
+                  },
+                  required: ["sourceColumn", "targetField"],
+                },
+              },
+              regulationMeta: {
+                type: "object",
+                properties: {
+                  jenis: {
+                    type: "string",
+                    enum: ["Peraturan", "Keputusan", "Surat Edaran", "Instruksi", "Juknis/Jukmin"],
+                  },
+                  nomorDokumen: { type: "string" },
+                  judul: { type: "string" },
+                  tanggalTerbit: { type: "string" },
+                  ringkasan: { type: "string" },
+                },
+              },
+            },
+            required: ["id", "category", "confidence"],
+          },
+        },
+      },
+      required: ["classifications"],
+    };
+
+    const promptText = `Analisis metadata berkas/sheet berikut untuk Sistem Informasi Personel Korps Elektronika (Lek) TNI AU.
+Tugas Anda:
+1. Tentukan kategori setiap item: "perwira" (Pati/Kolonel/Letkol/Mayor/Kapten/Lettu/Letda), "bintara" (Peltu/Pelda/Serma/Serka/Sertu/Serda), "tamtama" (Kopka/Koptu/Kopda/Praka/Pratu/Prada), "kaporlap" (ukuran seragam/sepatu/topi/PDL/PDH), "regulasi" (Peraturan/Keputusan/SE/Instruksi/Juknis/UU), atau "unknown".
+2. Untuk tabel personel, petakan kolom sumber non-standar ke targetField baku berikut bila cocok:
+   NRP, NAMA, PANGKAT, SUB_KORPS, PROFESI, JABATAN, SATUAN, KOTAMA, KOTAS, STATUS_DINAS, TMP_LAHIR, TGL_LAHIR, TTL, TMT_PANGKAT, TMT_JABATAN, TGL_SKEP, PENDIDIKAN, DIKBANG, SUMBER_PA, TAHUN_LULUS, TGL_PENSIUN, UKP_ELIGIBLE_DATE.
+3. Untuk tabel kaporlap, petakan ke: nrp, nama, pangkat, subKorps, satuan, kotama, ukuranBajuHuruf, ukuranKemejaNomor, ukuranCelana, ukuranSepatuPdl, ukuranSepatuPdh, lingkarKepala, qtyPdlSet, qtyPdhSet, catatan.
+4. Jika kategori adalah "regulasi", isi regulationMeta (jenis, nomorDokumen, judul, tanggalTerbit format YYYY-MM-DD bila ada, dan ringkasan singkat Bahasa Indonesia).
+
+Data item:
+${JSON.stringify(sanitizedItems)}`;
+
+    const ai = getAiClient();
+    const interaction: any = await Promise.race([
+      ai.interactions.create({
+        model: "gemini-helium",
+        input: promptText,
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema,
+        },
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("AI schema classify timeout")), 10000)
+      ),
+    ]);
+
+    const rawOut = typeof interaction?.output_text === "string" ? interaction.output_text : "";
+    if (!rawOut.trim()) {
+      return res.json({ ok: false, fallback: true, classifications: [] });
+    }
+
+    const parsed = JSON.parse(rawOut);
+    return res.json({
+      ok: true,
+      classifications: Array.isArray(parsed?.classifications) ? parsed.classifications : [],
+    });
+  } catch (err: any) {
+    console.warn("[SmartUpload Classify] Fallback lokal aktif:", err?.message || err);
+    return res.json({
+      ok: false,
+      fallback: true,
+      classifications: [],
+    });
+  }
+});
+
 // Serve frontend with Vite in dev, static files in prod
 async function startServer() {
   try {

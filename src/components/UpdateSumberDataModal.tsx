@@ -11,11 +11,13 @@ import {
   Layers,
   Trash2,
   RefreshCw,
+  Sparkles,
 } from "lucide-react";
 import {
   BackupPackageV1,
   LocalKaporlapRecord,
   LocalPersonnelRecord,
+  LocalRegulationDoc,
   PersonnelCategory,
   downloadBackupJson,
   formatSyncError,
@@ -23,16 +25,21 @@ import {
   parsePersonnelUploadFile,
   purgePwaCachesAndServiceWorker,
 } from "../utils/localHubDb";
+import SmartAutoUploadPanel, { type SmartBatchCommitPayload } from "./SmartAutoUploadPanel";
 
 interface UpdateSumberDataModalProps {
   isOpen: boolean;
-  initialSection?: "upload" | "single" | "backup";
+  initialSection?: "smart" | "upload" | "single" | "backup";
   onClose: () => void;
   isUnlocked: boolean;
   onRequestUnlock: () => void;
   currentPersonnel: LocalPersonnelRecord[];
   currentKaporlap: LocalKaporlapRecord[];
+  currentRegulations?: LocalRegulationDoc[];
   currentRegulationsCount?: number;
+  onApplySmartBatch?: (
+    payload: SmartBatchCommitPayload
+  ) => Promise<{ ok: boolean; summary?: string; error?: string }>;
   onApplyImport: (params: {
     category: PersonnelCategory;
     mode: "merge" | "replace";
@@ -67,7 +74,9 @@ export default function UpdateSumberDataModal({
   onRequestUnlock,
   currentPersonnel,
   currentKaporlap,
+  currentRegulations = [],
   currentRegulationsCount = 0,
+  onApplySmartBatch,
   onApplyImport,
   onSaveSinglePersonnel,
   onBuildBackup,
@@ -75,7 +84,7 @@ export default function UpdateSumberDataModal({
   onClearRegulations,
   onResetLocalCache,
 }: UpdateSumberDataModalProps) {
-  const [section, setSection] = useState<"upload" | "single" | "backup">(initialSection);
+  const [section, setSection] = useState<"smart" | "upload" | "single" | "backup">(initialSection);
 
   useEffect(() => {
     if (isOpen) {
@@ -271,18 +280,33 @@ export default function UpdateSumberDataModal({
         {/* Sub-tab */}
         <div className="flex flex-wrap gap-2 px-5 pt-4">
           <button
+            id="tab-smart-auto-upload"
+            type="button"
+            onClick={() => {
+              setSection("smart");
+              setResultMsg(null);
+              setParseError(null);
+            }}
+            className={`min-h-[50px] flex-1 min-w-[165px] rounded-xl text-[13.5px] sm:text-[14px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer px-3 ${
+              section === "smart" ? "bg-sky-600 text-white" : "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+            }`}
+          >
+            <Sparkles className="w-4 h-4 shrink-0" />
+            <span>Smart Auto-Upload</span>
+          </button>
+          <button
             type="button"
             onClick={() => {
               setSection("upload");
               setResultMsg(null);
               setParseError(null);
             }}
-            className={`min-h-[52px] flex-1 min-w-[140px] rounded-xl text-[14px] sm:text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer px-3 ${
+            className={`min-h-[50px] flex-1 min-w-[125px] rounded-xl text-[13.5px] sm:text-[14px] font-bold flex items-center justify-center gap-1.5 cursor-pointer px-3 ${
               section === "upload" ? "bg-sky-600 text-white" : "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
             }`}
           >
             <Upload className="w-4 h-4 shrink-0" />
-            <span>Impor File</span>
+            <span>Impor Manual</span>
           </button>
           <button
             type="button"
@@ -291,7 +315,7 @@ export default function UpdateSumberDataModal({
               setResultMsg(null);
               setParseError(null);
             }}
-            className={`min-h-[52px] flex-1 min-w-[140px] rounded-xl text-[14px] sm:text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer px-3 ${
+            className={`min-h-[50px] flex-1 min-w-[130px] rounded-xl text-[13.5px] sm:text-[14px] font-bold flex items-center justify-center gap-1.5 cursor-pointer px-3 ${
               section === "single" ? "bg-sky-600 text-white" : "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
             }`}
           >
@@ -305,7 +329,7 @@ export default function UpdateSumberDataModal({
               setResultMsg(null);
               setParseError(null);
             }}
-            className={`min-h-[52px] flex-1 min-w-[140px] rounded-xl text-[14px] sm:text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer px-3 ${
+            className={`min-h-[50px] flex-1 min-w-[135px] rounded-xl text-[13.5px] sm:text-[14px] font-bold flex items-center justify-center gap-1.5 cursor-pointer px-3 ${
               section === "backup" ? "bg-sky-600 text-white" : "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
             }`}
           >
@@ -353,7 +377,19 @@ export default function UpdateSumberDataModal({
             </div>
           )}
 
-          {section === "upload" ? (
+          {section === "smart" ? (
+            <SmartAutoUploadPanel
+              isUnlocked={isUnlocked}
+              onRequestUnlock={onRequestUnlock}
+              currentPersonnel={currentPersonnel}
+              currentKaporlap={currentKaporlap}
+              currentRegulations={currentRegulations}
+              onCommitSmartBatch={
+                onApplySmartBatch ||
+                (async () => ({ ok: false, error: "Handler Smart Auto-Upload belum terhubung." }))
+              }
+            />
+          ) : section === "upload" ? (
             <div className="space-y-4">
               {/* 1. Pilih Kategori */}
               <div className="space-y-2">

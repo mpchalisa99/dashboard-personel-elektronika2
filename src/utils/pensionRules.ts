@@ -28,35 +28,70 @@ export function calculateBUPAndPensionDate(
   let month = 1;
   let day = 1;
 
+  const MONTH_MAP: Record<string, number> = {
+    jan: 1, januari: 1, january: 1,
+    feb: 2, februari: 2, pebruari: 2, february: 2,
+    mar: 3, maret: 3, march: 3,
+    apr: 4, april: 4,
+    mei: 5, may: 5,
+    jun: 6, juni: 6, june: 6,
+    jul: 7, juli: 7, july: 7,
+    agt: 8, ags: 8, agu: 8, agustus: 8, aug: 8, august: 8,
+    sep: 9, sept: 9, september: 9,
+    okt: 10, oktober: 10, oct: 10, october: 10,
+    nop: 11, nov: 11, november: 11,
+    des: 12, desember: 12, dec: 12, december: 12,
+  };
+
   const s = String(cleanTglLahir).trim();
-  if (s.includes("-")) {
-    const parts = s.split("-");
-    if (parts[0].length === 4) {
-      birthYear = parseInt(parts[0], 10);
-      month = parseInt(parts[1], 10) || 1;
-      day = parseInt(parts[2], 10) || 1;
-    } else if (parts.length >= 3 && parts[2].length === 4) {
-      birthYear = parseInt(parts[2], 10);
-      month = parseInt(parts[1], 10) || 1;
-      day = parseInt(parts[0], 10) || 1;
+  if (/^\d{4,6}(\.\d+)?$/.test(s)) {
+    const serial = Number(s);
+    if (serial >= 1000 && serial <= 90000) {
+      const utc = new Date(Math.round((serial - 25569) * 86400 * 1000));
+      if (!isNaN(utc.getTime())) {
+        birthYear = utc.getUTCFullYear();
+        month = utc.getUTCMonth() + 1;
+        day = utc.getUTCDate();
+      }
     }
-  } else if (s.includes("/")) {
-    const parts = s.split("/");
-    if (parts.length >= 3 && parts[2].length === 4) {
-      birthYear = parseInt(parts[2], 10);
-      month = parseInt(parts[1], 10) || 1;
-      day = parseInt(parts[0], 10) || 1;
+  } else if (/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}/.test(s)) {
+    const m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(s);
+    if (m) {
+      birthYear = parseInt(m[1], 10);
+      month = parseInt(m[2], 10) || 1;
+      day = parseInt(m[3], 10) || 1;
+    }
+  } else if (/^\d{1,2}[-/.]\d{1,2}[-/.]\d{4}/.test(s)) {
+    const m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/.exec(s);
+    if (m) {
+      const p1 = parseInt(m[1], 10);
+      const p2 = parseInt(m[2], 10);
+      birthYear = parseInt(m[3], 10);
+      if (p2 > 12 && p1 <= 12) {
+        month = p1;
+        day = p2;
+      } else {
+        day = p1;
+        month = p2;
+      }
     }
   } else {
-    const parsed = new Date(s);
-    if (!isNaN(parsed.getTime())) {
-      birthYear = parsed.getFullYear();
-      month = parsed.getMonth() + 1;
-      day = parsed.getDate();
+    const textDmy = /^(\d{1,2})[\s\-./]+([a-zA-Z]+)[\s\-.,/]+(\d{4})$/.exec(s);
+    if (textDmy && MONTH_MAP[textDmy[2].toLowerCase()]) {
+      day = parseInt(textDmy[1], 10) || 1;
+      month = MONTH_MAP[textDmy[2].toLowerCase()];
+      birthYear = parseInt(textDmy[3], 10);
+    } else {
+      const parsed = new Date(s);
+      if (!isNaN(parsed.getTime())) {
+        birthYear = parsed.getFullYear();
+        month = parsed.getMonth() + 1;
+        day = parsed.getDate();
+      }
     }
   }
 
-  if (!birthYear || isNaN(birthYear)) {
+  if (!birthYear || isNaN(birthYear) || birthYear < 1920 || birthYear > 2100) {
     return { tglPensiun: "", bupAge: 0, keteranganBUP: "" };
   }
 

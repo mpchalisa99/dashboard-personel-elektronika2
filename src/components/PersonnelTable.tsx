@@ -61,6 +61,11 @@ import {
   isLulusanSeskoTNI,
   isLulusanLemhannas
 } from "../utils/criteriaChecker";
+import {
+  formatIndonesianDateDisplay,
+  getSafeBirthAge,
+  type NormalizedPersonnel,
+} from "../utils/personnelNormalizer";
 
 interface PersonnelTableProps {
   data: Personnel[];
@@ -71,6 +76,7 @@ interface PersonnelTableProps {
   externalSearchMode?: "name" | "nrp";
   hideSearchBar?: boolean;
   resultsScrollNonce?: number;
+  isAdminUnlocked?: boolean;
 }
 
 type FilterType = 
@@ -114,6 +120,7 @@ export default function PersonnelTable({
   externalSearchMode,
   hideSearchBar = false,
   resultsScrollNonce = 0,
+  isAdminUnlocked = false,
 }: PersonnelTableProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchInputMode, setSearchInputMode] = useState<"nama" | "nrp">("nama");
@@ -248,20 +255,28 @@ export default function PersonnelTable({
     }
   }, [selectedPersonNrp, data, selectedCheckerTab]);
 
-  // Function to format date cleanly
-  const formatDate = (dateStr: string) => {
-    if (!dateStr) return "-";
-    try {
-      const d = new Date(dateStr);
-      if (isNaN(d.getTime())) return dateStr;
-      return d.toLocaleDateString("id-ID", {
-        day: "2-digit",
-        month: "2-digit",
-        year: "numeric",
+  const [showAdminDebug, setShowAdminDebug] = useState(false);
+
+  // Admin debug trace pada console saat memilih personel terverifikasi
+  useEffect(() => {
+    if (!isAdminUnlocked || !selectedPersonNrp) return;
+    const p = data.find((item) => item.NRP === selectedPersonNrp) as NormalizedPersonnel | undefined;
+    if (p) {
+      console.debug(`[Admin Debug][NRP ${p.NRP}]`, {
+        nama: p.NAMA,
+        tmpLahir: p.TEMPAT_LAHIR || p.TMP_LAHIR || "(kosong)",
+        tglLahir: p.TGL_LAHIR || "(kosong)",
+        tmtPangkat: p.TMT_PANGKAT || "(kosong)",
+        tmtJabatan: p.TMT_JABATAN || p.TGL_SKEP || "(kosong)",
+        pendidikan: p.PENDIDIKAN || "(kosong)",
+        sourceMeta: p._SOURCE_META || null,
       });
-    } catch {
-      return dateStr;
     }
+  }, [isAdminUnlocked, selectedPersonNrp, data]);
+
+  // Function to format date cleanly (mendukung ISO, DD/MM/YYYY, DD-MM-YYYY, & serial Excel)
+  const formatDate = (dateStr?: string | null) => {
+    return formatIndonesianDateDisplay(dateStr);
   };
 
   // Pagination & Sorting state
@@ -3623,7 +3638,13 @@ export default function PersonnelTable({
                           </div>
                           <div className="flex justify-between items-center text-[9px] text-zinc-400">
                             <span>
-                              <span className="text-zinc-500 font-bold">TTL:</span> {p.TEMPAT_LAHIR || p.TMP_LAHIR ? `${p.TEMPAT_LAHIR || p.TMP_LAHIR}, ` : ""}{formatDate(p.TGL_LAHIR)} ({calculateAge(p.TGL_LAHIR)} Thn)
+                              <span className="text-zinc-500 font-bold">TTL:</span>{" "}
+                              {p.TEMPAT_LAHIR || p.TMP_LAHIR ? `${p.TEMPAT_LAHIR || p.TMP_LAHIR}, ` : ""}
+                              {formatDate(p.TGL_LAHIR)}{" "}
+                              {(() => {
+                                const ageInfo = getSafeBirthAge(p.TGL_LAHIR);
+                                return ageInfo.isValid ? `(${ageInfo.shortLabel})` : "(Data sumber kosong)";
+                              })()}
                             </span>
                           </div>
                         </div>
@@ -3716,9 +3737,25 @@ export default function PersonnelTable({
                   <div className="pt-2 border-t border-zinc-800/80 space-y-1 text-xs">
                     <div className="flex items-start gap-1">
                       <span className="text-zinc-500 font-bold shrink-0 text-[11px]">Tempat, Tgl Lahir:</span>
-                      <span className="text-amber-300 font-bold leading-tight break-words text-[11px]">
-                        {selectedPerson.TEMPAT_LAHIR || selectedPerson.TMP_LAHIR ? `${selectedPerson.TEMPAT_LAHIR || selectedPerson.TMP_LAHIR}, ` : ""}{formatDate(selectedPerson.TGL_LAHIR)} ({calculateAge(selectedPerson.TGL_LAHIR)} Thn)
-                      </span>
+                      {(() => {
+                        const ageInfo = getSafeBirthAge(selectedPerson.TGL_LAHIR);
+                        const tmp = selectedPerson.TEMPAT_LAHIR || selectedPerson.TMP_LAHIR || "";
+                        const tglText = formatDate(selectedPerson.TGL_LAHIR);
+                        const hasAny = Boolean(tmp) || tglText !== "-";
+                        return (
+                          <span className="text-amber-300 font-bold leading-tight break-words text-[11px]">
+                            {hasAny ? (
+                              <>
+                                {tmp ? `${tmp}${tglText !== "-" ? ", " : ""}` : ""}
+                                {tglText !== "-" ? tglText : ""}
+                                {ageInfo.isValid ? ` (${ageInfo.shortLabel})` : " (Data sumber kosong)"}
+                              </>
+                            ) : (
+                              "- (Data sumber kosong)"
+                            )}
+                          </span>
+                        );
+                      })()}
                     </div>
                     <div className="flex items-start gap-1">
                       <span className="text-zinc-500 font-bold shrink-0 text-[11px]">Jabatan:</span>
@@ -3842,34 +3879,46 @@ export default function PersonnelTable({
                   <div className="flex justify-between items-center py-0.5 border-b border-zinc-850">
                     <span className="text-zinc-500">Tempat Lahir:</span>
                     <span className="text-zinc-200 font-bold text-[10.5px]">
-                      {selectedPerson.TEMPAT_LAHIR || selectedPerson.TMP_LAHIR || "-"}
+                      {selectedPerson.TEMPAT_LAHIR || selectedPerson.TMP_LAHIR || "- (Data sumber kosong)"}
                     </span>
                   </div>
 
                   <div className="flex justify-between items-center py-0.5 border-b border-zinc-850">
                     <span className="text-zinc-500">Tanggal Lahir:</span>
                     <span className="text-amber-300 font-mono font-bold text-[10.5px]">
-                      {formatDate(selectedPerson.TGL_LAHIR)}
+                      {formatDate(selectedPerson.TGL_LAHIR) !== "-" ? formatDate(selectedPerson.TGL_LAHIR) : "- (Data sumber kosong)"}
                     </span>
                   </div>
 
                   <div className="flex justify-between items-start py-0.5 border-b border-zinc-850 gap-1.5">
                     <span className="text-zinc-500 shrink-0">Tempat, Tgl Lahir (TTL):</span>
                     <span className="text-emerald-400 font-bold text-right text-[10.5px] leading-tight">
-                      {selectedPerson.TEMPAT_LAHIR || selectedPerson.TMP_LAHIR ? `${selectedPerson.TEMPAT_LAHIR || selectedPerson.TMP_LAHIR}, ` : ""}{formatDate(selectedPerson.TGL_LAHIR)}
+                      {(() => {
+                        const tmp = selectedPerson.TEMPAT_LAHIR || selectedPerson.TMP_LAHIR || "";
+                        const tgl = formatDate(selectedPerson.TGL_LAHIR);
+                        if (!tmp && tgl === "-") return "- (Data sumber kosong)";
+                        return [tmp, tgl !== "-" ? tgl : ""].filter(Boolean).join(", ");
+                      })()}
                     </span>
                   </div>
 
                   <div className="flex justify-between py-0.5 border-b border-zinc-850">
                     <span className="text-zinc-500">Usia Saat Ini:</span>
-                    <span className="text-zinc-300 font-mono text-[10.5px]">{calculateAge(selectedPerson.TGL_LAHIR)} Tahun</span>
+                    {(() => {
+                      const ageInfo = getSafeBirthAge(selectedPerson.TGL_LAHIR);
+                      return ageInfo.isValid ? (
+                        <span className="text-zinc-300 font-mono text-[10.5px]">{ageInfo.label}</span>
+                      ) : (
+                        <span className="text-amber-400 font-mono text-[10px]">- ({ageInfo.warning || "Data sumber kosong"})</span>
+                      );
+                    })()}
                   </div>
                   <div className="flex justify-between py-0.5 border-b border-zinc-850">
                     <span className="text-zinc-500">Estimasi Pensiun:</span>
                     {(() => {
                       const bupInfo = calculateBUPAndPensionDate(selectedPerson.TGL_LAHIR, selectedPerson.PANGKAT);
                       const eff = selectedPerson.TGL_PENSIUN || bupInfo.tglPensiun;
-                      const ket = selectedPerson.KETERANGAN_BUP || bupInfo.keteranganBUP || `BUP ${bupInfo.bupAge} Thn`;
+                      const ket = selectedPerson.KETERANGAN_BUP || bupInfo.keteranganBUP || (bupInfo.bupAge ? `BUP ${bupInfo.bupAge} Thn` : "Data sumber kosong");
                       return (
                         <div className="text-right">
                           <span className="text-amber-400 font-mono font-bold text-[10.5px]">{formatDate(eff)}</span>
@@ -3892,6 +3941,60 @@ export default function PersonnelTable({
                       {selectedPerson.sumber_masuk || selectedPerson.SUMBER_PA || "-"} {selectedPerson.tahun_lulus || selectedPerson.TAHUN_LULUS ? `(${selectedPerson.tahun_lulus || selectedPerson.TAHUN_LULUS})` : ""}
                     </span>
                   </div>
+
+                  {/* Indikator Debug Sumber Kolom Ringkas Khusus Administrator */}
+                  {isAdminUnlocked && (() => {
+                    const meta = (selectedPerson as NormalizedPersonnel)._SOURCE_META;
+                    return (
+                      <div className="pt-2 mt-1 border-t border-zinc-800/80">
+                        <button
+                          type="button"
+                          onClick={() => setShowAdminDebug((prev) => !prev)}
+                          className="w-full flex items-center justify-between px-2 py-1 rounded bg-sky-950/30 border border-sky-500/30 text-[10px] font-bold text-sky-300 hover:bg-sky-950/50 cursor-pointer"
+                        >
+                          <span>Debug Sumber Kolom (NRP {selectedPerson.NRP})</span>
+                          <span>{showAdminDebug ? "Tutup" : "Lihat"}</span>
+                        </button>
+                        {showAdminDebug && (
+                          <div className="mt-1.5 p-2 rounded bg-zinc-900 border border-zinc-800 text-[9.5px] space-y-1 text-zinc-300 font-mono">
+                            <div>
+                              <span className="text-zinc-500 font-bold">Sumber:</span>{" "}
+                              {meta?.sourceLabels?.length ? meta.sourceLabels.join(" + ") : "Database Lokal"}
+                            </div>
+                            <div className="grid grid-cols-1 gap-0.5">
+                              <div>
+                                <span className="text-zinc-500">TMP_LAHIR:</span>{" "}
+                                {meta?.matchedFields?.TMP_LAHIR || (selectedPerson.TMP_LAHIR ? "TMP_LAHIR" : "Data sumber kosong")}
+                              </div>
+                              <div>
+                                <span className="text-zinc-500">TGL_LAHIR:</span>{" "}
+                                {meta?.matchedFields?.TGL_LAHIR || (selectedPerson.TGL_LAHIR ? "TGL_LAHIR" : "Data sumber kosong")}
+                              </div>
+                              <div>
+                                <span className="text-zinc-500">TMT_PANGKAT:</span>{" "}
+                                {meta?.matchedFields?.TMT_PANGKAT || (selectedPerson.TMT_PANGKAT ? "TMT_PANGKAT" : "Data sumber kosong")}
+                              </div>
+                              <div>
+                                <span className="text-zinc-500">TMT_JABATAN:</span>{" "}
+                                {meta?.matchedFields?.TMT_JABATAN || (selectedPerson.TMT_JABATAN || selectedPerson.TGL_SKEP ? "TMT_JABATAN" : "Data sumber kosong")}
+                              </div>
+                              <div>
+                                <span className="text-zinc-500">PENDIDIKAN:</span>{" "}
+                                {meta?.matchedFields?.PENDIDIKAN || (selectedPerson.PENDIDIKAN ? "PENDIDIKAN" : "Data sumber kosong")}
+                              </div>
+                            </div>
+                            {meta?.detectedKeys?.length ? (
+                              <div className="pt-1 border-t border-zinc-800 text-[9px] text-zinc-400 break-words">
+                                <span className="text-zinc-500 font-bold">Key terdeteksi:</span>{" "}
+                                {meta.detectedKeys.slice(0, 18).join(", ")}
+                                {meta.detectedKeys.length > 18 ? ` (+${meta.detectedKeys.length - 18})` : ""}
+                              </div>
+                            ) : null}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -4118,9 +4221,21 @@ export default function PersonnelTable({
                         <div className="pt-2 border-t border-zinc-800/80 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
                           <div className="flex items-center gap-1">
                             <span className="text-zinc-500 font-bold">Tempat, Tgl Lahir (TTL):</span>
-                            <span className="text-amber-300 font-bold">
-                              {selectedPerson.TEMPAT_LAHIR || selectedPerson.TMP_LAHIR ? `${selectedPerson.TEMPAT_LAHIR || selectedPerson.TMP_LAHIR}, ` : ""}{formatDate(selectedPerson.TGL_LAHIR)} ({calculateAge(selectedPerson.TGL_LAHIR)} Thn)
-                            </span>
+                            {(() => {
+                              const ageInfo = getSafeBirthAge(selectedPerson.TGL_LAHIR);
+                              const tmp = selectedPerson.TEMPAT_LAHIR || selectedPerson.TMP_LAHIR || "";
+                              const tglText = formatDate(selectedPerson.TGL_LAHIR);
+                              if (!tmp && tglText === "-") {
+                                return <span className="text-amber-400 font-bold">- (Data sumber kosong)</span>;
+                              }
+                              return (
+                                <span className="text-amber-300 font-bold">
+                                  {tmp ? `${tmp}${tglText !== "-" ? ", " : ""}` : ""}
+                                  {tglText !== "-" ? tglText : ""}
+                                  {ageInfo.isValid ? ` (${ageInfo.shortLabel})` : " (Data sumber kosong)"}
+                                </span>
+                              );
+                            })()}
                           </div>
                           <div className="flex items-center gap-1">
                             <span className="text-zinc-500 font-bold">Jabatan:</span>

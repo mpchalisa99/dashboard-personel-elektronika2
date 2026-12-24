@@ -1,10 +1,11 @@
 import React, { useEffect } from "react";
-import { Upload, FileText, X, Lock, Unlock, ChevronRight } from "lucide-react";
+import { Upload, FileText, X, Lock, Unlock, ChevronRight, Sparkles } from "lucide-react";
 
 interface UpdateHubChooserModalProps {
   isOpen: boolean;
   isUnlocked: boolean;
   onClose: () => void;
+  onSelectSmartUpload?: () => void;
   onSelectData: () => void;
   onSelectRegulasi: () => void;
 }
@@ -13,6 +14,7 @@ export default function UpdateHubChooserModal({
   isOpen,
   isUnlocked,
   onClose,
+  onSelectSmartUpload,
   onSelectData,
   onSelectRegulasi,
 }: UpdateHubChooserModalProps) {
@@ -76,8 +78,35 @@ export default function UpdateHubChooserModal({
           </button>
         </div>
 
-        {/* 2 Pilihan Utama */}
+        {/* Pilihan Utama */}
         <div className="p-4 sm:p-5 space-y-3">
+          {onSelectSmartUpload && (
+            <button
+              id="btn-choose-smart-upload"
+              type="button"
+              onClick={onSelectSmartUpload}
+              className="w-full min-h-[84px] text-left rounded-xl border-2 border-sky-500/60 hover:border-sky-400 bg-sky-950/30 hover:bg-sky-950/50 p-4 flex items-center gap-4 transition-colors cursor-pointer group"
+            >
+              <div className="w-12 h-12 rounded-xl bg-sky-500/20 border border-sky-400/50 text-sky-300 flex items-center justify-center shrink-0">
+                <Sparkles className="w-6 h-6" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[17px] font-extrabold text-white group-hover:text-sky-200 leading-snug">
+                    Smart Auto-Upload (Satu Inputan)
+                  </span>
+                  <span className="px-2 py-0.5 rounded text-[11px] font-extrabold bg-sky-600 text-white">
+                    OTOMATIS
+                  </span>
+                </div>
+                <p className="text-[13.5px] text-zinc-300 leading-snug mt-0.5">
+                  Unggah banyak file (.xlsx, .csv, .json, .pdf, .txt) atau tempel teks sekaligus; otomatis terpilah ke Master Perwira, Bata, Kaporlap &amp; Regulasi.
+                </p>
+              </div>
+              <ChevronRight className="w-5 h-5 text-sky-300 shrink-0" />
+            </button>
+          )}
+
           <button
             id="btn-choose-update-data"
             type="button"
