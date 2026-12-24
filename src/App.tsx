@@ -103,8 +103,9 @@ import SmartAnalyzerPanel from "./components/SmartAnalyzerPanel";
 import { purgeAllLocalCollectionsData } from "./utils/localHubDb";
 import {
   COLLECTIONS,
-  encryptVaultPackageToBase64,
+  encryptWithCryptoJsAes256Cbc,
   getStoredDriveFolderId,
+  type CryptoJsEncryptedPayload,
 } from "./utils/googleDriveVault";
 import {
   syncFromAppsScriptBridge,
@@ -978,67 +979,90 @@ export default function App() {
       });
       setAuditLog((prev) => [auditEntry, ...prev].slice(0, 200));
 
-      // Enkripsi sisi klien AES-256-GCM menjadi paket .lekenc per kategori (passphrase hanya di memori)
+      // Enkripsi sisi klien AES-256-CBC menggunakan CryptoJS dengan IV acak per paket (passphrase hanya di memori)
       interface EncryptedUploadJob {
         category: "personel" | "regulasi";
         replacePrefix: "LEK_MASTER_" | "LEK_REG_";
-        name: string;
-        base64: string;
+        payload: CryptoJsEncryptedPayload;
         recordCount: number;
       }
       const uploadJobs: EncryptedUploadJob[] = [];
 
-      if (hasPersonnelBatch || hasKaporlapBatch) {
-        const personnelPkg = {
-          format: "diskomlekau_vault_lekenc_v1",
-          category: "personel",
-          uploadedAt: nowIso,
-          exportedAt: nowIso,
-          driveFolderId: folderId,
-          collections: {
-            [COLLECTIONS.MASTER_PERWIRA]: nextPersonnel,
-            master_bata_records: nextPersonnel,
-            [COLLECTIONS.KAPORLAP]: nextKaporlap,
-          },
-          meta: {
+      try {
+        if (hasPersonnelBatch || hasKaporlapBatch) {
+          const personnelPkg = {
+            format: "diskomlekau_vault_aes256cbc_v1",
+            category: "personel",
             uploadedAt: nowIso,
-            totalPersonnel: nextPersonnel.length,
-            totalKaporlap: nextKaporlap.length,
-          },
-        };
-        const { base64: base64Pers } = await encryptVaultPackageToBase64(personnelPkg, pass);
-        uploadJobs.push({
-          category: "personel",
-          replacePrefix: "LEK_MASTER_",
-          name: `LEK_MASTER_${compactStamp}.lekenc`,
-          base64: base64Pers,
-          recordCount: nextPersonnel.length,
-        });
-      }
+            exportedAt: nowIso,
+            driveFolderId: folderId,
+            collections: {
+              [COLLECTIONS.MASTER_PERWIRA]: nextPersonnel,
+              master_bata_records: nextPersonnel,
+              [COLLECTIONS.KAPORLAP]: nextKaporlap,
+            },
+            meta: {
+              uploadedAt: nowIso,
+              totalPersonnel: nextPersonnel.length,
+              totalKaporlap: nextKaporlap.length,
+            },
+          };
+          const encryptedPers = encryptWithCryptoJsAes256Cbc({
+            fileName: `LEK_MASTER_${compactStamp}.enc`,
+            mimeType: "application/json",
+            data: personnelPkg,
+            passphrase: pass,
+          });
+          uploadJobs.push({
+            category: "personel",
+            replacePrefix: "LEK_MASTER_",
+            payload: encryptedPers,
+            recordCount: nextPersonnel.length,
+          });
+        }
 
-      if (hasRegBatch) {
-        const regPkg = {
-          format: "diskomlekau_vault_lekenc_v1",
-          category: "regulasi",
-          uploadedAt: nowIso,
-          exportedAt: nowIso,
-          driveFolderId: folderId,
-          collections: {
-            [COLLECTIONS.REGULATIONS]: nextRegs,
-          },
-          meta: {
+        if (hasRegBatch) {
+          const regPkg = {
+            format: "diskomlekau_vault_aes256cbc_v1",
+            category: "regulasi",
             uploadedAt: nowIso,
-            totalRegulations: nextRegs.length,
-          },
-        };
-        const { base64: base64Reg } = await encryptVaultPackageToBase64(regPkg, pass);
-        uploadJobs.push({
-          category: "regulasi",
-          replacePrefix: "LEK_REG_",
-          name: `LEK_REG_${compactStamp}.lekenc`,
-          base64: base64Reg,
-          recordCount: nextRegs.length,
+            exportedAt: nowIso,
+            driveFolderId: folderId,
+            collections: {
+              [COLLECTIONS.REGULATIONS]: nextRegs,
+            },
+            meta: {
+              uploadedAt: nowIso,
+              totalRegulations: nextRegs.length,
+            },
+          };
+          const encryptedReg = encryptWithCryptoJsAes256Cbc({
+            fileName: `LEK_REG_${compactStamp}.enc`,
+            mimeType: "application/json",
+            data: regPkg,
+            passphrase: pass,
+          });
+          uploadJobs.push({
+            category: "regulasi",
+            replacePrefix: "LEK_REG_",
+            payload: encryptedReg,
+            recordCount: nextRegs.length,
+          });
+        }
+      } catch (encErr: any) {
+        const errMsg =
+          encErr instanceof Error
+            ? encErr.message
+            : "Proses enkripsi CryptoJS AES-256-CBC gagal.";
+        console.error("[Satu Pintu Encryption Error]", encErr);
+        setSyncNotice({
+          type: "warning",
+          text: `Upload dibatalkan — ${errMsg}`,
         });
+        return {
+          ok: false,
+          error: errMsg,
+        };
       }
 
       const online = typeof navigator !== "undefined" ? navigator.onLine : true;
@@ -1055,33 +1079,35 @@ export default function App() {
             body: {
               category: job.category,
               replacePrefix: job.replacePrefix,
-              name: job.name,
-              mimeType: "application/octet-stream",
-              base64: job.base64,
+              fileName: job.payload.fileName,
+              mimeType: job.payload.mimeType,
+              iv: job.payload.iv,
+              encryptedData: job.payload.encryptedData,
               uploadedAt: nowIso,
               syncStatus: "pending_upload",
               recordCount: job.recordCount,
               folderId,
             },
-            summary: `Upload terenkripsi ${job.name} (${job.recordCount} entitas)`,
+            summary: `Upload terenkripsi ${job.payload.fileName} (${job.recordCount} entitas)`,
           });
-          queuedNames.push(job.name);
+          queuedNames.push(job.payload.fileName);
           continue;
         }
 
         const upRes = await uploadEncryptedPackageToAppsScript({
           folderId,
           payload: {
-            name: job.name,
-            mimeType: "application/octet-stream",
-            base64: job.base64,
+            fileName: job.payload.fileName,
+            mimeType: job.payload.mimeType,
+            iv: job.payload.iv,
+            encryptedData: job.payload.encryptedData,
             replacePrefix: job.replacePrefix,
+            folderId,
           },
         });
 
         if (upRes.ok) {
-          uploadedNames.push(job.name);
-          // Bersihkan manifest entri lama dengan prefix sama agar Latest-Wins tetap sinkron
+          uploadedNames.push(job.payload.fileName);
           for (const [mId, mRec] of Object.entries(manifest)) {
             if (String(mRec?.name || "").startsWith(job.replacePrefix)) {
               delete manifest[mId];
@@ -1090,8 +1116,8 @@ export default function App() {
           if (upRes.fileId) {
             manifest[upRes.fileId] = {
               id: upRes.fileId,
-              name: upRes.name || job.name,
-              mimeType: "application/octet-stream",
+              name: upRes.name || job.payload.fileName,
+              mimeType: job.payload.mimeType,
               modifiedTime: upRes.modifiedTime || nowIso,
               uploadedAt: nowIso,
               lastSyncedAt: nowIso,
@@ -1099,22 +1125,25 @@ export default function App() {
             };
           }
         } else {
+          const reason = upRes.reason || "Server Apps Script gagal menyimpan file terenkripsi.";
+          console.error(`[Satu Pintu Upload Error] ${job.payload.fileName}:`, reason);
           await enqueueDriveUploadOutbox({
             body: {
               category: job.category,
               replacePrefix: job.replacePrefix,
-              name: job.name,
-              mimeType: "application/octet-stream",
-              base64: job.base64,
+              fileName: job.payload.fileName,
+              mimeType: job.payload.mimeType,
+              iv: job.payload.iv,
+              encryptedData: job.payload.encryptedData,
               uploadedAt: nowIso,
               syncStatus: "pending_upload",
               recordCount: job.recordCount,
               folderId,
             },
-            summary: `Antre ulang ${job.name} (${job.recordCount} entitas)`,
+            summary: `Antre ulang ${job.payload.fileName} (${job.recordCount} entitas)`,
           });
-          queuedNames.push(job.name);
-          if (upRes.reason) uploadErrors.push(upRes.reason);
+          queuedNames.push(job.payload.fileName);
+          uploadErrors.push(`${job.payload.fileName}: ${reason}`);
         }
       }
 
@@ -1124,6 +1153,26 @@ export default function App() {
 
       const outboxCnt = await getOutboxCount();
       setPendingOutboxCount(outboxCnt);
+
+      if (uploadErrors.length > 0) {
+        const errorText = uploadErrors.join(" | ");
+        await updateHubMetaFields({
+          uploadedAt: nowIso,
+          lastCheckedAt: nowIso,
+          syncStatus: "pending_upload",
+        });
+        setLastCheckedAt(nowIso);
+        setSyncStatus("pending_upload");
+        setSyncDetail(`Upload Drive Gagal (${outboxCnt} antrean)`);
+        setSyncNotice({
+          type: "warning",
+          text: `Data lokal tersimpan di IndexedDB, namun unggah ke Google Drive GAGAL: ${errorText}`,
+        });
+        return {
+          ok: false,
+          error: `Data tersimpan di IndexedDB (${summaryText}), tetapi unggah ke Google Drive GAGAL: ${errorText}`,
+        };
+      }
 
       if (queuedNames.length > 0 || outboxCnt > 0) {
         await updateHubMetaFields({
@@ -1140,9 +1189,7 @@ export default function App() {
         });
         return {
           ok: true,
-          summary: `${summaryText} · Tersimpan di IndexedDB dengan status pending_upload (${queuedNames.join(", ")})${
-            uploadErrors.length > 0 ? ` · Catatan: ${uploadErrors[0]}` : " — otomatis dikirim saat online."
-          }`,
+          summary: `${summaryText} · Perangkat offline — tersimpan di IndexedDB dengan status pending_upload (${queuedNames.join(", ")}) dan akan dikirim otomatis saat online.`,
         };
       }
 
@@ -1158,11 +1205,11 @@ export default function App() {
       setSyncDetail("Versi Terbaru Aktif (Sync OK)");
       setSyncNotice({
         type: "success",
-        text: `${summaryText} · Paket terenkripsi AES-256-GCM (${uploadedNames.join(", ")}) berhasil diunggah ke Google Drive.`,
+        text: `${summaryText} · Paket terenkripsi AES-256-CBC (${uploadedNames.join(", ")}) berhasil diunggah ke Google Drive.`,
       });
       return {
         ok: true,
-        summary: `${summaryText} · Terenkripsi AES-256-GCM (${uploadedNames.join(", ")}) & berhasil diunggah ke Google Drive.`,
+        summary: `${summaryText} · Terenkripsi AES-256-CBC (${uploadedNames.join(", ")}) & berhasil diunggah ke Google Drive.`,
       };
     },
     [kasubdis.isUnlocked, data, kaporlapList, regulations, lastSyncedAt]

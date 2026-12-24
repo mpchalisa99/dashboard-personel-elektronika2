@@ -69,9 +69,12 @@ export default function DriveReaderModal({
 
   const folderId = getStoredDriveFolderId() || DEFAULT_DRIVE_FOLDER_ID;
   const driveUrl = `https://drive.google.com/drive/folders/${folderId}`;
-  const hasEncryptedFile = selectedFiles.some((f) => f.name.toLowerCase().endsWith(".lekenc"));
+  const hasEncryptedFile = selectedFiles.some((f) => {
+    const low = f.name.toLowerCase();
+    return low.endsWith(".enc") || low.endsWith(".lekenc");
+  });
 
-  // Jalankan Smart Auto-Classifier saat file dipilih (untuk non-.lekenc atau saat passphrase tersedia)
+  // Jalankan Smart Auto-Classifier saat file dipilih (untuk non-terenkripsi atau saat passphrase tersedia)
   useEffect(() => {
     if (!isOpen || selectedFiles.length === 0) {
       setPreviewResult(null);
@@ -122,7 +125,7 @@ export default function DriveReaderModal({
       return;
     }
     if (hasEncryptedFile && !passphrase.trim()) {
-      setErrorMsg("Masukkan passphrase AES-256-GCM untuk membuka berkas .lekenc.");
+      setErrorMsg("Masukkan passphrase untuk membuka berkas terenkripsi (.enc / .lekenc).");
       return;
     }
 
@@ -274,7 +277,7 @@ export default function DriveReaderModal({
             </div>
             <p className="text-[12.5px] text-zinc-300 leading-snug">
               Pilih sekaligus file personel dan regulasi yang diunduh dari folder di atas (
-              <code className="text-sky-300 font-mono">.lekenc</code>,{" "}
+              <code className="text-sky-300 font-mono">.enc / .lekenc</code>,{" "}
               <code className="text-sky-300 font-mono">.xlsx/.csv</code>,{" "}
               <code className="text-sky-300 font-mono">.docx</code>,{" "}
               <code className="text-sky-300 font-mono">.pdf</code>,{" "}
@@ -292,7 +295,7 @@ export default function DriveReaderModal({
                 id="drive-reader-file-input"
                 type="file"
                 multiple
-                accept=".lekenc,.xlsx,.xls,.csv,.docx,.pdf,.jpg,.jpeg,.png,.webp,.json,.txt"
+                accept=".enc,.lekenc,.xlsx,.xls,.csv,.docx,.pdf,.jpg,.jpeg,.png,.webp,.json,.txt"
                 onChange={handleFileChange}
                 className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
               />
@@ -315,7 +318,7 @@ export default function DriveReaderModal({
                       Sentuh untuk memilih banyak berkas dari HP / Drive
                     </div>
                     <div className="text-[12px] text-zinc-400 mt-0.5">
-                      Mendukung .lekenc, Excel/CSV, Word (.docx), PDF, JPG/PNG, &amp; JSON
+                      Mendukung .enc / .lekenc, Excel/CSV, Word (.docx), PDF, JPG/PNG, &amp; JSON
                     </div>
                   </div>
                 )}

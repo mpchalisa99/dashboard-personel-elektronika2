@@ -243,7 +243,7 @@ export default function SmartAutoUploadPanel({
           ok: true,
           text:
             res.summary ||
-            "Seluruh paket terenkripsi AES-256-GCM tersimpan di IndexedDB & diproses untuk Google Drive.",
+            "Seluruh paket terenkripsi CryptoJS AES-256-CBC tersimpan di IndexedDB & berhasil diunggah ke Google Drive.",
         });
         setBatches([]);
         setSelectedFiles([]);
@@ -252,9 +252,19 @@ export default function SmartAutoUploadPanel({
       } else {
         setStatusMsg({
           ok: false,
-          text: res.error || "Gagal menerapkan batch Satu Pintu.",
+          text: res.error || "Gagal mengenkripsi atau mengunggah data ke Google Drive.",
         });
       }
+    } catch (err: any) {
+      const msg = formatSyncError(
+        err,
+        "Terjadi kesalahan saat mengenkripsi atau mengunggah data ke Google Drive."
+      );
+      console.error("[SmartAutoUploadPanel Commit Error]", err);
+      setStatusMsg({
+        ok: false,
+        text: msg,
+      });
     } finally {
       setCommitting(false);
     }
@@ -336,7 +346,7 @@ export default function SmartAutoUploadPanel({
           Satu Pintu Input (Personel &amp; Regulasi Sekaligus)
         </h3>
         <p className="text-[13px] text-zinc-300 mt-1 max-w-xl mx-auto leading-relaxed">
-          Seret atau pilih banyak berkas sekaligus (<strong>.xlsx, .xls, .csv, .docx, .pdf, .jpg/.png, .json, .txt</strong>). Smart Auto-Classifier otomatis memilah Data Personel &amp; Regulasi, lalu mengenkripsi menjadi <code className="text-emerald-300">.lekenc</code> (AES-256-GCM) sebelum dikirim ke Google Drive.
+          Seret atau pilih banyak berkas sekaligus (<strong>.xlsx, .xls, .csv, .docx, .pdf, .jpg/.png, .json, .txt</strong>). Smart Auto-Classifier otomatis memilah Data Personel &amp; Regulasi, lalu mengenkripsi client-side menggunakan <strong>CryptoJS AES-256-CBC</strong> (<code className="text-emerald-300">.enc</code>) sebelum dikirim ke Google Drive.
         </p>
 
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
@@ -909,16 +919,16 @@ export default function SmartAutoUploadPanel({
             })}
           </div>
 
-          {/* Enkripsi AES-256-GCM Sisi Klien sebelum Kirim / Antre ke Google Drive */}
+          {/* Enkripsi AES-256-CBC Sisi Klien (CryptoJS) sebelum Kirim / Antre ke Google Drive */}
           <div className="rounded-2xl border border-emerald-500/40 bg-emerald-950/20 p-4 space-y-3">
             <div className="flex items-start gap-2.5">
               <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
               <div className="space-y-0.5">
                 <div className="text-[14px] font-extrabold text-emerald-200">
-                  Enkripsi AES-256-GCM (.lekenc) — Passphrase Hanya di Memori
+                  Enkripsi CryptoJS AES-256-CBC (.enc) — Passphrase Hanya di Memori
                 </div>
                 <p className="text-[12.5px] text-zinc-300 leading-snug">
-                  Paket Personel (<code className="text-sky-300">LEK_MASTER_</code>) &amp; Regulasi (<code className="text-amber-300">LEK_REG_</code>) dienkripsi PBKDF2 SHA-256 + random salt &amp; IV sebelum dikirim ke Google Drive. Jika perangkat offline, data tetap aktif di IndexedDB dengan status <code className="text-amber-300">pending_upload</code>.
+                  Paket Personel (<code className="text-sky-300">LEK_MASTER_</code>) &amp; Regulasi (<code className="text-amber-300">LEK_REG_</code>) dienkripsi di perangkat menjadi JSON <code className="text-emerald-300">{`{ fileName, mimeType, iv, encryptedData }`}</code> dengan IV acak sebelum dikirim ke Google Drive. Jika perangkat offline, data tetap aktif di IndexedDB dengan status <code className="text-amber-300">pending_upload</code>.
                 </p>
               </div>
             </div>
@@ -926,7 +936,7 @@ export default function SmartAutoUploadPanel({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div className="relative">
                 <label htmlFor="smart-upload-vault-pass" className="block text-[12px] font-bold text-zinc-300 mb-1">
-                  Passphrase AES-256-GCM
+                  Passphrase Enkripsi (AES-256-CBC)
                 </label>
                 <div className="relative">
                   <input
@@ -966,6 +976,13 @@ export default function SmartAutoUploadPanel({
             </div>
           </div>
 
+          {statusMsg && !statusMsg.ok && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/50 bg-rose-950/40 px-4 py-3 text-[13.5px] text-rose-200">
+              <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-rose-400" />
+              <span className="break-words">{statusMsg.text}</span>
+            </div>
+          )}
+
           <div className="flex flex-col sm:flex-row gap-2.5">
             <button
               id="btn-commit-smart-upload"
@@ -974,7 +991,7 @@ export default function SmartAutoUploadPanel({
               onClick={handleCommit}
               title={
                 isUnlocked
-                  ? "Simpan offline-first ke IndexedDB, enkripsi .lekenc (AES-256-GCM), lalu kirim ke Google Drive"
+                  ? "Simpan offline-first ke IndexedDB, enkripsi AES-256-CBC (.enc), lalu kirim ke Google Drive"
                   : "Terkunci di Mode Baca — Masuk sebagai Administrator untuk menyimpan"
               }
               className="flex-1 min-h-[54px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-[15px] font-extrabold flex items-center justify-center gap-2 cursor-pointer px-4"
@@ -982,9 +999,9 @@ export default function SmartAutoUploadPanel({
               {isUnlocked ? <Lock className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
               <span>
                 {committing
-                  ? "Mengenkripsi (.lekenc) & Menyimpan..."
+                  ? "Mengenkripsi (.enc) & Mengunggah..."
                   : isUnlocked
-                    ? `Simpan, Enkripsi (.lekenc) & Kirim Drive (${totalStagedItems} Item)`
+                    ? `Simpan, Enkripsi (.enc) & Kirim Drive (${totalStagedItems} Item)`
                     : "Terkunci (Mode Baca — Masuk Administrator)"}
               </span>
             </button>

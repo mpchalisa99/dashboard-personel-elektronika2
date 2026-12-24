@@ -3304,12 +3304,29 @@ app.post("/api/drive-bridge/upload", async (req, res) => {
     const rawUrl = String(req.body?.url || req.query.url || "").trim();
     const parsed = isAllowedGoogleBridgeUrl(rawUrl);
     if (!parsed) {
-      return res.status(400).json({ ok: false, error: "URL Jembatan Apps Script tidak valid atau tidak diizinkan." });
+      return res.status(400).json({
+        status: "error",
+        ok: false,
+        message: "URL Jembatan Apps Script tidak valid atau tidak diizinkan.",
+        error: "URL Jembatan Apps Script tidak valid atau tidak diizinkan.",
+      });
     }
 
     const payload = req.body?.payload;
-    if (!payload || typeof payload !== "object" || !payload.name || !payload.base64) {
-      return res.status(400).json({ ok: false, error: "Payload upload terenkripsi tidak lengkap." });
+    const hasCryptoJs = Boolean(
+      payload && typeof payload === "object" && payload.fileName && payload.iv && payload.encryptedData
+    );
+    const hasLegacy = Boolean(
+      payload && typeof payload === "object" && (payload.name || payload.fileName) && payload.base64
+    );
+
+    if (!hasCryptoJs && !hasLegacy) {
+      return res.status(400).json({
+        status: "error",
+        ok: false,
+        message: "Payload upload terenkripsi tidak lengkap (fileName, iv, dan encryptedData wajib ada).",
+        error: "Payload upload terenkripsi tidak lengkap (fileName, iv, dan encryptedData wajib ada).",
+      });
     }
 
     const controller = new AbortController();
@@ -3327,26 +3344,53 @@ app.post("/api/drive-bridge/upload", async (req, res) => {
     clearTimeout(timer);
 
     const text = await upstream.text();
-    if (!upstream.ok) {
-      return res.status(upstream.status).json({
+    const trimmed = String(text || "").trim();
+
+    if (/^\s*</.test(trimmed)) {
+      const titleMatch = /<title[^>]*>([^<]+)<\/title>/i.exec(trimmed);
+      const hint = titleMatch?.[1]?.trim() || "Halaman HTML";
+      return res.status(502).json({
+        status: "error",
         ok: false,
-        error: `Apps Script upload mengembalikan status ${upstream.status}.`,
+        message: `Apps Script mengembalikan HTML (${hint}, HTTP ${upstream.status}). Pastikan Deploy Web App akses 'Anyone' dan Deploy -> New version.`,
+        error: `Apps Script mengembalikan HTML (${hint}, HTTP ${upstream.status}). Pastikan Deploy Web App akses 'Anyone' dan Deploy -> New version.`,
       });
     }
 
     try {
-      const json = JSON.parse(text);
+      const json = JSON.parse(trimmed);
+      if (!upstream.ok || String(json?.status || "").toLowerCase() === "error" || json?.ok === false) {
+        const msg = String(
+          json?.message ||
+            json?.error ||
+            `Apps Script upload mengembalikan status ${upstream.status}.`
+        );
+        return res.status(upstream.ok ? 400 : upstream.status).json({
+          status: "error",
+          ok: false,
+          message: msg,
+          error: msg,
+        });
+      }
       return res.json(json);
     } catch {
       return res.status(502).json({
+        status: "error",
         ok: false,
-        error: "Respons POST dari Apps Script bukan JSON valid (pastikan doPost sudah di-deploy ulang dengan akses 'Anyone').",
+        message: `Respons POST dari Apps Script bukan JSON valid (HTTP ${upstream.status}): ${trimmed.slice(0, 120)}`,
+        error: `Respons POST dari Apps Script bukan JSON valid (HTTP ${upstream.status}): ${trimmed.slice(0, 120)}`,
       });
     }
   } catch (err: any) {
+    const msg =
+      err?.name === "AbortError"
+        ? "Timeout saat mengunggah berkas terenkripsi ke Apps Script."
+        : `Koneksi ke Apps Script terputus: ${err?.message || "Network Error"}`;
     return res.status(502).json({
+      status: "error",
       ok: false,
-      error: err?.name === "AbortError" ? "Timeout saat mengunggah berkas terenkripsi ke Apps Script." : "Gagal mengunggah berkas terenkripsi ke Apps Script.",
+      message: msg,
+      error: msg,
     });
   }
 });

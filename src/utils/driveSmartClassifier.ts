@@ -1,6 +1,7 @@
 import * as XLSX from "xlsx";
 import {
   decryptVaultPackage,
+  decryptWithCryptoJsAes256Cbc,
 } from "./googleDriveVault";
 import {
   extractDocxText,
@@ -413,27 +414,47 @@ export async function inspectAndClassifyDriveFiles(params: {
   for (const file of params.files) {
     const lower = file.name.toLowerCase();
 
-    // 1. Brankas Terenkripsi AES-256-GCM (.lekenc)
-    if (lower.endsWith(".lekenc")) {
+    // 1. Brankas Terenkripsi AES-256-CBC (.enc / JSON { iv, encryptedData }) & AES-256-GCM (.lekenc)
+    let encryptedJsonEnvelope: { iv: string; encryptedData: string } | null = null;
+    if (lower.endsWith(".enc") || lower.endsWith(".json")) {
+      try {
+        const rawText = await file.text();
+        const maybeObj = JSON.parse(rawText);
+        if (maybeObj && typeof maybeObj.iv === "string" && typeof maybeObj.encryptedData === "string") {
+          encryptedJsonEnvelope = {
+            iv: maybeObj.iv,
+            encryptedData: maybeObj.encryptedData,
+          };
+        }
+      } catch {
+        if (lower.endsWith(".enc")) {
+          throw new Error(`File terenkripsi ${file.name} bukan format JSON { iv, encryptedData } yang valid.`);
+        }
+      }
+    }
+
+    if (lower.endsWith(".lekenc") || lower.endsWith(".enc") || encryptedJsonEnvelope) {
       const pass = (params.passphrase || "").trim();
+      const isAesCbc = lower.endsWith(".enc") || Boolean(encryptedJsonEnvelope);
       if (!pass) {
         needsPassphraseFiles.push(file.name);
         reports.push({
           id: `rep-${file.name}`,
           fileName: file.name,
-          formatLabel: "Brankas .lekenc (AES-256-GCM)",
+          formatLabel: isAesCbc ? "Brankas .enc (AES-256-CBC)" : "Brankas .lekenc (AES-256-GCM)",
           classification: "vault",
           confidence: 100,
-          summary: "Menunggu passphrase AES-256-GCM di memori untuk membuka data personel & regulasi.",
+          summary: `Menunggu passphrase ${isAesCbc ? "AES-256-CBC" : "AES-256-GCM"} di memori untuk membuka data personel & regulasi.`,
           recordCount: 0,
-          matchedSignals: ["AES-256-GCM", "PBKDF2"],
+          matchedSignals: [isAesCbc ? "AES-256-CBC" : "AES-256-GCM", "CLIENT-SIDE"],
           needsPassphrase: true,
         });
         continue;
       }
 
-      const buf = await file.arrayBuffer();
-      const payload = await decryptVaultPackage(buf, pass);
+      const payload = encryptedJsonEnvelope
+        ? decryptWithCryptoJsAes256Cbc(encryptedJsonEnvelope, pass)
+        : await decryptVaultPackage(await file.arrayBuffer(), pass);
       const cols = payload.collections || {};
       const payloadUploadedAt = String(
         payload.uploadedAt ||
@@ -477,12 +498,12 @@ export async function inspectAndClassifyDriveFiles(params: {
       reports.push({
         id: `rep-${file.name}`,
         fileName: file.name,
-        formatLabel: "Brankas .lekenc (Terdekripsi)",
+        formatLabel: isAesCbc ? "Brankas .enc (Terdekripsi)" : "Brankas .lekenc (Terdekripsi)",
         classification: "vault",
         confidence: 100,
         summary: `Terdekripsi di memori: ${persList.length} Personel, ${kapList.length} Kaporlap, ${regList.length} Regulasi.`,
         recordCount: persList.length + kapList.length + regList.length,
-        matchedSignals: ["AES-256-GCM", "DATA PERSONEL", "REGULASI"],
+        matchedSignals: [isAesCbc ? "AES-256-CBC" : "AES-256-GCM", "DATA PERSONEL", "REGULASI"],
       });
       continue;
     }

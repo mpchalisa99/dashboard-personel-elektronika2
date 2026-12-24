@@ -18,6 +18,8 @@ import {
   Link2,
   Trash2,
   RotateCcw,
+  Copy,
+  Code2,
 } from "lucide-react";
 import { scrollInputIntoView } from "../utils/scrollIntoView";
 import {
@@ -26,6 +28,7 @@ import {
   purgePwaCachesAndServiceWorker,
 } from "../utils/localHubDb";
 import {
+  APPS_SCRIPT_DOPOST_SNIPPET,
   DEFAULT_APPS_SCRIPT_BRIDGE_URL,
   DEFAULT_DRIVE_FOLDER_ID,
   getStoredAppsScriptUrl,
@@ -608,6 +611,40 @@ export default function KasubdisAuthModal({
                         </button>
                       )}
                     </div>
+                  </div>
+
+                  {/* Kode Referensi doPost(e) Apps Script */}
+                  <div className="rounded-xl border border-zinc-700 bg-zinc-950 p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Code2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <span className="text-[13.5px] font-extrabold text-white">
+                          Kode Backend Google Apps Script (doPost)
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(APPS_SCRIPT_DOPOST_SNIPPET);
+                            setDriveSavedNotice("Kode doPost(e) disalin ke clipboard.");
+                          } catch {
+                            setDriveSavedNotice("Salin manual kode doPost(e) dari kotak di bawah.");
+                          }
+                        }}
+                        className="min-h-[34px] px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sky-300 text-[12px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Salin doPost(e)</span>
+                      </button>
+                    </div>
+                    <pre className="max-h-44 overflow-auto rounded-lg border border-zinc-800 bg-black/60 p-3 text-[11.5px] font-mono text-emerald-200 leading-relaxed select-all">
+                      {APPS_SCRIPT_DOPOST_SNIPPET}
+                    </pre>
+                    <p className="text-[12px] text-amber-200/90 leading-relaxed">
+                      <strong>Penting:</strong> Setelah memperbarui kode di Apps Script, wajib pilih{" "}
+                      <span className="font-mono text-white">Deploy &rarr; Manage deployments &rarr; Edit &rarr; Version: New version &rarr; Deploy</span>.
+                    </p>
                   </div>
 
                   {onPurgeLocalCache && (

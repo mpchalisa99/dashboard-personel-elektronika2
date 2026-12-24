@@ -34,10 +34,14 @@ export interface AppsScriptRemoteFile {
 }
 
 export interface EncryptedDriveUploadPayload {
-  name: string;
-  mimeType: "application/octet-stream";
-  base64: string;
-  replacePrefix: "LEK_MASTER_" | "LEK_REG_";
+  fileName: string;
+  mimeType: string;
+  iv?: string;
+  encryptedData?: string;
+  name?: string;
+  base64?: string;
+  replacePrefix?: "LEK_MASTER_" | "LEK_REG_";
+  folderId?: string;
 }
 
 export interface DriveFailedFileInfo {
@@ -193,7 +197,7 @@ export function classifyRemoteFileCategoryHint(
     return "personel";
   }
 
-  if (upper.endsWith(".LEKENC")) return "vault";
+  if (upper.endsWith(".ENC") || upper.endsWith(".LEKENC")) return "vault";
   return "personel";
 }
 
@@ -262,8 +266,8 @@ export function selectLatestFilesPerCategory(eligibleFiles: AppsScriptRemoteFile
 }
 
 /**
- * Mengirim paket .lekenc terenkripsi AES-256-GCM ke Google Apps Script (/exec) via POST.
- * JSON payload: { name, mimeType: "application/octet-stream", base64, replacePrefix }.
+ * Mengirim paket terenkripsi { fileName, mimeType, iv, encryptedData } ke Google Apps Script (/exec) via POST.
+ * Menggunakan Content-Type: text/plain;charset=utf-8 dan JSON.stringify() untuk menghindari CORS preflight.
  */
 export async function uploadEncryptedPackageToAppsScript(params: {
   payload: EncryptedDriveUploadPayload;
@@ -284,14 +288,101 @@ export async function uploadEncryptedPackageToAppsScript(params: {
   ).trim();
   const folderId = (
     params.folderId ||
+    params.payload.folderId ||
     getStoredDriveFolderId() ||
     DEFAULT_DRIVE_FOLDER_ID
   ).trim();
   const targetUrl = buildBridgeUploadUrl(bridgeUrl, folderId);
 
+  const wirePayload: EncryptedDriveUploadPayload = {
+    ...params.payload,
+    fileName: params.payload.fileName || params.payload.name || `LEK_ENCRYPTED_${Date.now()}.enc`,
+    mimeType: params.payload.mimeType || "application/json",
+    folderId,
+  };
+
+  if (!wirePayload.iv || !wirePayload.encryptedData) {
+    if (!wirePayload.base64) {
+      return {
+        ok: false,
+        reason: "Payload enkripsi tidak valid: iv dan encryptedData kosong.",
+      };
+    }
+  }
+
+  const parseUploadServerResponse = (
+    rawText: string,
+    httpStatus: number,
+    isHttpOk: boolean
+  ): {
+    explicitJsonError?: boolean;
+    ok: boolean;
+    fileId?: string;
+    name?: string;
+    modifiedTime?: string;
+    uploadedAt?: string;
+    reason?: string;
+  } => {
+    const trimmed = String(rawText || "").trim();
+    if (!trimmed) {
+      return {
+        ok: false,
+        reason: `Apps Script mengembalikan respons kosong (HTTP ${httpStatus}). Pastikan doPost(e) sudah di-deploy ulang sebagai New version.`,
+      };
+    }
+
+    if (/^\s*</.test(trimmed)) {
+      const titleMatch = /<title[^>]*>([^<]+)<\/title>/i.exec(trimmed);
+      const hint = titleMatch?.[1]?.trim() || "Halaman HTML / Login Google";
+      return {
+        ok: false,
+        reason: `Apps Script mengembalikan HTML (${hint}, HTTP ${httpStatus}). Periksa Deploy Web App ("Who has access: Anyone") dan pastikan sudah Deploy -> New version.`,
+      };
+    }
+
+    try {
+      const json = JSON.parse(trimmed);
+      const statusStr = String(json?.status || "").toLowerCase();
+      if (statusStr === "error" || json?.ok === false) {
+        return {
+          explicitJsonError: true,
+          ok: false,
+          reason: String(
+            json?.message ||
+              json?.error ||
+              `Server Apps Script mengembalikan error (HTTP ${httpStatus}).`
+          ),
+        };
+      }
+      if (statusStr === "success" || (isHttpOk && (json?.ok === true || json?.fileId || json?.id))) {
+        return {
+          ok: true,
+          fileId: json.fileId || json.id || undefined,
+          name: json.fileName || json.name || wirePayload.fileName,
+          modifiedTime: json.modifiedTime || json.uploadedAt || new Date().toISOString(),
+          uploadedAt: json.uploadedAt || json.modifiedTime || new Date().toISOString(),
+        };
+      }
+      return {
+        explicitJsonError: true,
+        ok: false,
+        reason: String(
+          json?.message ||
+            json?.error ||
+            `Respons Apps Script tidak dikenali (HTTP ${httpStatus}): ${trimmed.slice(0, 140)}`
+        ),
+      };
+    } catch {
+      return {
+        ok: false,
+        reason: `Respons server Apps Script bukan JSON valid (HTTP ${httpStatus}): ${trimmed.slice(0, 120)}`,
+      };
+    }
+  };
+
   let directReason: string | null = null;
 
-  // 1. Coba POST langsung ke Google Apps Script Web App (/exec)
+  // 1. POST langsung ke Google Apps Script Web App (/exec) dengan text/plain;charset=utf-8 (tanpa CORS preflight)
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 35000);
@@ -302,37 +393,36 @@ export async function uploadEncryptedPackageToAppsScript(params: {
       headers: {
         "Content-Type": "text/plain;charset=utf-8",
       },
-      body: JSON.stringify(params.payload),
+      body: JSON.stringify(wirePayload),
     });
     clearTimeout(timer);
 
     const text = await res.text();
-    try {
-      const json = JSON.parse(text);
-      if (json && json.ok === false) {
-        return {
-          ok: false,
-          reason: String(json.error || json.message || "Apps Script menolak unggahan."),
-        };
-      }
-      if (res.ok && json) {
-        return {
-          ok: true,
-          fileId: json.id || json.fileId || undefined,
-          name: json.name || params.payload.name,
-          modifiedTime: json.modifiedTime || json.uploadedAt || new Date().toISOString(),
-          uploadedAt: json.uploadedAt || json.modifiedTime || new Date().toISOString(),
-        };
-      }
-      directReason = `HTTP ${res.status}`;
-    } catch {
-      if (!res.ok) directReason = `HTTP ${res.status}`;
+    const parsed = parseUploadServerResponse(text, res.status, res.ok);
+    if (parsed.ok) {
+      return {
+        ok: true,
+        fileId: parsed.fileId,
+        name: parsed.name,
+        modifiedTime: parsed.modifiedTime,
+        uploadedAt: parsed.uploadedAt,
+      };
     }
-  } catch {
-    // CORS/redirect pada preview browser/WebView — lanjut ke proxy /api/drive-bridge/upload
+    directReason = parsed.reason || `HTTP ${res.status}`;
+    console.warn("[DriveBridge Upload Direct Error]", directReason);
+
+    if (parsed.explicitJsonError) {
+      return { ok: false, reason: directReason };
+    }
+  } catch (err: any) {
+    directReason =
+      err?.name === "AbortError"
+        ? "Timeout koneksi langsung ke Apps Script (35 detik)."
+        : `Koneksi langsung ke Apps Script gagal/terblokir CORS (${err?.message || "Network Error"}).`;
+    console.warn("[DriveBridge Upload Direct Exception]", err);
   }
 
-  // 2. Fallback melalui server proxy (/api/drive-bridge/upload)
+  // 2. Fallback aman melalui server proxy (/api/drive-bridge/upload) yang meneruskan POST text/plain;charset=utf-8
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 45000);
@@ -344,43 +434,51 @@ export async function uploadEncryptedPackageToAppsScript(params: {
       },
       body: JSON.stringify({
         url: targetUrl,
-        payload: params.payload,
+        payload: wirePayload,
       }),
     });
     clearTimeout(timer);
 
     const json = await proxyRes.json().catch(() => null);
-    if (!proxyRes.ok || !json || json.ok === false) {
+    const statusStr = String(json?.status || "").toLowerCase();
+    if (!proxyRes.ok || !json || statusStr === "error" || json.ok === false) {
+      const serverMsg =
+        json?.message ||
+        json?.error ||
+        `Server proxy gagal mengirim berkas ke Apps Script (HTTP ${proxyRes.status}).`;
+      const combinedReason = directReason && directReason !== serverMsg
+        ? `${serverMsg} (Detail: ${directReason})`
+        : serverMsg;
+      console.error("[DriveBridge Upload Proxy Error]", combinedReason);
       return {
         ok: false,
-        reason:
-          json?.error ||
-          json?.message ||
-          directReason ||
-          `Server proxy gagal mengirim berkas ke Apps Script (HTTP ${proxyRes.status}).`,
+        reason: combinedReason,
       };
     }
 
     return {
       ok: true,
-      fileId: json.id || json.fileId || undefined,
-      name: json.name || params.payload.name,
+      fileId: json.fileId || json.id || undefined,
+      name: json.fileName || json.name || wirePayload.fileName,
       modifiedTime: json.modifiedTime || json.uploadedAt || new Date().toISOString(),
       uploadedAt: json.uploadedAt || json.modifiedTime || new Date().toISOString(),
     };
   } catch (err: any) {
+    const proxyErr =
+      err?.name === "AbortError"
+        ? "Timeout saat mengirim paket terenkripsi ke Apps Script (45 detik)."
+        : `Koneksi ke server Apps Script terputus (${err?.message || "Network Error"}).`;
+    const combined = directReason ? `${proxyErr} · ${directReason}` : proxyErr;
+    console.error("[DriveBridge Upload Fatal Error]", combined);
     return {
       ok: false,
-      reason:
-        err?.name === "AbortError"
-          ? "Timeout saat mengirim paket terenkripsi ke Apps Script."
-          : directReason || "Tidak dapat menghubungi Apps Script untuk unggah berkas.",
+      reason: combined,
     };
   }
 }
 
 /**
- * Mengirim otomatis seluruh antrean unggahan .lekenc (`syncStatus: "pending_upload"`) di IndexedDB
+ * Mengirim otomatis seluruh antrean unggahan terenkripsi (`syncStatus: "pending_upload"`) di IndexedDB
  * ke Google Drive via POST Apps Script (/exec).
  */
 export async function flushPendingDriveUploads(params?: {
@@ -423,28 +521,44 @@ export async function flushPendingDriveUploads(params?: {
 
   for (const item of queue) {
     const body = item.body as DriveUploadOutboxBody | undefined;
-    if (!body?.base64 || !body?.name || !body?.replacePrefix) {
+    const fName = body?.fileName || body?.name || "";
+    const hasCryptoJs = Boolean(body?.iv && body?.encryptedData);
+    const hasLegacyBase64 = Boolean(body?.base64);
+
+    if (!fName || (!hasCryptoJs && !hasLegacyBase64)) {
       await removeOutboxItem(item.id);
       continue;
     }
 
     const res = await uploadEncryptedPackageToAppsScript({
       bridgeUrl: params?.bridgeUrl,
-      folderId: body.folderId || params?.folderId,
-      payload: {
-        name: body.name,
-        mimeType: "application/octet-stream",
-        base64: body.base64,
-        replacePrefix: body.replacePrefix,
-      },
+      folderId: body?.folderId || params?.folderId,
+      payload: hasCryptoJs
+        ? {
+            fileName: fName,
+            mimeType: body?.mimeType || "application/json",
+            iv: body?.iv,
+            encryptedData: body?.encryptedData,
+            replacePrefix: body?.replacePrefix,
+            folderId: body?.folderId || params?.folderId,
+          }
+        : {
+            fileName: fName,
+            name: fName,
+            mimeType: body?.mimeType || "application/octet-stream",
+            base64: body?.base64,
+            replacePrefix: body?.replacePrefix,
+            folderId: body?.folderId || params?.folderId,
+          },
     });
 
     if (res.ok) {
       await removeOutboxItem(item.id);
       uploadedCount++;
-      const cat = body.category || (body.replacePrefix === "LEK_REG_" ? "regulasi" : "personel");
+      const cat = body?.category || (body?.replacePrefix === "LEK_REG_" ? "regulasi" : "personel");
       if (!uploadedCategories.includes(cat)) uploadedCategories.push(cat);
-      const effectiveTime = res.uploadedAt || res.modifiedTime || body.uploadedAt || new Date().toISOString();
+      const effectiveTime =
+        res.uploadedAt || res.modifiedTime || body?.uploadedAt || new Date().toISOString();
       latestUploadedAt = pickNewestIso([latestUploadedAt, effectiveTime]) || effectiveTime;
 
       if (cat === "personel") {
@@ -462,8 +576,8 @@ export async function flushPendingDriveUploads(params?: {
       if (res.fileId) {
         manifest[res.fileId] = {
           id: res.fileId,
-          name: res.name || body.name,
-          mimeType: "application/octet-stream",
+          name: res.name || fName,
+          mimeType: body?.mimeType || "application/json",
           modifiedTime: res.modifiedTime || effectiveTime,
           uploadedAt: effectiveTime,
           lastSyncedAt: new Date().toISOString(),
@@ -472,7 +586,7 @@ export async function flushPendingDriveUploads(params?: {
         manifestChanged = true;
       }
     } else {
-      errors.push(`${body.name}: ${res.reason || "Gagal dikirim ke Apps Script."}`);
+      errors.push(`${fName}: ${res.reason || "Gagal mengirim ke Apps Script."}`);
     }
   }
 
@@ -789,12 +903,13 @@ export async function syncFromAppsScriptBridge(params: {
   const listing = await fetchAppsScriptListing(bridgeUrl, folderId);
   if (!listing.ok) {
     await touchLocalCheckTimestamp(params.existingPersonnel.length, nowIso);
+    const uploadErrText = flushRes.errors.length > 0 ? ` · Kendala unggah: ${flushRes.errors.join("; ")}` : "";
     return {
       ok: flushRes.uploadedCount > 0,
       message:
         flushRes.uploadedCount > 0
           ? `${flushRes.uploadedCount} paket terenkripsi berhasil diunggah ke Drive. Daftar remote belum merespons — memakai cache lokal.`
-          : listing.reason || "Koneksi Jembatan Drive tertunda — menggunakan cache lokal.",
+          : `${listing.reason || "Koneksi Jembatan Drive tertunda — menggunakan cache lokal."}${uploadErrText}`,
       downloadedCount: 0,
       ignoredOlderCount: 0,
       flushedUploadCount: flushRes.uploadedCount,
@@ -805,7 +920,7 @@ export async function syncFromAppsScriptBridge(params: {
       regulations: params.existingRegulations,
       reports: [],
       pendingEncryptedFiles: [],
-      failedFiles: [],
+      failedFiles: flushRes.errors.map((err) => ({ fileName: "Antrean Upload", reason: err })),
       syncedAt: nowIso,
       uploadedAt: pickNewestIso([flushRes.latestUploadedAt, localMeta?.uploadedAt]) || localMeta?.uploadedAt,
       activePersonnelVersionAt: localMeta?.activePersonnelVersionAt,
@@ -961,8 +1076,12 @@ export async function syncFromAppsScriptBridge(params: {
   }
 
   const hasPassphrase = Boolean(params.passphrase?.trim());
-  const plainPairs = downloadedPairs.filter((p) => !p.file.name.toLowerCase().endsWith(".lekenc"));
-  const encryptedPairs = downloadedPairs.filter((p) => p.file.name.toLowerCase().endsWith(".lekenc"));
+  const isEncryptedVaultFileName = (name: string) => {
+    const low = name.toLowerCase();
+    return low.endsWith(".enc") || low.endsWith(".lekenc");
+  };
+  const plainPairs = downloadedPairs.filter((p) => !isEncryptedVaultFileName(p.file.name));
+  const encryptedPairs = downloadedPairs.filter((p) => isEncryptedVaultFileName(p.file.name));
   const pairsToProcess = hasPassphrase ? downloadedPairs : plainPairs;
 
   const allReports: DriveClassifiedItemReport[] = [];
@@ -992,6 +1111,12 @@ export async function syncFromAppsScriptBridge(params: {
         singleRes.personnel.length + singleRes.kaporlap.length + singleRes.regulations.length;
 
       allReports.push(...reports);
+
+      // Jika file .json ternyata berisi payload terenkripsi { iv, encryptedData }, antrekan untuk modal passphrase
+      if (singleRes.needsPassphraseFiles.length > 0 && !hasPassphrase) {
+        encryptedPairs.push(pair);
+        continue;
+      }
 
       if (totalRecords === 0 && firstWarning && singleRes.needsPassphraseFiles.length === 0) {
         failedFiles.push({

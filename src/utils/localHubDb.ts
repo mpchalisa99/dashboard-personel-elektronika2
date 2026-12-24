@@ -111,9 +111,12 @@ export type OutboxOpType =
 export interface DriveUploadOutboxBody {
   category: "personel" | "regulasi";
   replacePrefix: "LEK_MASTER_" | "LEK_REG_";
-  name: string;
-  mimeType: "application/octet-stream";
-  base64: string;
+  fileName: string;
+  mimeType: string;
+  iv?: string;
+  encryptedData?: string;
+  name?: string;
+  base64?: string;
   uploadedAt: string;
   syncStatus: "pending_upload";
   recordCount: number;
