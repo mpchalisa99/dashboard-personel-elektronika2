@@ -575,6 +575,8 @@ export function normalizePersonnelRecord(
     "PENDIDIKAN_TERAKHIR",
     "PENDIDIKANTERAKHIR",
     "PENDIDIKAN",
+    "DIKUMTI",
+    "DIKUM_TI",
     "DIKUM",
     "DIK_UMUM",
     "PENDIDIKAN_UMUM",
@@ -585,9 +587,11 @@ export function normalizePersonnelRecord(
 
   const dikbangRes = pickAlias(lookup, [
     "DIKBANG",
+    "DIKBANGUM",
+    "DIKMILTI",
+    "DIKMIL_TI",
     "DIK_MIL",
     "DIKMIL",
-    "DIKBANGUM",
     "DIKBANGSPES",
     "KURSUS_DIKLAT",
     "DIKLAT",

@@ -3097,6 +3097,153 @@ ${JSON.stringify(sanitizedItems)}`;
   }
 });
 
+// Drive-Only Smart Analyzer Q&A (Menggunakan konteks personel & regulasi yang dimuat dari folder Drive via Interactions API)
+app.post("/api/drive-analyzer/query", async (req, res) => {
+  try {
+    const question = String(req.body?.question || "").trim();
+    const context = req.body?.context;
+    if (!question) {
+      return res.status(400).json({ ok: false, error: "Pertanyaan tidak boleh kosong." });
+    }
+    if (!process.env.GEMINI_API_KEY) {
+      return res.json({
+        ok: false,
+        fallback: true,
+        error: "API Key Gemini belum terkonfigurasi di server.",
+      });
+    }
+
+    const ai = getAiClient();
+    const systemInstruction = `Anda adalah Mesin Analisis Cerdas Pembinaan Profesi Korps Elektronika TNI AU.
+ATURAN MUTLAK:
+1. Jawab HANYA berdasarkan DATA PERSONEL dan DOKUMEN REGULASI yang dimuat dari folder Google Drive berikut ini. DILARANG mengarang nama, NRP, angka, atau pasal di luar referensi yang diberikan.
+2. Pada setiap poin analisis atau kesimpulan aturan, WAJIB cantumkan rujukan nama file/judul/nomor dokumen regulasi sumbernya (contoh: Sumber: \`SE_9_IV_2025.pdf\` atau Nomor Dokumen). Jika belum ada regulasi terkait yang dimuat di folder Drive, jelaskan secara jujur bahwa analisis memakai acuan pembinaan standar karena file regulasi spesifik belum dimuat.
+3. Sajikan jawaban rapi dalam format poin vertikal (tanpa tabel markdown |---|), awali dengan ringkasan tegas Bahasa Indonesia yang mudah dibaca pimpinan maupun staf.`;
+
+    const userInput = `PERTANYAAN PENGGUNA:
+${question}
+
+DATA KONTEKS DARI FOLDER GOOGLE DRIVE (1oyescsEcNceqehTryKl5ZVC7Y8Kpc6sp):
+${JSON.stringify(context || {})}`;
+
+    const modelOrder = ["gemini-4-hydrogen", "gemini-helium"];
+    let answerText = "";
+    let modelUsed = "";
+    let lastError = "";
+
+    for (const modelId of modelOrder) {
+      try {
+        const interaction: any = await Promise.race([
+          ai.interactions.create({
+            model: modelId,
+            input: userInput,
+            system_instruction: systemInstruction,
+            store: false,
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error(`Timeout model ${modelId}`)), 15000)
+          ),
+        ]);
+        const textOut = typeof interaction?.output_text === "string" ? interaction.output_text.trim() : "";
+        if (textOut) {
+          answerText = enforceVerticalFormat(textOut);
+          modelUsed = modelId === "gemini-4-hydrogen" ? "Gemini Hydrogen" : "Gemini Flash";
+          break;
+        }
+      } catch (err: any) {
+        lastError = err?.message || String(err);
+      }
+    }
+
+    if (!answerText) {
+      return res.json({
+        ok: false,
+        fallback: true,
+        error: lastError || "Model AI tidak mengembalikan respons.",
+      });
+    }
+
+    return res.json({
+      ok: true,
+      answerText,
+      modelUsed,
+    });
+  } catch (err: any) {
+    return res.json({
+      ok: false,
+      fallback: true,
+      error: err?.message || "Gagal memproses analisis AI.",
+    });
+  }
+});
+
+// Ekstraksi & Klasifikasi Gambar Dokumen Scan (.jpg/.png) dari Folder Google Drive via Interactions API
+app.post("/api/drive-analyzer/extract-image", async (req, res) => {
+  try {
+    const fileName = String(req.body?.fileName || "image.jpg");
+    const mimeType = String(req.body?.mimeType || "image/jpeg");
+    const dataUrl = String(req.body?.dataUrl || "");
+
+    if (!process.env.GEMINI_API_KEY || !dataUrl.includes("base64,")) {
+      return res.json({ ok: false, fallback: true });
+    }
+
+    const base64Data = dataUrl.split("base64,")[1] || "";
+    if (!base64Data) {
+      return res.json({ ok: false, fallback: true });
+    }
+
+    const ai = getAiClient();
+    const schema = {
+      type: "object",
+      properties: {
+        classification: { type: "string", enum: ["personel", "regulasi"] },
+        extractedText: { type: "string" },
+      },
+      required: ["classification", "extractedText"],
+    };
+
+    const interaction: any = await Promise.race([
+      ai.interactions.create({
+        model: "gemini-4-hydrogen",
+        input: [
+          {
+            type: "image",
+            mime_type: mimeType,
+            data: base64Data,
+          },
+          {
+            type: "text",
+            text: `Baca isi dokumen pada gambar "${fileName}". Jika berisi daftar NRP/Pangkat/Nama/Satuan personel militer, klasifikasikan sebagai "personel" dan tuliskan baris teksnya. Jika berisi peraturan/surat edaran/keputusan/juknis/syarat UKP atau pensiun, klasifikasikan sebagai "regulasi" dan transkripsikan poin pentingnya.`,
+          },
+        ],
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema,
+        },
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("AI image OCR timeout")), 15000)
+      ),
+    ]);
+
+    const rawOut = typeof interaction?.output_text === "string" ? interaction.output_text : "";
+    if (!rawOut.trim()) {
+      return res.json({ ok: false, fallback: true });
+    }
+    const parsed = JSON.parse(rawOut);
+    return res.json({
+      ok: true,
+      classification: parsed?.classification === "personel" ? "personel" : "regulasi",
+      extractedText: String(parsed?.extractedText || "").slice(0, 8000),
+    });
+  } catch {
+    return res.json({ ok: false, fallback: true });
+  }
+});
+
 // Serve frontend with Vite in dev, static files in prod
 async function startServer() {
   try {

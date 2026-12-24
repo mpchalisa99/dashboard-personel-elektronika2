@@ -86,10 +86,12 @@ import {
   FolderOpen,
   ExternalLink,
   Trash2,
+  Sparkles,
 } from "lucide-react";
 import BaganValidasiOrganisasi from "./components/BaganValidasiOrganisasi";
 import PejabatPatiTable from "./components/PejabatPatiTable";
 import DriveReaderModal from "./components/DriveReaderModal";
+import SmartAnalyzerPanel from "./components/SmartAnalyzerPanel";
 import { purgeAllLocalCollectionsData } from "./utils/localHubDb";
 
 type FontScale = "100" | "115" | "130";
@@ -196,7 +198,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [activeTab, setActiveTab] = useState<
-    "eksisting" | "kaporlap" | "regulasi" | "satuan_baru" | "pejabat_pati"
+    "eksisting" | "analisis_cerdas" | "kaporlap" | "regulasi" | "satuan_baru" | "pejabat_pati"
   >("eksisting");
   const [globalSearchMode, setGlobalSearchMode] = useState<SearchMode>("name");
   const [globalSearchQuery, setGlobalSearchQuery] = useState<string>("");
@@ -506,7 +508,6 @@ export default function App() {
           setLoading(false);
         }
       }
-      await syncWithCentralHub(true, false);
     })();
     return () => {
       cancelled = true;
@@ -514,21 +515,22 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser]);
 
-  // Mode Pembaca Ringan (Drive-Only Reader): Tidak menggunakan polling berkala di latar belakang agar HP super ringan
+  // Mode Pembaca Ringan (Drive-Only Smart Analyzer): Tidak menggunakan polling berkala di latar belakang agar HP super ringan
   useEffect(() => {
     if (!currentUser) return;
     const online = typeof navigator !== "undefined" ? navigator.onLine : true;
     setIsNetworkOnline(online);
     setSyncStatus(online ? "local_fallback" : "offline");
-    setSyncDetail("Mode Ringan Google Drive");
+    setSyncDetail(online ? "Mode Drive Online · Siap Analisis AI" : "Mode Lokal Aman · Offline");
   }, [currentUser]);
 
-  // Pantau status jaringan nyata (navigator.onLine) secara real-time
+  // Pantau status jaringan nyata (navigator.onLine) secara real-time tanpa menarik snapshot Firestore otomatis
   useEffect(() => {
     if (!currentUser) return;
     const onOnline = () => {
       setIsNetworkOnline(true);
-      void syncWithCentralHub(false, false);
+      setSyncStatus("local_fallback");
+      setSyncDetail("Mode Drive Online · Siap Analisis AI");
     };
     const onOffline = () => {
       setIsNetworkOnline(false);
@@ -541,13 +543,13 @@ export default function App() {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
-  }, [currentUser, syncWithCentralHub]);
+  }, [currentUser]);
 
   useEffect(() => {
     if (kasubdis.isUnlocked && pendingOutboxCount > 0) {
-      void flushOutboxIfPossible().then(() => syncWithCentralHub(false, false));
+      void flushOutboxIfPossible();
     }
-  }, [kasubdis.isUnlocked, pendingOutboxCount, flushOutboxIfPossible, syncWithCentralHub]);
+  }, [kasubdis.isUnlocked, pendingOutboxCount, flushOutboxIfPossible]);
 
   const handleGlobalSearchSubmit = useCallback(
     (mode: SearchMode, query: string) => {
@@ -1493,16 +1495,16 @@ export default function App() {
                 <ExternalLink className="w-3.5 h-3.5 opacity-70" />
               </a>
 
-              {/* Tombol Aksi Google Drive Utama: Muat Data dari Drive */}
+              {/* Tombol Aksi Google Drive Utama: Muat & Analisis dari Drive */}
               <button
                 id="btn-header-drive-reader"
                 type="button"
                 onClick={() => setShowDriveReaderModal(true)}
                 className="min-h-[48px] px-3.5 sm:px-4 rounded-xl text-[14px] sm:text-[15px] font-extrabold flex items-center gap-2 cursor-pointer whitespace-nowrap border bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white border-sky-400 shadow-md transition-all active:scale-95"
-                title="Muat data personel & regulasi langsung dari file Google Drive (.lekenc / Excel / CSV)"
+                title="Muat & pilah data personel + regulasi langsung dari Folder Google Drive (.lekenc / Excel / CSV / Word / PDF / Gambar)"
               >
-                <Database className="w-4 h-4 shrink-0" />
-                <span>Muat Data dari Drive</span>
+                <Sparkles className="w-4 h-4 shrink-0" />
+                <span>Muat &amp; Analisis dari Drive</span>
               </button>
 
               {/* Tombol Reset / Kosongkan Memori HP */}
@@ -1578,6 +1580,18 @@ export default function App() {
           >
             <Users className="w-5 h-5" />
             <span>Personel ({data.length})</span>
+          </button>
+
+          <button
+            id="tab-analisis-cerdas"
+            type="button"
+            onClick={() => setActiveTab("analisis_cerdas")}
+            className={`min-h-[52px] px-4 text-[15px] font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTab === "analisis_cerdas" ? "btn-level-2-active" : "btn-level-2-inactive"
+            }`}
+          >
+            <Sparkles className="w-5 h-5 text-sky-400" />
+            <span>Analisis Cerdas</span>
           </button>
 
           <button
@@ -1661,10 +1675,10 @@ export default function App() {
             </div>
             <div className="space-y-2 max-w-xl">
               <h2 className="text-2xl sm:text-3xl font-black text-[var(--theme-text-primary)]">
-                Aplikasi Super Ringan (Drive-Only Reader)
+                Aplikasi Super Ringan (Drive-Only Smart Analyzer)
               </h2>
               <p className="text-[15px] sm:text-[16px] text-[var(--theme-text-muted)] leading-relaxed">
-                Penyimpanan lokal perangkat dalam kondisi bersih (<strong>0 Personel &amp; 0 Regulasi</strong>) agar memori HP tetap enteng. Tarik berkas mutakhir langsung dari Google Drive resmi Korps Elektronika.
+                Penyimpanan lokal perangkat dalam kondisi bersih (<strong>0 Personel &amp; 0 Regulasi</strong>) agar memori HP tetap enteng. Pilih banyak berkas sekaligus dari Folder Google Drive resmi Korps Elektronika untuk dipilah dan dianalisis otomatis.
               </p>
             </div>
 
@@ -1687,14 +1701,14 @@ export default function App() {
                 onClick={() => setShowDriveReaderModal(true)}
                 className="w-full sm:w-auto min-h-[52px] px-6 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[15px] flex items-center justify-center gap-2 cursor-pointer shadow-lg transition-transform active:scale-95"
               >
-                <Database className="w-5 h-5 shrink-0" />
-                <span>Muat Data dari Drive (.lekenc / Excel / CSV)</span>
+                <Sparkles className="w-5 h-5 shrink-0" />
+                <span>Muat &amp; Analisis dari Drive</span>
               </button>
             </div>
 
             <div className="pt-4 border-t border-[var(--theme-card-border)]/60 text-[13px] text-[var(--theme-text-muted)] flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>Mendukung Brankas Terenkripsi AES-256-GCM (.lekenc), Spreadsheet Excel (Master Perwira/Bata), CSV, &amp; Pagination 25 baris/halaman.</span>
+              <span>Mendukung Brankas .lekenc (AES-256-GCM), Excel/CSV, Word (.docx), PDF, JPG/PNG, &amp; Pagination 25 baris/halaman.</span>
             </div>
           </div>
         ) : activeTab === "eksisting" ? (
@@ -1746,6 +1760,14 @@ export default function App() {
               />
             </div>
           </div>
+        ) : activeTab === "analisis_cerdas" ? (
+          <SmartAnalyzerPanel
+            personnel={data as Personnel[]}
+            kaporlapList={kaporlapList}
+            regulations={regulations}
+            isOnline={isNetworkOnline}
+            onOpenDriveReader={() => setShowDriveReaderModal(true)}
+          />
         ) : activeTab === "kaporlap" ? (
           <KaporlapPanel
             allPersonnel={data as Personnel[]}
@@ -1768,7 +1790,12 @@ export default function App() {
         )}
       </main>
 
-      <AIAssistant currentUser={currentUser} />
+      <AIAssistant
+        currentUser={currentUser}
+        personnel={data as Personnel[]}
+        kaporlapList={kaporlapList}
+        regulations={regulations}
+      />
 
       <UpdateHubChooserModal
         isOpen={showUpdateChooser}
@@ -1856,19 +1883,21 @@ export default function App() {
       <DriveReaderModal
         isOpen={showDriveReaderModal}
         onClose={() => setShowDriveReaderModal(false)}
+        existingPersonnel={data}
+        existingKaporlap={kaporlapList}
+        existingRegulations={regulations}
         onDataLoaded={(result) => {
           setData(result.personnel);
-          if (result.kaporlap && result.kaporlap.length > 0) {
-            setKaporlapList(result.kaporlap);
-          }
-          if (result.regulations && result.regulations.length > 0) {
-            setRegulations(result.regulations);
-          }
+          setKaporlapList(result.kaporlap);
+          setRegulations(result.regulations);
           setSyncNotice({
             type: "success",
             text: result.summary,
           });
           setLastSyncedAt(new Date().toLocaleTimeString("id-ID"));
+          if (result.openAnalyzerAfter) {
+            setActiveTab("analisis_cerdas");
+          }
         }}
       />
 

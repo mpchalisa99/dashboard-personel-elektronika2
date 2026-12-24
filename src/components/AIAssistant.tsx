@@ -1,6 +1,13 @@
 import React, { useState, useRef, useEffect } from "react";
-import { MessageSquare, Send, Sparkles, X, RefreshCw, Trash2, Copy, Check, ShieldCheck } from "lucide-react";
+import { MessageSquare, Send, Sparkles, X, RefreshCw, Trash2, Copy, Check } from "lucide-react";
 import { UserProfile } from "../data/users";
+import type { Personnel } from "../mockData";
+import type { LocalKaporlapRecord, LocalRegulationDoc } from "../utils/localHubDb";
+import {
+  answerDriveQuestionLocally,
+  buildCompactDriveContextForAI,
+  buildCrossAnalysisReport,
+} from "../utils/personnelRegulationAnalyzer";
 
 interface Message {
   role: "user" | "model";
@@ -31,17 +38,25 @@ const QUICK_TOPICS = [
 
 interface AIAssistantProps {
   currentUser?: UserProfile | null;
+  personnel?: Personnel[];
+  kaporlapList?: LocalKaporlapRecord[];
+  regulations?: LocalRegulationDoc[];
 }
 
-export default function AIAssistant({ currentUser }: AIAssistantProps) {
+export default function AIAssistant({
+  currentUser,
+  personnel = [],
+  kaporlapList = [],
+  regulations = [],
+}: AIAssistantProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [messages, setMessages] = useState<Message[]>([
     {
       role: "model",
       text: currentUser
-        ? `Siap Komando, ${currentUser.pangkatNama} (${currentUser.jabatan})! Saya adalah Asisten AI Pembinaan Profesi Elektronika TNI AU. Ada yang bisa saya bantu terkait analisis database kekuatan personel atau kebutuhan satuan baru hari ini?`
-        : "Siap! Saya adalah Asisten AI Pembinaan Profesi Elektronika TNI AU. Ada yang bisa saya bantu terkait analisis database kekuatan personel hari ini?"
+        ? `Siap Komando, ${currentUser.pangkatNama} (${currentUser.jabatan})! Saya siap membantu menganalisis data personel dan regulasi yang Anda muat dari Folder Google Drive Korps Elektronika.`
+        : "Siap! Saya siap membantu menganalisis data personel dan regulasi yang dimuat dari Folder Google Drive Korps Elektronika."
     }
   ]);
 
@@ -51,7 +66,7 @@ export default function AIAssistant({ currentUser }: AIAssistantProps) {
       setMessages([
         {
           role: "model",
-          text: `Siap Komando, ${currentUser.pangkatNama} (${currentUser.jabatan})! Saya adalah Asisten AI Pembinaan Profesi Elektronika TNI AU. Ada yang bisa saya bantu terkait analisis database kekuatan personel atau kebutuhan satuan baru hari ini?`
+          text: `Siap Komando, ${currentUser.pangkatNama} (${currentUser.jabatan})! Saya siap membantu menganalisis data personel dan regulasi yang Anda muat dari Folder Google Drive Korps Elektronika.`
         }
       ]);
     }
@@ -76,18 +91,40 @@ export default function AIAssistant({ currentUser }: AIAssistantProps) {
     const prompt = textToSend || inputValue;
     if (!prompt.trim() || isLoading) return;
 
-    // Add user message
     const newMsg: Message = { role: "user", text: prompt };
     setMessages((prev) => [...prev, newMsg]);
     if (!textToSend) setInputValue("");
     setIsLoading(true);
 
-    if (!navigator.onLine) {
+    if (personnel.length === 0 && regulations.length === 0) {
       setMessages((prev) => [
         ...prev,
         {
           role: "model",
-          text: `**Siap, Komando.** Perangkat saat ini berada dalam **Mode Offline (Tanpa Sinyal Internet)**. Fitur analisis cerdas AI memerlukan koneksi internet, namun seluruh **Bank Data Personel**, tabel pencarian, dan bagan organisasi Satrad tetap dapat Anda akses dan telusuri sepenuhnya dari memori lokal (IndexedDB).`,
+          text: `**Belum ada data dari Google Drive yang dimuat.**\n\n• Aplikasi berjalan dalam mode **Zero Seed Data (0 data)** agar HP tetap super ringan.\n• Klik tombol **Muat & Analisis dari Drive** di bagian atas untuk memilih file dari Folder Drive \`1oyescsEcNceqehTryKl5ZVC7Y8Kpc6sp\` (.lekenc, Excel/CSV, Word, PDF, JPG/PNG), lalu tanyakan analisis Anda.`,
+          modelUsed: "Drive-Only Guard",
+        },
+      ]);
+      setIsLoading(false);
+      return;
+    }
+
+    const report = buildCrossAnalysisReport(personnel, regulations, kaporlapList);
+    const offlineAnswer = answerDriveQuestionLocally(prompt, report, personnel, regulations);
+
+    if (!navigator.onLine) {
+      const citedFooter =
+        offlineAnswer.citedSources.length > 0
+          ? `\n\n### Rujukan Regulasi Sumber\n${offlineAnswer.citedSources
+              .map((c) => `- **${c.fileName}** — ${c.judul}`)
+              .join("\n")}`
+          : "";
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: "model",
+          text: `${offlineAnswer.answerText}${citedFooter}`,
+          modelUsed: "Engine Aturan Lokal (Offline)",
         },
       ]);
       setIsLoading(false);
@@ -95,47 +132,53 @@ export default function AIAssistant({ currentUser }: AIAssistantProps) {
     }
 
     try {
-      // Collect history
       const history = messages.slice(1).map((m) => ({
         role: m.role,
         text: m.text,
       }));
+      const driveContext = buildCompactDriveContextForAI(prompt, report, personnel, regulations);
 
-      const response = await fetch("/api/chat", {
+      const response = await fetch("/api/drive-analyzer/query", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          message: prompt,
+          question: prompt,
+          driveContext,
           chatHistory: history,
         }),
       });
 
       const data = await response.json();
-      if (data.success) {
+      if (data.success && data.text) {
         setMessages((prev) => [
           ...prev,
           {
             role: "model",
             text: data.text,
-            modelUsed: data.modelUsed,
-            fallbackTriggered: data.fallbackTriggered,
+            modelUsed: data.modelUsed || "Gemini AI Drive Analyzer",
+            fallbackTriggered: Boolean(data.fallbackTriggered),
           },
         ]);
       } else {
-        // Clean error message so raw JSON is never shown to the user
-        let cleanErr = data.error || "Gagal memproses permintaan.";
-        if (cleanErr.includes("503") || cleanErr.includes("UNAVAILABLE") || cleanErr.includes("high demand")) {
-          cleanErr = "Model AI utama sedang mengalami lonjakan beban kerja sementara (503). Sistem telah disiapkan untuk beralih otomatis ke model cadangan. Silakan kirim ulang pesan Anda.";
-        }
         setMessages((prev) => [
           ...prev,
-          { role: "model", text: `Mohon maaf Komando, terjadi kendala: ${cleanErr}` },
+          {
+            role: "model",
+            text: offlineAnswer.answerText,
+            modelUsed: "Engine Aturan Lokal (Fallback)",
+            fallbackTriggered: true,
+          },
         ]);
       }
-    } catch (error: any) {
+    } catch {
       setMessages((prev) => [
         ...prev,
-        { role: "model", text: `Gagal menghubungi asisten AI. Sistem sedang mencoba menghubungkan ke layanan cadangan.` },
+        {
+          role: "model",
+          text: offlineAnswer.answerText,
+          modelUsed: "Engine Aturan Lokal (Fallback)",
+          fallbackTriggered: true,
+        },
       ]);
     } finally {
       setIsLoading(false);
