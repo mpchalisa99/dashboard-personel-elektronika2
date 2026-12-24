@@ -4149,11 +4149,20 @@ export default function PersonnelTable({
                   </div>
                   <div className="flex justify-between py-0.5 border-b border-zinc-850">
                     <span className="text-zinc-500">Pendidikan Terakhir:</span>
-                    <span className="text-zinc-200 font-bold text-[10.5px]">{selectedPerson.PENDIDIKAN || "-"}</span>
+                    {(() => {
+                      const dikumti = (selectedPerson as any).DIKUMTI || (selectedPerson as any).dikumti || "";
+                      const dikmilti = (selectedPerson as any).DIKMILTI || (selectedPerson as any).dikmilti || "";
+                      const pend = dikumti && dikmilti ? `${dikumti} / ${dikmilti}` : (dikumti || dikmilti || selectedPerson.PENDIDIKAN || "-");
+                      return <span className="text-zinc-200 font-bold text-[10.5px]">{pend}</span>;
+                    })()}
                   </div>
                   <div className="flex justify-between py-0.5 border-b border-zinc-850">
                     <span className="text-zinc-500">Dikbang:</span>
-                    <span className="text-zinc-300 italic truncate max-w-[150px] text-[10.5px]" title={selectedPerson.DIKBANG}>{selectedPerson.DIKBANG || "-"}</span>
+                    {(() => {
+                      const dikbangArr = (selectedPerson as any).dikbangum;
+                      const dikbangStr = Array.isArray(dikbangArr) ? dikbangArr.join(", ") : (dikbangArr || selectedPerson.DIKBANG || "-");
+                      return <span className="text-zinc-300 italic truncate max-w-[150px] text-[10.5px]" title={dikbangStr}>{dikbangStr}</span>;
+                    })()}
                   </div>
                   <div className="flex justify-between py-0.5 border-b border-zinc-850">
                     <span className="text-zinc-500">Sumber / Leting:</span>

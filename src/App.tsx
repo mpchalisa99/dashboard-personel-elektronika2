@@ -82,6 +82,7 @@ import {
   ChevronDown,
   ShieldCheck,
   KeyRound,
+  Database,
 } from "lucide-react";
 import BaganValidasiOrganisasi from "./components/BaganValidasiOrganisasi";
 import PejabatPatiTable from "./components/PejabatPatiTable";
@@ -490,11 +491,11 @@ export default function App() {
           }
           setLoading(false);
         } else {
-          const normalizedMock = normalizePersonnelList(mockPersonnelData, {
-            sourceLabel: "Master Bawaan",
-          }) as LocalPersonnelRecord[];
-          setData(normalizedMock);
-          await saveLocalPersonnel(normalizedMock);
+          setData([]);
+          setKaporlapList([]);
+          setRegulations([]);
+          setAuditLog([]);
+          setPendingOutboxCount(0);
           setLoading(false);
         }
       }
@@ -1267,6 +1268,22 @@ export default function App() {
     [kasubdis.isUnlocked]
   );
 
+  const handlePurgeAllLocalData = useCallback(async () => {
+    setData([]);
+    setKaporlapList([]);
+    setRegulations([]);
+    setAuditLog([]);
+    setPendingOutboxCount(0);
+    setHubRevision(1);
+    setLastSyncedAt("");
+    setLastCheckedAt("");
+    setSyncNotice({
+      type: "success",
+      text: "Seluruh data lokal berhasil dikosongkan. Aplikasi siap diisi ulang.",
+    });
+    return { ok: true, summary: "Seluruh data lokal berhasil dikosongkan." };
+  }, []);
+
   if (!currentUser) {
     return <LoginScreen onLoginSuccess={(u) => setCurrentUser(u)} />;
   }
@@ -1596,15 +1613,60 @@ export default function App() {
           </button>
         </nav>
 
-        {/* Loading State hanya jika belum ada data lokal sama sekali */}
+        {/* Loading State hanya jika sedang memuat awal */}
         {loading && data.length === 0 ? (
           <div className="h-80 flex flex-col items-center justify-center gap-4 bg-zinc-900 p-6 rounded-2xl border border-zinc-800 shadow-xl">
             <RefreshCw className="w-10 h-10 text-sky-400 animate-spin" />
             <div className="text-center space-y-1">
               <p className="text-[17px] font-bold text-white">Membuka Penyimpanan Lokal Aman...</p>
               <p className="text-[15px] text-zinc-300">
-                Menyiapkan Master Perwira, Bintara, Tamtama, Kaporlap &amp; Regulasi...
+                Memeriksa IndexedDB perangkat...
               </p>
+            </div>
+          </div>
+        ) : !loading && data.length === 0 && activeTab === "eksisting" ? (
+          <div className="flex flex-col items-center justify-center text-center p-8 sm:p-12 rounded-3xl border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] shadow-xl space-y-6 max-w-3xl mx-auto my-6 animate-fade-in">
+            <div className="w-20 h-20 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 shadow-inner">
+              <Database className="w-10 h-10" />
+            </div>
+            <div className="space-y-2 max-w-xl">
+              <h2 className="text-2xl sm:text-3xl font-black text-[var(--theme-text-primary)]">
+                Sistem Personel Siap Digunakan
+              </h2>
+              <p className="text-[15px] sm:text-[16px] text-[var(--theme-text-muted)] leading-relaxed">
+                Penyimpanan lokal perangkat dalam kondisi bersih (<strong>0 Personel &amp; 0 Regulasi</strong>). Memori HP ringan dan siap diisi ulang data mutakhir Korps Elektronika.
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 w-full sm:w-auto pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setUpdateDataInitialSection("smart");
+                  setShowUpdateDataModal(true);
+                }}
+                className="w-full sm:w-auto min-h-[52px] px-6 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-[15px] flex items-center justify-center gap-2 cursor-pointer shadow-lg transition-transform active:scale-95"
+              >
+                <Upload className="w-5 h-5" />
+                <span>Update Data &amp; Regulasi</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setUpdateDataInitialSection("vault");
+                  setShowUpdateDataModal(true);
+                }}
+                className="w-full sm:w-auto min-h-[52px] px-6 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[15px] flex items-center justify-center gap-2 cursor-pointer shadow-lg transition-transform active:scale-95"
+              >
+                <Lock className="w-5 h-5" />
+                <span>Ambil &amp; Dekripsi dari GDrive (.lekenc)</span>
+              </button>
+            </div>
+
+            <div className="pt-4 border-t border-[var(--theme-card-border)]/60 text-[13px] text-[var(--theme-text-muted)] flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>Arsitektur Offline-First &amp; Enkripsi AES-256-GCM siap memproses file Master Perwira, Bintara, &amp; Tamtama.</span>
             </div>
           </div>
         ) : activeTab === "eksisting" ? (
@@ -1746,6 +1808,7 @@ export default function App() {
         onRestoreBackup={handleRestoreBackup}
         onClearRegulations={handleClearRegulations}
         onResetLocalCache={handleResetLocalCache}
+        onPurgeAllLocalData={handlePurgeAllLocalData}
       />
 
       <UpdateRegulasiModal

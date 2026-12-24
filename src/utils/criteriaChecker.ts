@@ -1733,10 +1733,13 @@ export function checkGeneralUKPEligibility(person: Personnel): EligibilityReport
  */
 export function isLulusanSeskoTNI(person: any): boolean {
   if (!person) return false;
+  if (person.isSeskoTni === true) return true;
+  const dikbangumStr = Array.isArray(person.dikbangum) ? person.dikbangum.join(" ") : String(person.dikbangum || "");
   const fields = [
     person.DIKBANG,
     person.DIKMILTI,
     person.DIKBANGUM,
+    dikbangumStr,
     person.TRAINING,
     person["KURSUS / DIKLAT"],
     person.STATUS_KELULUSAN
@@ -1754,10 +1757,13 @@ export function isLulusanSeskoTNI(person: any): boolean {
  */
 export function isLulusanLemhannas(person: any): boolean {
   if (!person) return false;
+  if (person.isLemhannas === true) return true;
+  const dikbangumStr = Array.isArray(person.dikbangum) ? person.dikbangum.join(" ") : String(person.dikbangum || "");
   const fields = [
     person.DIKBANG,
     person.DIKMILTI,
     person.DIKBANGUM,
+    dikbangumStr,
     person.TRAINING,
     person["KURSUS / DIKLAT"],
     person.STATUS_KELULUSAN

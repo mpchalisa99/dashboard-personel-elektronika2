@@ -26,6 +26,7 @@ import {
   inferPersonnelCategory,
   parsePersonnelUploadFile,
   purgePwaCachesAndServiceWorker,
+  purgeAllLocalCollectionsData,
 } from "../utils/localHubDb";
 import {
   DEFAULT_DRIVE_FOLDER_ID,
@@ -71,6 +72,7 @@ interface UpdateSumberDataModalProps {
   onResetLocalCache?: (options: {
     includePersonnelAndKaporlap: boolean;
   }) => Promise<{ ok: boolean; summary?: string; error?: string }>;
+  onPurgeAllLocalData?: () => Promise<{ ok: boolean; summary?: string; error?: string }>;
 }
 
 const CATEGORY_OPTIONS: Array<{ id: PersonnelCategory; label: string; desc: string }> = [
@@ -97,6 +99,7 @@ export default function UpdateSumberDataModal({
   onRestoreBackup,
   onClearRegulations,
   onResetLocalCache,
+  onPurgeAllLocalData,
 }: UpdateSumberDataModalProps) {
   const [section, setSection] = useState<"smart" | "upload" | "single" | "backup" | "vault">(initialSection);
 
@@ -174,7 +177,38 @@ export default function UpdateSumberDataModal({
 
   const [confirmClearRegs, setConfirmClearRegs] = useState(false);
   const [confirmResetCache, setConfirmResetCache] = useState(false);
+  const [confirmPurgeLocal, setConfirmPurgeLocal] = useState(false);
   const [resetIncludeMaster, setResetIncludeMaster] = useState(false);
+
+  const handlePurgeAllLocalData = async () => {
+    if (!isUnlocked) {
+      onRequestUnlock();
+      return;
+    }
+    setBusy(true);
+    setResultMsg(null);
+    try {
+      await purgeAllLocalCollectionsData();
+      if (onPurgeAllLocalData) {
+        await onPurgeAllLocalData();
+      }
+      setConfirmPurgeLocal(false);
+      setResultMsg({
+        ok: true,
+        text: "Seluruh data lokal berhasil dikosongkan. Aplikasi siap diisi ulang.",
+      });
+      setTimeout(() => {
+        window.location.reload();
+      }, 1200);
+    } catch (err) {
+      setResultMsg({
+        ok: false,
+        text: formatSyncError(err, "Gagal mengosongkan data lokal di HP."),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
   const [category, setCategory] = useState<PersonnelCategory>("perwira");
   const [mode, setMode] = useState<"merge" | "replace">("merge");
   const [fileName, setFileName] = useState("");
@@ -1283,7 +1317,73 @@ export default function UpdateSumberDataModal({
                   )}
                 </div>
 
-                {/* 3. Reset Cache PWA & Service Worker */}
+                {/* 3. Tombol Utama: Kosongkan Seluruh Data di HP (Buat HP Ringan) */}
+                <div className="rounded-xl border border-rose-500/60 bg-rose-950/25 p-4 space-y-3">
+                  <div>
+                    <div className="text-[16px] font-extrabold text-rose-300 flex items-center gap-2">
+                      <Trash2 className="w-5 h-5 text-rose-400 shrink-0" />
+                      <span>Kosongkan Seluruh Data di HP (Buat HP Ringan)</span>
+                    </div>
+                    <p className="text-[14px] text-zinc-300 mt-1 leading-relaxed">
+                      Mengosongkan seluruh data lokal (Master Perwira, Bintara, Tamtama, Kaporlap, Regulasi, dan antrean IndexedDB) agar memori HP/browser kembali bersih dan ringan (0 data).
+                    </p>
+                    <p className="text-[12.5px] text-emerald-400 mt-1 font-medium">
+                      ✓ Data di Firebase Firestore (<span className="font-mono">data-personel-8bd3b</span>) dan file cadangan di Google Drive (.lekenc) TIDAK akan terhapus.
+                    </p>
+                  </div>
+
+                  {!confirmPurgeLocal ? (
+                    <button
+                      id="btn-purge-local-storage"
+                      type="button"
+                      disabled={!isUnlocked || busy}
+                      onClick={() => {
+                        if (!isUnlocked) {
+                          onRequestUnlock();
+                          return;
+                        }
+                        setConfirmClearRegs(false);
+                        setConfirmResetCache(false);
+                        setConfirmPurgeLocal(true);
+                      }}
+                      className="min-h-[50px] px-5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-[15px] font-extrabold flex items-center justify-center gap-2 cursor-pointer shadow-lg transition-all"
+                    >
+                      <Trash2 className="w-4 h-4 shrink-0" />
+                      <span>Kosongkan Data Lokal (Buat HP Ringan)</span>
+                    </button>
+                  ) : (
+                    <div className="rounded-xl border border-rose-500 bg-rose-950/70 p-4 space-y-3 animate-fade-in">
+                      <div className="text-[15px] font-extrabold text-rose-100">
+                        Konfirmasi: Kosongkan seluruh data personel, Kaporlap, &amp; regulasi di perangkat HP ini?
+                      </div>
+                      <p className="text-[13.5px] text-rose-200/90 leading-snug">
+                        Aplikasi akan mulai dari kondisi bersih (0 data) dan tidak membuat HP ngelag. Pengaturan tema dan ID Google Drive tetap dipertahankan.
+                      </p>
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <button
+                          id="btn-confirm-purge-local"
+                          type="button"
+                          disabled={busy}
+                          onClick={handlePurgeAllLocalData}
+                          className="min-h-[48px] px-5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-[15px] font-black flex items-center gap-2 cursor-pointer shadow-xl"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                          <span>{busy ? "Mengosongkan..." : "Ya, Kosongkan Sekarang"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setConfirmPurgeLocal(false)}
+                          className="min-h-[48px] px-5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[15px] font-bold cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 4. Reset Cache PWA & Service Worker */}
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3.5 space-y-3">
                   <div>
                     <div className="text-[15px] font-bold text-white">

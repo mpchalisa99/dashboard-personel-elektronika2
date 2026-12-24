@@ -141,7 +141,7 @@ export function detectPersonnelAnomalies(
     }
 
     // 3. Pendidikan Terakhir kosong
-    const pendidikanStr = p.PENDIDIKAN;
+    const pendidikanStr = p.PENDIDIKAN || (p as any).DIKUMTI || (p as any).dikumti || (p as any).DIKMILTI || (p as any).dikmilti || (p as any).DIKBANGUM || (p as any).dikbangum;
     if (isBlankValue(pendidikanStr)) {
       categories.push("pendidikan_missing");
       labels.push("Pendidikan Kosong");

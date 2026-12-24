@@ -1,5 +1,6 @@
 import * as XLSX from "xlsx";
 import type { Personnel } from "../mockData";
+import { COLLECTIONS } from "./vaultCollections";
 import {
   normalizePersonnelList,
   normalizePersonnelRecord,
@@ -515,6 +516,55 @@ export async function resetLocalCacheDB(options: {
     }
   } catch {
     // ignore
+  }
+}
+
+export async function purgeAllLocalCollectionsData(): Promise<void> {
+  try {
+    const db = await openDB();
+    const stores = Array.from(
+      new Set([
+        COLLECTIONS.MASTER_PERWIRA,
+        COLLECTIONS.MASTER_BATA,
+        COLLECTIONS.KAPORLAP,
+        COLLECTIONS.REGULATIONS,
+        COLLECTIONS.AUDIT_LOGS,
+        "outbox",
+        "meta",
+      ])
+    );
+    const tx = db.transaction(stores, "readwrite");
+    for (const s of stores) {
+      if (db.objectStoreNames.contains(s)) {
+        tx.objectStore(s).clear();
+      }
+    }
+    await txDone(tx);
+  } catch (err) {
+    console.warn("Gagal membersihkan IndexedDB:", err);
+  }
+
+  // Bersihkan data cache di localStorage (pertahankan tema, font scale, Google Drive Folder ID, dan info login)
+  try {
+    const PRESERVED_KEYS = new Set([
+      "diskomlekau_theme",
+      "diskomlekau_font_scale",
+      "diskomlekau_drive_folder_id_v1",
+      "diskomlekau_auth_user",
+    ]);
+
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && !PRESERVED_KEYS.has(key)) {
+        toRemove.push(key);
+      }
+    }
+    for (const k of toRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch (err) {
+    console.warn("Gagal membersihkan localStorage:", err);
   }
 }
 
