@@ -1,6 +1,7 @@
 import * as XLSX from "xlsx";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import { extractDocxText } from "./smartMultiFormatReader";
 import type {
   LocalKaporlapRecord,
   LocalPersonnelRecord,
@@ -980,6 +981,47 @@ async function parseSingleFileToParts(file: File): Promise<RawParsedPart[]> {
         attachmentDataUrl: dataUrl || undefined,
         isScannedPdf: extracted.isScanned,
         pdfPageCount: extracted.pageCount,
+      },
+    ];
+  }
+
+  if (lower.endsWith(".docx")) {
+    const buffer = await file.arrayBuffer();
+    const docText = await extractDocxText(buffer);
+    const dataUrl = file.size <= 1_200_000 ? await fileToDataUrl(file) : "";
+    return [
+      {
+        id: `part-${file.name}-docx-${Math.random().toString(36).slice(2, 6)}`,
+        sourceLabel: file.name,
+        fileName: file.name,
+        kind: "text_doc",
+        headers: [],
+        rows: [],
+        textSnippet: docText,
+        attachmentName: file.name,
+        attachmentMime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        attachmentSizeBytes: file.size,
+        attachmentDataUrl: dataUrl || undefined,
+      },
+    ];
+  }
+
+  if (lower.match(/\.(jpg|jpeg|png|webp)$/)) {
+    const dataUrl = await fileToDataUrl(file);
+    return [
+      {
+        id: `part-${file.name}-img-${Math.random().toString(36).slice(2, 6)}`,
+        sourceLabel: file.name,
+        fileName: file.name,
+        kind: "text_doc",
+        headers: [],
+        rows: [],
+        textSnippet: "[Gambar / Dokumen Scan — Memerlukan ekstraksi AI Vision atau input manual]",
+        attachmentName: file.name,
+        attachmentMime: file.type || "image/jpeg",
+        attachmentSizeBytes: file.size,
+        attachmentDataUrl: dataUrl || undefined,
+        isScannedPdf: true,
       },
     ];
   }

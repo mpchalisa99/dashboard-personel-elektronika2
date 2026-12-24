@@ -108,13 +108,27 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
               className="w-11 h-12 sm:w-12 sm:h-14 object-contain shrink-0 drop-shadow-[0_2px_10px_rgba(250,204,21,0.35)]"
               referrerPolicy="no-referrer"
             />
-            <div className="min-w-0">
-              <div className="text-[13px] font-bold tracking-wide text-[var(--theme-brand-title)]">
-                TNI ANGKATAN UDARA · SWA BHUWANA PAKSA
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="min-w-0">
+                <div className="text-[13px] font-bold tracking-wide text-[var(--theme-brand-title)]">
+                  TNI ANGKATAN UDARA · SWA BHUWANA PAKSA
+                </div>
+                <h1 className="text-[15px] sm:text-lg font-extrabold text-[var(--theme-text-primary)] leading-tight truncate">
+                  Dinas Komunikasi dan Elektronika
+                </h1>
               </div>
-              <h1 className="text-[15px] sm:text-lg font-extrabold text-[var(--theme-text-primary)] leading-tight truncate">
-                Dinas Komunikasi dan Elektronika
-              </h1>
+
+              <div
+                className="w-11 h-11 sm:w-12 sm:h-12 shrink-0 rounded-full overflow-hidden bg-[#030712] border flex items-center justify-center shadow-[0_2px_10px_rgba(250,204,21,0.28)]"
+                style={{ borderColor: "var(--theme-logo-border)" }}
+              >
+                <img
+                  src="/assets/aistudio/1794622160588_bf320b0e-picsay__1__166e4b0f.png"
+                  alt="Logo Petir Korps Elektronika"
+                  className="w-full h-full object-cover scale-[1.08]"
+                  referrerPolicy="no-referrer"
+                />
+              </div>
             </div>
           </div>
 
@@ -122,12 +136,6 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
             <div className="hidden sm:flex items-center gap-1.5 text-[14px] text-[var(--theme-text-secondary)]">
               <ShieldCheck className="w-4 h-4 text-emerald-400" />
               <span>Akses Dinas</span>
-            </div>
-            <div
-              className="w-11 h-11 rounded-full overflow-hidden bg-[var(--theme-inset-bg)] border flex items-center justify-center shrink-0"
-              style={{ borderColor: "var(--theme-logo-border)" }}
-            >
-              <LogoElektronika className="w-full h-full object-contain p-0.5" />
             </div>
           </div>
         </div>

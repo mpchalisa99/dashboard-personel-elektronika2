@@ -12,6 +12,8 @@ import {
   Trash2,
   RefreshCw,
   Sparkles,
+  ShieldCheck,
+  Unlock,
 } from "lucide-react";
 import {
   BackupPackageV1,
@@ -25,11 +27,21 @@ import {
   parsePersonnelUploadFile,
   purgePwaCachesAndServiceWorker,
 } from "../utils/localHubDb";
+import {
+  DEFAULT_DRIVE_FOLDER_ID,
+  getStoredDriveFolderId,
+  setStoredDriveFolderId,
+  encryptVaultPackage,
+  decryptVaultPackage,
+  gatherVaultDataUsingCollections,
+  restoreVaultDataUsingCollections,
+  COLLECTIONS,
+} from "../utils/googleDriveVault";
 import SmartAutoUploadPanel, { type SmartBatchCommitPayload } from "./SmartAutoUploadPanel";
 
 interface UpdateSumberDataModalProps {
   isOpen: boolean;
-  initialSection?: "smart" | "upload" | "single" | "backup";
+  initialSection?: "smart" | "upload" | "single" | "backup" | "vault";
   initialSingleNrp?: string;
   onClose: () => void;
   isUnlocked: boolean;
@@ -86,7 +98,79 @@ export default function UpdateSumberDataModal({
   onClearRegulations,
   onResetLocalCache,
 }: UpdateSumberDataModalProps) {
-  const [section, setSection] = useState<"smart" | "upload" | "single" | "backup">(initialSection);
+  const [section, setSection] = useState<"smart" | "upload" | "single" | "backup" | "vault">(initialSection);
+
+  const [vaultPassphrase, setVaultPassphrase] = useState("");
+  const [vaultPassphraseConfirm, setVaultPassphraseConfirm] = useState("");
+  const [vaultDriveFolderId, setVaultDriveFolderId] = useState(getStoredDriveFolderId());
+  const [decryptFile, setDecryptFile] = useState<File | null>(null);
+  const [decryptPassphrase, setDecryptPassphrase] = useState("");
+
+  const handleEncryptAndSaveVault = async () => {
+    if (!isUnlocked) {
+      onRequestUnlock();
+      return;
+    }
+    if (!vaultPassphrase || vaultPassphrase !== vaultPassphraseConfirm) {
+      setResultMsg({ ok: false, text: "Passphrase brankas kosong atau konfirmasi tidak cocok." });
+      return;
+    }
+    setBusy(true);
+    setResultMsg(null);
+    try {
+      setStoredDriveFolderId(vaultDriveFolderId);
+      const vaultData = await gatherVaultDataUsingCollections();
+      const blob = await encryptVaultPackage(vaultData, vaultPassphrase);
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `diskomlekau_vault_${new Date().toISOString().slice(0, 10)}.lekenc`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      setResultMsg({
+        ok: true,
+        text: `Brankas berhasil dienkripsi (AES-256-GCM) menggunakan COLLECTIONS (${Object.keys(vaultData.collections).length} koleksi). File .lekenc diunduh — silakan unggah ke Google Drive folder: ${vaultDriveFolderId}`,
+      });
+      setVaultPassphrase("");
+      setVaultPassphraseConfirm("");
+    } catch (err) {
+      setResultMsg({ ok: false, text: formatSyncError(err, "Gagal mengenkripsi brankas GDrive.") });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDecryptAndRestoreVault = async () => {
+    if (!isUnlocked) {
+      onRequestUnlock();
+      return;
+    }
+    if (!decryptFile || !decryptPassphrase) {
+      setResultMsg({ ok: false, text: "Pilih file .lekenc dan masukkan passphrase dekripsi." });
+      return;
+    }
+    setBusy(true);
+    setResultMsg(null);
+    try {
+      const buffer = await decryptFile.arrayBuffer();
+      const decryptedPayload = await decryptVaultPackage(buffer, decryptPassphrase);
+      const res = await restoreVaultDataUsingCollections(decryptedPayload);
+      setResultMsg({ ok: true, text: res.summary });
+      setDecryptFile(null);
+      setDecryptPassphrase("");
+      setTimeout(() => {
+        window.location.reload();
+      }, 1500);
+    } catch (err) {
+      setResultMsg({ ok: false, text: formatSyncError(err, "Gagal mendekripsi file .lekenc (passphrase salah atau file rusak).") });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const [confirmClearRegs, setConfirmClearRegs] = useState(false);
   const [confirmResetCache, setConfirmResetCache] = useState(false);
@@ -366,6 +450,20 @@ export default function UpdateSumberDataModal({
             <Layers className="w-4 h-4 shrink-0" />
             <span>Backup / Restore</span>
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSection("vault");
+              setResultMsg(null);
+              setParseError(null);
+            }}
+            className={`min-h-[50px] flex-1 min-w-[145px] rounded-xl text-[13.5px] sm:text-[14px] font-bold flex items-center justify-center gap-1.5 cursor-pointer px-3 ${
+              section === "vault" ? "bg-emerald-600 text-white" : "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+            }`}
+          >
+            <Lock className="w-4 h-4 shrink-0" />
+            <span>Brankas GDrive</span>
+          </button>
         </div>
 
         <div className="p-5 overflow-y-auto space-y-4">
@@ -407,7 +505,146 @@ export default function UpdateSumberDataModal({
             </div>
           )}
 
-          {section === "smart" ? (
+          {section === "vault" ? (
+            <div className="space-y-6">
+              <div className="rounded-2xl border border-emerald-500/40 bg-emerald-950/20 p-5 space-y-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 flex items-center justify-center shrink-0">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-[17px] font-extrabold text-white">Brankas Google Drive (AES-256-GCM)</h3>
+                    <p className="text-[13.5px] text-emerald-200/90">
+                      Enkripsi client-side tingkat militer untuk seluruh data koleksi sistem personel &amp; regulasi (.lekenc).
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-3 pt-2 border-t border-emerald-500/20">
+                  <div>
+                    <label className="block text-[13px] font-bold text-zinc-300 mb-1">
+                      ID Folder Google Drive (Default &amp; Custom)
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={vaultDriveFolderId}
+                        onChange={(e) => setVaultDriveFolderId(e.target.value)}
+                        placeholder="Contoh: 1oyescsEcNceqehTryKl5ZVC7Y8Kpc6sp"
+                        className="flex-1 min-h-[46px] rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 text-sm text-white focus:border-emerald-400 focus:outline-none"
+                      />
+                      <a
+                        href={`https://drive.google.com/drive/folders/${vaultDriveFolderId || DEFAULT_DRIVE_FOLDER_ID}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="min-h-[46px] px-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-emerald-300 text-sm font-bold flex items-center gap-1.5 shrink-0"
+                      >
+                        Buka Folder GDrive
+                      </a>
+                    </div>
+                    <p className="text-[12px] text-zinc-400 mt-1">
+                      Link Folder: <span className="font-mono text-emerald-400">https://drive.google.com/drive/folders/{vaultDriveFolderId || DEFAULT_DRIVE_FOLDER_ID}</span>
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Action 1: Enkripsi & Simpan */}
+              <div className="rounded-2xl border border-zinc-700 bg-zinc-950 p-5 space-y-4">
+                <h4 className="text-[15px] font-extrabold text-white flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  <span>1. Enkripsi &amp; Simpan ke Google Drive (.lekenc)</span>
+                </h4>
+                <p className="text-[13.5px] text-zinc-300">
+                  Mengenkripsi seluruh data koleksi (<code className="text-emerald-300">COLLECTIONS</code>) menggunakan AES-GCM 256-bit dan PBKDF2 SHA-256 (100.000 iterasi).
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[13px] font-bold text-zinc-300 mb-1">Passphrase Brankas</label>
+                    <input
+                      type="password"
+                      value={vaultPassphrase}
+                      onChange={(e) => setVaultPassphrase(e.target.value)}
+                      placeholder="Masukkan passphrase rahasia"
+                      className="w-full min-h-[46px] rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 text-sm text-white focus:border-emerald-400 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[13px] font-bold text-zinc-300 mb-1">Ulangi Passphrase</label>
+                    <input
+                      type="password"
+                      value={vaultPassphraseConfirm}
+                      onChange={(e) => setVaultPassphraseConfirm(e.target.value)}
+                      placeholder="Konfirmasi passphrase"
+                      className="w-full min-h-[46px] rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 text-sm text-white focus:border-emerald-400 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-amber-950/30 border border-amber-500/40 p-3 text-[13px] text-amber-200">
+                  <strong>PERINGATAN:</strong> Passphrase wajib diingat! Jika hilang, file <code className="font-mono">.lekenc</code> tidak dapat dibuka oleh siapa pun (zero-knowledge encryption).
+                </div>
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleEncryptAndSaveVault}
+                  className="w-full min-h-[50px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <Lock className="w-4 h-4" />
+                  <span>{busy ? "Memproses Enkripsi..." : "Enkripsi & Simpan ke GDrive (.lekenc)"}</span>
+                </button>
+              </div>
+
+              {/* Action 2: Ambil & Dekripsi */}
+              <div className="rounded-2xl border border-zinc-700 bg-zinc-950 p-5 space-y-4">
+                <h4 className="text-[15px] font-extrabold text-white flex items-center gap-2">
+                  <RefreshCw className="w-4 h-4 text-sky-400" />
+                  <span>2. Ambil &amp; Dekripsi dari GDrive (.lekenc)</span>
+                </h4>
+                <p className="text-[13.5px] text-zinc-300">
+                  Pilih file <code className="text-sky-300">.lekenc</code> dari perangkat atau Google Drive, masukkan passphrase, dan pulihkan data ke IndexedDB.
+                </p>
+
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-[13px] font-bold text-zinc-300 mb-1">Pilih File .lekenc</label>
+                    <input
+                      type="file"
+                      accept=".lekenc"
+                      onChange={(e) => setDecryptFile(e.target.files?.[0] || null)}
+                      className="w-full text-sm text-zinc-300 file:mr-4 file:py-2.5 file:px-4 file:rounded-xl file:border-0 file:text-sm file:font-bold file:bg-zinc-800 file:text-white hover:file:bg-zinc-700 cursor-pointer"
+                    />
+                    {decryptFile && (
+                      <p className="text-[12.5px] text-emerald-400 mt-1">File terpilih: {decryptFile.name}</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-[13px] font-bold text-zinc-300 mb-1">Passphrase Dekripsi</label>
+                    <input
+                      type="password"
+                      value={decryptPassphrase}
+                      onChange={(e) => setDecryptPassphrase(e.target.value)}
+                      placeholder="Masukkan passphrase untuk membuka brankas"
+                      className="w-full min-h-[46px] rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 text-sm text-white focus:border-sky-400 focus:outline-none"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={busy || !decryptFile || !decryptPassphrase}
+                    onClick={handleDecryptAndRestoreVault}
+                    className="w-full min-h-[50px] rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    <Unlock className="w-4 h-4" />
+                    <span>{busy ? "Mendekripsi & Memulihkan..." : "Ambil & Dekripsi dari GDrive (.lekenc)"}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : section === "smart" ? (
             <SmartAutoUploadPanel
               isUnlocked={isUnlocked}
               onRequestUnlock={onRequestUnlock}
