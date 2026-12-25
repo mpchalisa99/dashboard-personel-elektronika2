@@ -21,6 +21,11 @@ import {
   normalizePersonnelList,
   parseFlexibleDate,
 } from "./personnelNormalizer";
+import {
+  parseExcelMatrixWithSubheaders,
+  cleanHeaderToken,
+} from "./excelMatrixParser";
+export { parseExcelMatrixWithSubheaders };
 import type {
   LocalAuditEntry,
   LocalKaporlapRecord,
@@ -72,178 +77,7 @@ const REGULATION_SIGNAL_REGEX =
   /\b(PERPRES|PERPANG|PERMENHAN|PERKASAU|KEP\/|SKEP\/|KEPUTUSAN|PERATURAN|JUKLAK|JUKNIS|JUKMIN|SURAT\s+EDARAN|SE\/|INSTRUKSI|PASAL\s+\d+|MASA\s+DINAS|UKP|KENAIKAN\s+PANGKAT|PENSIUN|BATAS\s+USIA|BUP|SYARAT|KETENTUAN|UNDANG-UNDANG|UU\s+NO)\b/i;
 
 function normalizeHeaderKey(key: unknown): string {
-  return String(key ?? "")
-    .replace(/^\uFEFF/, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function findHeaderAndSubheader(matrix: any[][]): {
-  headerIdx: number;
-  subHeaderIdx: number | null;
-  dataStartIdx: number;
-} {
-  let bestHeaderIdx = 0;
-  let bestScore = -1;
-
-  for (let i = 0; i < Math.min(matrix.length, 10); i++) {
-    const row = matrix[i];
-    if (!Array.isArray(row)) continue;
-    let score = 0;
-    for (const cell of row) {
-      const s = normalizeHeaderKey(cell).toUpperCase();
-      if (!s) continue;
-      if (PERSONNEL_SIGNAL_REGEX.test(s) || KAPORLAP_SIGNAL_REGEX.test(s)) {
-        score += 3;
-      }
-      if (/^(NRP|NAMA|PANGKAT|JABATAN|SATUAN|DIKBANGUM|DIKMILTI|DIKUMTI)$/i.test(s)) {
-        score += 4;
-      }
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      bestHeaderIdx = i;
-    }
-  }
-
-  let subHeaderIdx: number | null = null;
-  let dataStartIdx = bestHeaderIdx + 1;
-
-  if (dataStartIdx < matrix.length) {
-    const nextRowJoined = (matrix[dataStartIdx] || [])
-      .map((c) => normalizeHeaderKey(c).toUpperCase())
-      .join(" ");
-    if (
-      /\b(6 ANGKA|SEKKAU2|SEKKAU|SESKOAU|SESKO TNI|LEMHANNAS)\b/.test(nextRowJoined) ||
-      ((matrix[dataStartIdx] || []).slice(0, 6).some((c) => String(c).trim() === "1") &&
-        (matrix[dataStartIdx] || []).slice(0, 6).some((c) => String(c).trim() === "2"))
-    ) {
-      subHeaderIdx = dataStartIdx;
-      dataStartIdx = bestHeaderIdx + 2;
-    }
-  }
-
-  return { headerIdx: bestHeaderIdx, subHeaderIdx, dataStartIdx };
-}
-
-export function parseExcelMatrixWithSubheaders(sheet: XLSX.WorkSheet): {
-  headers: string[];
-  rows: Record<string, any>[];
-} {
-  const matrix = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: "" });
-  if (!matrix || matrix.length === 0) return { headers: [], rows: [] };
-
-  const { headerIdx, subHeaderIdx, dataStartIdx } = findHeaderAndSubheader(matrix);
-  const rawHeaders = matrix[headerIdx] || [];
-  const rawSubHeaders = subHeaderIdx !== null ? matrix[subHeaderIdx] || [] : [];
-
-  const maxCols = Math.max(rawHeaders.length, rawSubHeaders.length);
-  const headers: string[] = [];
-  const seen = new Map<string, number>();
-
-  // Track whether we are inside the merged DIKBANGUM block (SEKKAU2, SESKOAU, SESKO TNI, LEMHANNAS)
-  let inDikbangumBlock = false;
-  const dikbangColIndices: Array<{ idx: number; label: string }> = [];
-
-  for (let c = 0; c < maxCols; c++) {
-    const h = normalizeHeaderKey(rawHeaders[c]);
-    const sub = normalizeHeaderKey(rawSubHeaders[c]);
-    const hUpper = h.toUpperCase();
-    const subUpper = sub.toUpperCase();
-
-    if (hUpper.includes("DIKBANGUM")) {
-      inDikbangumBlock = true;
-    } else if (
-      h &&
-      !hUpper.startsWith("UNNAMED") &&
-      !hUpper.startsWith("KOLOM_") &&
-      !/(SEKKAU|SESKO|LEMHANNAS)/i.test(subUpper)
-    ) {
-      inDikbangumBlock = false;
-    }
-
-    if (
-      inDikbangumBlock ||
-      /(SEKKAU2?|SESKOAU|SESKO\s*TNI|LEMHANNAS)/i.test(subUpper)
-    ) {
-      let label = sub || h;
-      if (/SEKKAU/i.test(label)) label = "Sekkau";
-      else if (/SESKOAU/i.test(label)) label = "Seskoau";
-      else if (/SESKO\s*TNI/i.test(label)) label = "Sesko TNI";
-      else if (/LEMHANNAS/i.test(label)) label = "Lemhannas";
-      dikbangColIndices.push({ idx: c, label });
-    }
-
-    let colName = h || sub || `KOLOM_${c + 1}`;
-    const count = seen.get(colName) || 0;
-    seen.set(colName, count + 1);
-    if (count > 0) colName = `${colName}_${count + 1}`;
-    headers.push(colName);
-  }
-
-  const rows: Record<string, any>[] = [];
-  for (let r = dataStartIdx; r < matrix.length; r++) {
-    const arr = matrix[r];
-    if (!Array.isArray(arr)) continue;
-    let hasValue = false;
-    const obj: Record<string, any> = {};
-
-    for (let c = 0; c < headers.length; c++) {
-      const val = arr[c] ?? "";
-      if (val !== "" && val !== null && val !== undefined) hasValue = true;
-      obj[headers[c]] = val;
-    }
-
-    if (!hasValue) continue;
-
-    // Combine 4 DIKBANGUM sub-columns if populated
-    if (dikbangColIndices.length > 0) {
-      const achieved: string[] = [];
-      for (const dCol of dikbangColIndices) {
-        const rawVal = normalizeHeaderKey(arr[dCol.idx]);
-        if (
-          rawVal &&
-          rawVal !== "-" &&
-          rawVal !== "0" &&
-          !/^(tidak|belum|no|false|null)$/i.test(rawVal)
-        ) {
-          // If cell just has "v", "x", "1", "ya", or year/text, keep normalized label
-          if (/^[vx✓✔1yYaA]+$/i.test(rawVal) || /^(19|20)\d{2}$/.test(rawVal)) {
-            achieved.push(dCol.label);
-          } else if (rawVal.toLowerCase().includes(dCol.label.toLowerCase())) {
-            achieved.push(dCol.label);
-          } else {
-            achieved.push(`${dCol.label} (${rawVal})`);
-          }
-        }
-      }
-
-      if (achieved.length > 0) {
-        const existingDik = normalizeHeaderKey(obj.DIKBANG || obj.DIKMILTI || "");
-        const mergedParts = Array.from(
-          new Set([
-            ...achieved,
-            ...(existingDik ? [existingDik] : []),
-          ])
-        );
-        obj.DIKBANG = mergedParts.join(", ");
-      }
-    }
-
-    // Also map DIKUMTI / DIKMILTI into PENDIDIKAN if PENDIDIKAN is absent
-    const dikumti = normalizeHeaderKey(obj.DIKUMTI || obj.DIKUM || obj["DIKUM TI"]);
-    const dikmilti = normalizeHeaderKey(obj.DIKMILTI || obj["DIKMIL TI"]);
-    if (!obj.PENDIDIKAN && (dikumti || dikmilti)) {
-      obj.PENDIDIKAN = dikumti || dikmilti;
-    }
-    if (!obj.DIKBANG && dikmilti) {
-      obj.DIKBANG = dikmilti;
-    }
-
-    rows.push(obj);
-  }
-
-  return { headers, rows };
+  return cleanHeaderToken(key);
 }
 
 function buildRegulationDoc(params: {
@@ -556,6 +390,7 @@ export async function inspectAndClassifyDriveFiles(params: {
         if (hasNrpCol || personnelSignals.length >= 2) {
           const normList = normalizePersonnelList(rows, {
             sourceLabel: wb.SheetNames.length > 1 ? `${file.name} [${sheetName}]` : file.name,
+            strictNrp: true,
           }) as LocalPersonnelRecord[];
 
           if (normList.length > 0) {
@@ -567,7 +402,7 @@ export async function inspectAndClassifyDriveFiles(params: {
               formatLabel: "Spreadsheet Excel/CSV",
               classification: "personel",
               confidence: 97,
-              summary: `Diklasifikasikan sebagai DATA PERSONEL (${normList.length} personel ternormalisasi kunci NRP).`,
+              summary: `Diklasifikasikan sebagai DATA PERSONEL (${normList.length} personel valid NRP 5-6 digit).`,
               recordCount: normList.length,
               matchedSignals: personnelSignals.length > 0 ? personnelSignals : ["NRP", "NAMA", "PANGKAT"],
             });

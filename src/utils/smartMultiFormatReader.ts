@@ -4,6 +4,7 @@ import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { LocalPersonnelRecord } from "./localHubDb";
 import { COLLECTIONS } from "./vaultCollections";
+import { parseExcelMatrixWithSubheaders } from "./excelMatrixParser";
 
 if (typeof window !== "undefined" && pdfjsLib.GlobalWorkerOptions) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -74,9 +75,7 @@ export async function parseMultiFormatFile(file: File): Promise<{
     const workbook = XLSX.read(buffer, { type: "array" });
     const sheetName = workbook.SheetNames[0] || "Sheet1";
     const sheet = workbook.Sheets[sheetName];
-    const matrix = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: "" });
-    const headers = (matrix[0] || []).map((h) => String(h || "").trim());
-    const rows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, { defval: "" });
+    const { headers, rows } = parseExcelMatrixWithSubheaders(sheet);
     return {
       fileType: "Excel/CSV",
       extractedText: JSON.stringify(rows.slice(0, 20), null, 2),

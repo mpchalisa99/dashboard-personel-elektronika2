@@ -1,11 +1,21 @@
 import type { Personnel } from "../mockData";
 import { calculateBUPAndPensionDate } from "./pensionRules";
+import { findRankDefinition, type GolonganType } from "./rankHierarchy";
+import { extractStrictSixDigitNrp } from "./excelMatrixParser";
+
+export interface DataVerificationIssue {
+  field: string;
+  rawValue: string;
+  reason: string;
+  type: "invalid_date" | "formula_error" | "unmapped_subkorps";
+}
 
 export interface PersonnelSourceMeta {
   detectedKeys: string[];
   matchedFields: Record<string, string>;
   sourceLabels: string[];
   rawSnapshot?: Record<string, string>;
+  verificationIssues?: DataVerificationIssue[];
 }
 
 export interface NormalizedPersonnel extends Personnel {
@@ -20,6 +30,7 @@ const EMPTY_STRINGS = new Set([
   "-",
   "--",
   "---",
+  "—",
   "null",
   "undefined",
   "n/a",
@@ -30,17 +41,28 @@ const EMPTY_STRINGS = new Set([
   "tidak ada",
 ]);
 
+export function isExcelFormulaError(val: unknown): boolean {
+  if (val === null || val === undefined || typeof val === "number" || val instanceof Date) {
+    return false;
+  }
+  const s = String(val).trim();
+  if (!s.startsWith("#")) return false;
+  return /^#(N\/A|REF!|VALUE!|DIV\/0!|NAME\?|NUM!|NULL!|CALC!|SPILL!|GETTING_DATA|ERROR!|[A-Z0-9_/!?]+)$/i.test(s);
+}
+
 export function isEmptyField(val: unknown): boolean {
   if (val === null || val === undefined) return true;
   if (typeof val === "number") {
     return Number.isNaN(val) || val === 0;
   }
+  if (isExcelFormulaError(val)) return true;
   const s = String(val).trim().toLowerCase();
   return EMPTY_STRINGS.has(s);
 }
 
 export function cleanTextField(val: unknown): string {
   if (val === null || val === undefined) return "";
+  if (isExcelFormulaError(val)) return "";
   const s = String(val).replace(/\s+/g, " ").trim();
   if (EMPTY_STRINGS.has(s.toLowerCase())) return "";
   return s;
@@ -224,14 +246,132 @@ export function toLocalDateFromFlexible(raw: unknown): Date | null {
   return Number.isNaN(dt.getTime()) ? null : dt;
 }
 
+export function isoToDDMMYYYY(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || "").trim());
+  if (!m) return "";
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+export interface ParsedDateDetailed {
+  iso: string;
+  display: string;
+  isError: boolean;
+  isFormulaError: boolean;
+  rawValue: string;
+  reason?: string;
+}
+
+/**
+ * Mengurai berbagai format tanggal (Date, Excel serial epoch 1899-12-30, DD-MM-YYYY,
+ * DD/MM/YYYY, YYYY-MM-DD, nama bulan) secara defensif tanpa melempar exception.
+ * Nilai non-tanggal (mis. "Kapten" pada TMTPKT) atau error Excel (#N/A, #REF!, #VALUE!)
+ * ditandai isError=true dengan iso="" agar dicatat secara senyap di log verifikasi.
+ */
+export function parseDateDetailed(raw: unknown): ParsedDateDetailed {
+  if (raw === null || raw === undefined) {
+    return { iso: "", display: "", isError: false, isFormulaError: false, rawValue: "" };
+  }
+
+  if (raw instanceof Date) {
+    if (Number.isNaN(raw.getTime())) {
+      return {
+        iso: "",
+        display: "",
+        isError: true,
+        isFormulaError: false,
+        rawValue: String(raw),
+        reason: "Objek tanggal tidak valid",
+      };
+    }
+    const iso = formatIsoDate(raw.getFullYear(), raw.getMonth() + 1, raw.getDate());
+    return {
+      iso,
+      display: iso ? isoToDDMMYYYY(iso) : "",
+      isError: !iso,
+      isFormulaError: false,
+      rawValue: iso || String(raw),
+      reason: iso ? undefined : "Tanggal di luar rentang valid (1920-2100)",
+    };
+  }
+
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw) || raw === 0) {
+      return { iso: "", display: "", isError: false, isFormulaError: false, rawValue: "" };
+    }
+    if (raw < 1000 || raw > 90000) {
+      return {
+        iso: "",
+        display: "",
+        isError: true,
+        isFormulaError: false,
+        rawValue: String(raw),
+        reason: "Angka serial tanggal di luar rentang valid",
+      };
+    }
+    const utcMs = Math.round((raw - 25569) * 86400 * 1000);
+    const d = new Date(utcMs);
+    if (Number.isNaN(d.getTime())) {
+      return {
+        iso: "",
+        display: "",
+        isError: true,
+        isFormulaError: false,
+        rawValue: String(raw),
+        reason: "Gagal mengonversi serial tanggal Excel",
+      };
+    }
+    const iso = formatIsoDate(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+    return {
+      iso,
+      display: iso ? isoToDDMMYYYY(iso) : "",
+      isError: !iso,
+      isFormulaError: false,
+      rawValue: String(raw),
+      reason: iso ? undefined : "Serial tanggal Excel menghasilkan tanggal tidak valid",
+    };
+  }
+
+  const s = String(raw).trim();
+  if (!s || EMPTY_STRINGS.has(s.toLowerCase())) {
+    return { iso: "", display: "", isError: false, isFormulaError: false, rawValue: s };
+  }
+
+  if (isExcelFormulaError(s)) {
+    return {
+      iso: "",
+      display: "",
+      isError: true,
+      isFormulaError: true,
+      rawValue: s,
+      reason: `Error rumus Excel (${s})`,
+    };
+  }
+
+  const parsedIso = parseFlexibleDate(raw);
+  if (parsedIso) {
+    return {
+      iso: parsedIso,
+      display: isoToDDMMYYYY(parsedIso),
+      isError: false,
+      isFormulaError: false,
+      rawValue: s,
+    };
+  }
+
+  return {
+    iso: "",
+    display: "",
+    isError: true,
+    isFormulaError: false,
+    rawValue: s,
+    reason: `Bukan format tanggal valid ("${s}")`,
+  };
+}
+
 export function formatIndonesianDateDisplay(raw: unknown): string {
-  const dt = toLocalDateFromFlexible(raw);
-  if (!dt) return "-";
-  return dt.toLocaleDateString("id-ID", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
+  const iso = parseFlexibleDate(raw);
+  if (!iso) return "-";
+  return isoToDDMMYYYY(iso);
 }
 
 /**
@@ -374,26 +514,116 @@ function pickAlias(
 
 function pickDateAlias(
   lookup: Map<string, { rawKey: string; value: unknown }>,
-  aliases: string[]
-): { value: string; matchedKey?: string } {
+  aliases: string[],
+  fieldLabel?: string,
+  issues?: DataVerificationIssue[]
+): { value: string; display: string; matchedKey?: string } {
   for (const alias of aliases) {
     const ck = canonicalKey(alias);
     const hit = lookup.get(ck);
     if (hit && hit.value !== null && hit.value !== undefined && String(hit.value).trim() !== "") {
-      const parsed = parseFlexibleDate(hit.value);
-      if (parsed) {
-        return { value: parsed, matchedKey: hit.rawKey };
+      const detailed = parseDateDetailed(hit.value);
+      if (detailed.iso) {
+        return { value: detailed.iso, display: detailed.display, matchedKey: hit.rawKey };
       }
+      if (detailed.isError && fieldLabel && issues) {
+        issues.push({
+          field: fieldLabel,
+          rawValue: detailed.rawValue,
+          reason: detailed.reason || "Nilai tanggal tidak valid",
+          type: detailed.isFormulaError ? "formula_error" : "invalid_date",
+        });
+      }
+      return { value: "", display: "", matchedKey: hit.rawKey };
     }
   }
-  return { value: "" };
+  return { value: "", display: "" };
 }
 
 export function normalizeNrp(raw: unknown): string {
+  if (raw === null || raw === undefined) return "";
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw > 0 ? String(Math.trunc(raw)) : "";
+  }
   const s = cleanTextField(raw)
     .replace(/\.0+$/, "")
-    .replace(/\s+/g, "");
+    .replace(/[\s.]+/g, "");
   return s;
+}
+
+export function isValidStrictPersonnelNrp(raw: unknown): boolean {
+  return extractStrictSixDigitNrp(raw) !== "";
+}
+
+export function detectGenderFromFields(
+  pangkatRaw: string,
+  korpsRaw?: string,
+  sumberRaw?: string
+): "Wara" | "Pria" {
+  const combined = `${pangkatRaw || ""} ${korpsRaw || ""} ${sumberRaw || ""}`;
+  if (/\(\s*w\s*\)|\bwara\b|\btaruni\b|\bwanita\b/i.test(combined)) {
+    return "Wara";
+  }
+  return "Pria";
+}
+
+export function normalizeRankAndStrata(
+  pangkatInput: string,
+  korpsInput?: string,
+  sumberInput?: string
+): {
+  pangkat: string;
+  golongan: GolonganType;
+  strata: "PATI" | "PAMEN" | "PAMA" | "Bintara" | "Tamtama";
+  kategori: "perwira" | "bintara" | "tamtama";
+  gender: "Wara" | "Pria";
+} {
+  const rawStr = cleanTextField(pangkatInput);
+  const gender = detectGenderFromFields(rawStr, korpsInput, sumberInput);
+
+  // Bersihkan sufiks TNI / Lek / (W) saat pencocokan
+  const stripped = rawStr
+    .replace(/\(\s*w\s*\)/gi, "")
+    .replace(/\s+TNI(?:\s+AU)?$/i, "")
+    .replace(/\s+Lek$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const def = findRankDefinition(stripped);
+  if (def) {
+    const strata: "PATI" | "PAMEN" | "PAMA" | "Bintara" | "Tamtama" =
+      def.subGolongan === "Pati"
+        ? "PATI"
+        : def.subGolongan === "Pamen"
+          ? "PAMEN"
+          : def.subGolongan === "Pama"
+            ? "PAMA"
+            : def.golongan === "Bintara"
+              ? "Bintara"
+              : "Tamtama";
+    const kategori: "perwira" | "bintara" | "tamtama" =
+      def.golongan === "Perwira"
+        ? "perwira"
+        : def.golongan === "Tamtama"
+          ? "tamtama"
+          : "bintara";
+    return {
+      pangkat: def.code,
+      golongan: def.golongan,
+      strata,
+      kategori,
+      gender,
+    };
+  }
+
+  const fallbackKat = normalizeKategoriByPangkat(stripped);
+  return {
+    pangkat: stripped || rawStr,
+    golongan: fallbackKat === "perwira" ? "Perwira" : fallbackKat === "tamtama" ? "Tamtama" : "Bintara",
+    strata: fallbackKat === "perwira" ? "PAMA" : fallbackKat === "tamtama" ? "Tamtama" : "Bintara",
+    kategori: fallbackKat,
+    gender,
+  };
 }
 
 export function normalizeKategoriByPangkat(pangkat: string): "perwira" | "bintara" | "tamtama" {
@@ -498,9 +728,64 @@ function classifyDegreeFromSingleText(raw: string, allowNameSuffixes = false): A
   return "SMA";
 }
 
+export type StandardizedDikumti = "S3" | "S2" | "S1" | "D3" | "SMA/SMK/MA" | "SMP/SLTP" | "";
+
 /**
- * Menyeragamkan klasifikasi kualifikasi akademik (S3, S2, S1, D3, SMA)
- * Baik dari kolom PENDIDIKAN/DIKUMTI maupun gelar di NAMA (mis. "Supriyadi, S.T., M.M.").
+ * Standarisasi ketat DIKUMTI (HANYA pendidikan formal umum).
+ * Tidak pernah menerima / menyalin nilai pendidikan militer (Lemhannas, Sesko TNI, Seskoau, Sekkau, Setukpa).
+ */
+export function normalizeDikumti(raw: unknown): {
+  value: StandardizedDikumti;
+  level: AcademicQualificationLevel | "";
+  isFormulaError: boolean;
+  rawValue: string;
+} {
+  if (raw === null || raw === undefined) {
+    return { value: "", level: "", isFormulaError: false, rawValue: "" };
+  }
+  const rawStr = String(raw).trim();
+  if (!rawStr || EMPTY_STRINGS.has(rawStr.toLowerCase())) {
+    return { value: "", level: "", isFormulaError: false, rawValue: rawStr };
+  }
+  if (isExcelFormulaError(rawStr)) {
+    return { value: "", level: "", isFormulaError: true, rawValue: rawStr };
+  }
+
+  const upper = rawStr.toUpperCase().replace(/\s+/g, " ").trim();
+  const compact = upper
+    .replace(/S[\s\-]+([123])/g, "S$1")
+    .replace(/D[\s\-]+(III|3|IV|4)/g, (_m, g1) => (g1 === "III" || g1 === "3" ? "D3" : "D4"));
+
+  // Abaikan jika isinya ternyata pendidikan militer (jangan masuk ke DIKUMTI!)
+  if (/\b(LEMHANNAS|LEMHANAS|SESKO\s*TNI|SESKOTNI|SESKOAU|SESKO|SEKKAU|SETUKPA|SETUKBA|SESPIMTI|PPRA|AWC)\b/i.test(upper)) {
+    return { value: "", level: "", isFormulaError: false, rawValue: rawStr };
+  }
+
+  if (/(?:^|[\s,;/(.])(S3|DOKTOR|PH\.?\s*D\.?)(?=$|[\s,;/.)])/i.test(compact) || /(?:^|[\s,;/(.])DR\.?(?=\s|,|$)/i.test(upper)) {
+    return { value: "S3", level: "S3", isFormulaError: false, rawValue: rawStr };
+  }
+  if (/(?:^|[\s,;/(.])(S2|MAGISTER|PASCA\s*SARJANA|M\.?\s*(?:M|HAN|T|SI|KOM|H|PD|SC|ENG|SOS|BA|A\.?P)\.?)(?=$|[\s,;/.)])/i.test(compact)) {
+    return { value: "S2", level: "S2", isFormulaError: false, rawValue: rawStr };
+  }
+  if (/(?:^|[\s,;/(.])(S1|D4|SARJANA|S\.?\s*(?:T|KOM|E|H|SI|SOS|PD|PSI|IP|IK|PT|FARM|KEP|KM|SN|AG|HUM)\.?)(?=$|[\s,;/.)])/i.test(compact)) {
+    return { value: "S1", level: "S1", isFormulaError: false, rawValue: rawStr };
+  }
+  if (/(?:^|[\s,;/(.])(D3|DIPLOMA\s*(?:3|III)|A\.?\s*MD\.?)(?=$|[\s,;/.)])/i.test(compact)) {
+    return { value: "D3", level: "D3", isFormulaError: false, rawValue: rawStr };
+  }
+  if (/(?:^|[\s,;/(.])(SMA|SMK|SMU|STM|MA|MAN|SLTA|PAKET\s*C)(?=$|[\s,;/.)])/i.test(upper)) {
+    return { value: "SMA/SMK/MA", level: "SMA", isFormulaError: false, rawValue: rawStr };
+  }
+  if (/(?:^|[\s,;/(.])(SMP|MTS|SLTP|PAKET\s*B)(?=$|[\s,;/.)])/i.test(upper)) {
+    return { value: "SMP/SLTP", level: "SMA", isFormulaError: false, rawValue: rawStr };
+  }
+
+  return { value: "", level: "", isFormulaError: false, rawValue: rawStr };
+}
+
+/**
+ * Mengklasifikasikan kualifikasi akademik (S3, S2, S1, D3, SMA) hanya dari pendidikan umum
+ * (DIKUMTI/PENDIDIKAN) dan gelar di NAMA — tidak pernah mengambil dari DIKMILTI.
  */
 export function classifyAcademicQualification(
   input:
@@ -516,22 +801,230 @@ export function classifyAcademicQualification(
 ): AcademicQualificationLevel {
   if (!input) return "SMA";
   if (typeof input === "string") {
-    return classifyDegreeFromSingleText(input, false);
+    const norm = normalizeDikumti(input);
+    return norm.level || classifyDegreeFromSingleText(input, false);
   }
 
-  const fromPend = classifyDegreeFromSingleText(input.PENDIDIKAN || "", false);
-  const fromDikumti = classifyDegreeFromSingleText(input.DIKUMTI || input.dikumti || "", false);
+  const fromDikumti = normalizeDikumti(input.DIKUMTI || input.dikumti || "").level;
+  const fromPend = normalizeDikumti(input.PENDIDIKAN || "").level || classifyDegreeFromSingleText(input.PENDIDIKAN || "", false);
   const fromNama = classifyDegreeFromSingleText(input.NAMA || "", true);
 
-  let best: AcademicQualificationLevel = fromPend;
-  if (ACADEMIC_RANK[fromDikumti] > ACADEMIC_RANK[best]) best = fromDikumti;
+  let best: AcademicQualificationLevel = fromPend || "SMA";
+  if (fromDikumti && ACADEMIC_RANK[fromDikumti] > ACADEMIC_RANK[best]) best = fromDikumti;
   if (ACADEMIC_RANK[fromNama] > ACADEMIC_RANK[best]) best = fromNama;
   return best;
 }
 
 /**
- * Mengklasifikasikan Sub Korps / Profesi personel ke Radar, Komunikasi, Avionik, atau Belum Terpetakan
- * dengan penanganan variasi singkatan (Rad, Kom, Komlek, Av, Avionika, Elek, dll.).
+ * Mengekstrak badge pendidikan militer strategis (Sekkau, Seskoau, Sesko TNI, Lemhannas)
+ * dari kolom khusus maupun DIKMILTI, termasuk ekuivalen (Sespimti Polri, PPRA Lemhannas, AWC Pakistan, Lemhannas Thailand).
+ */
+export function extractStrategicDikbangBadges(input: {
+  dikmilti?: string;
+  sekkau?: string;
+  seskoau?: string;
+  sesko_tni?: string;
+  lemhannas?: string;
+}): string[] {
+  const isPopulated = (val?: string) => {
+    const c = cleanTextField(val);
+    if (!c) return false;
+    return !/^(0|tidak|belum|no|false|n\/a|-)$/i.test(c);
+  };
+
+  const dikmiltiStr = cleanTextField(input.dikmilti);
+  const sekkauStr = cleanTextField(input.sekkau);
+  const seskoauStr = cleanTextField(input.seskoau);
+  const seskoTniStr = cleanTextField(input.sesko_tni);
+  const lemhannasStr = cleanTextField(input.lemhannas);
+  const combined = `${dikmiltiStr} ${sekkauStr} ${seskoauStr} ${seskoTniStr} ${lemhannasStr}`.toLowerCase();
+
+  const badges: string[] = [];
+
+  if (isPopulated(sekkauStr) || /\bsekkau\b/.test(combined)) {
+    badges.push("Sekkau");
+  }
+  if (
+    isPopulated(seskoauStr) ||
+    /\b(seskoau|seskoad|seskoal)\b/.test(combined) ||
+    (/\bsesko\b/.test(combined) && !/\bsesko\s*tni\b/.test(combined) && !isPopulated(seskoTniStr))
+  ) {
+    badges.push("Seskoau");
+  }
+  if (
+    isPopulated(seskoTniStr) ||
+    /\b(sesko\s*tni|seskotni|sespimti(\s*polri)?)\b/.test(combined)
+  ) {
+    badges.push("Sesko TNI");
+  }
+  if (
+    isPopulated(lemhannasStr) ||
+    /\b(lemhannas|lemhanas|ppra|awc\s*pakistan|lemhannas\s*thailand)\b/.test(combined)
+  ) {
+    badges.push("Lemhannas");
+  }
+
+  return badges;
+}
+
+const EDUCATION_KOTAMA_REGEX =
+  /\b(sejursarbalek|sejursarlislek|sejursar|sejurba|sesarcab|skadik|wingdik|diktuk|dikma|dikspespa|diklapa|setukpa|setukba)\b/i;
+
+export function normalizeKotamaAndStatusDik(rawKotama: unknown, rawSatuan?: unknown): {
+  kotama: string;
+  statusDikSatuan: string;
+} {
+  const kotamaClean = cleanTextField(rawKotama);
+  const satuanClean = cleanTextField(rawSatuan);
+
+  if (kotamaClean && EDUCATION_KOTAMA_REGEX.test(kotamaClean)) {
+    return {
+      kotama: "Kodiklatau",
+      statusDikSatuan: kotamaClean,
+    };
+  }
+
+  if (!kotamaClean && satuanClean && EDUCATION_KOTAMA_REGEX.test(satuanClean)) {
+    return {
+      kotama: "Kodiklatau",
+      statusDikSatuan: satuanClean,
+    };
+  }
+
+  return {
+    kotama: kotamaClean,
+    statusDikSatuan: "Aktif Satuan",
+  };
+}
+
+export function normalizeSumberMasuk(raw: unknown): string {
+  const s = cleanTextField(raw);
+  if (!s) return "";
+  const low = s.toLowerCase();
+  if (low.includes("aau")) return "AAU";
+  if (low.includes("setukpa")) return "Setukpa";
+  if (low.includes("pa pk") || low.includes("semapa")) return "Semapa PK";
+  if (low.includes("seba")) return "Semaba PK";
+  if (low.includes("seta")) return "Semata PK";
+  return s;
+}
+
+export type DetailedSubKorpsResult = {
+  subKorps:
+    | "Radar"
+    | "Komunikasi"
+    | "Avionik"
+    | "Belum Penjurusan (Siswa)"
+    | "Belum Penjurusan / Perlu Konfirmasi";
+  bucket: SubKorpsCategory;
+  needsConfirmation: boolean;
+};
+
+const RADAR_KEYWORDS = [
+  "tekrad (ex pas)",
+  "radar",
+  "mondar",
+  "monrad",
+  "tekrad",
+  "harrad",
+  "radum",
+  "radrat",
+  "radud",
+];
+
+const KOMUNIKASI_KEYWORDS = [
+  "tekponkomdata",
+  "alkomalbanav",
+  "monponlek",
+  "komunikasi",
+  "jurkom",
+  "kom",
+];
+
+const AVIONIK_KEYWORDS = [
+  "alnavud",
+  "albanav",
+  "avionik",
+  "monavi",
+  "avi",
+];
+
+function matchSubKorpsDictionary(text: string): "Radar" | "Komunikasi" | "Avionik" | null {
+  const cleaned = text.toLowerCase().replace(/\s+/g, " ").trim();
+  if (!cleaned) return null;
+
+  // Cek frasa panjang lebih dulu agar "alkomalbanav" masuk Komunikasi (bukan Avionik "albanav")
+  for (const kw of ["alkomalbanav", "tekponkomdata", "monponlek", "jurkom"]) {
+    if (cleaned.includes(kw)) return "Komunikasi";
+  }
+  for (const kw of ["tekrad (ex pas)", "monrad", "mondar", "tekrad", "harrad", "radum", "radrat", "radud", "radar"]) {
+    if (cleaned.includes(kw)) return "Radar";
+  }
+  for (const kw of ["alnavud", "albanav", "monavi", "avionik"]) {
+    if (cleaned.includes(kw)) return "Avionik";
+  }
+
+  // Pencocokan token pendek dengan batas kata agar tidak false-positive
+  if (/(?:^|[\s/.,_\-()])(kom|komunikasi|jurkom)(?=$|[\s/.,_\-()])/.test(cleaned)) {
+    return "Komunikasi";
+  }
+  if (/(?:^|[\s/.,_\-()])(avi|avionik|av)(?=$|[\s/.,_\-()])/.test(cleaned)) {
+    return "Avionik";
+  }
+  if (/(?:^|[\s/.,_\-()])(radar|rad|monrad|mondar|tekrad|harrad|radum|radrat|radud)(?=$|[\s/.,_\-()])/.test(cleaned)) {
+    return "Radar";
+  }
+
+  return null;
+}
+
+/**
+ * Resolusi lengkap Sub-Korps / Profesi (Radar, Komunikasi, Avionik, Belum Penjurusan (Siswa),
+ * atau Belum Penjurusan / Perlu Konfirmasi).
+ */
+export function resolveSubKorpsDetailed(params: {
+  rawSub?: string;
+  rawKejuruan?: string;
+  satuan?: string;
+  kotama?: string;
+  statusDikSatuan?: string;
+  golongan?: string;
+}): DetailedSubKorpsResult {
+  const combinedRaw = [params.rawSub, params.rawKejuruan].filter(Boolean).join(" ").trim();
+  const matched = matchSubKorpsDictionary(combinedRaw);
+  if (matched) {
+    return { subKorps: matched, bucket: matched, needsConfirmation: false };
+  }
+
+  // Jika kosong pada siswa di Sejursarbalek / Skadik / Wingdik -> bukan anomali
+  const unitCtx = `${params.satuan || ""} ${params.kotama || ""} ${params.statusDikSatuan || ""}`;
+  if (!combinedRaw && /\b(sejursarbalek|skadik|wingdik)\b/i.test(unitCtx)) {
+    return {
+      subKorps: "Belum Penjurusan (Siswa)",
+      bucket: "Belum Terpetakan",
+      needsConfirmation: false,
+    };
+  }
+
+  // Jika nilai di luar kamus (mis. "SARLEK") atau kosong pada Perwira baru
+  if (combinedRaw || String(params.golongan || "").toLowerCase() === "perwira") {
+    return {
+      subKorps: "Belum Penjurusan / Perlu Konfirmasi",
+      bucket: "Belum Terpetakan",
+      needsConfirmation: true,
+    };
+  }
+
+  return {
+    subKorps: "Belum Penjurusan / Perlu Konfirmasi",
+    bucket: "Belum Terpetakan",
+    needsConfirmation: false,
+  };
+}
+
+/**
+ * Mengklasifikasikan Sub Korps / Profesi personel ke bucket 4 kategori dashboard:
+ * Radar, Komunikasi, Avionik, atau Belum Terpetakan.
  */
 export function classifySubKorps(
   rawSubOrPerson: string | Partial<Personnel> | null | undefined,
@@ -545,6 +1038,7 @@ export function classifySubKorps(
     secondary = rawKejuruan || "";
   } else if (rawSubOrPerson && typeof rawSubOrPerson === "object") {
     primary = [
+      rawSubOrPerson.SUB_KORPS_RAW,
       rawSubOrPerson.PROFESI,
       rawSubOrPerson.SUB_KORPS,
       rawSubOrPerson.SUB_KORP,
@@ -555,40 +1049,8 @@ export function classifySubKorps(
     secondary = rawKejuruan || "";
   }
 
-  const combined = `${primary} ${secondary}`.toLowerCase().trim();
-  if (!combined) return "Belum Terpetakan";
-
-  // 1. Radar (Radar, Rad, Mondar, Dalrad, Harrad, Satrad)
-  if (/(?:^|[\s/.,_-])(radar|rad|mondar|dalrad|harrad|satrad)(?=$|[\s/.,_-])|radar|mondar|dalrad/.test(combined)) {
-    return "Radar";
-  }
-
-  // 2. Komunikasi (Komunikasi, Kom, Komlek, Alkom, Telekom, Monrad, Ponlek, PLLU, Elek Kom)
-  if (
-    /(?:^|[\s/.,_-])(komunikasi|kom|komlek|alkom|telekom|monrad|ponlek|pllu|komdata)(?=$|[\s/.,_-])|komunikasi|komlek|alkom|telekom|monrad|ponlek|pllu/.test(
-      combined
-    )
-  ) {
-    return "Komunikasi";
-  }
-
-  // 3. Avionik (Avionik, Avionika, Av, Avi, Avb, Albanav, Alnavud, Alnav)
-  if (
-    /(?:^|[\s/.,_-])(avionik|avionika|av|avi|avb|albanav|alnavud|alnav)(?=$|[\s/.,_-])|avionik|avionika|albanav|alnavud|alnav/.test(
-      combined
-    )
-  ) {
-    return "Avionik";
-  }
-
-  return "Belum Terpetakan";
-}
-
-function normalizeProfesiAndSubKorps(rawSub: string, rawKejuruan: string): string {
-  const classified = classifySubKorps(rawSub, rawKejuruan);
-  if (classified !== "Belum Terpetakan") return classified;
-  const clean = cleanTextField(rawSub);
-  return clean || "Elektronika";
+  const matched = matchSubKorpsDictionary(`${primary} ${secondary}`);
+  return matched || "Belum Terpetakan";
 }
 
 function parseTwoOrFourDigitYear(rawText: string, maxYear: number): number {
@@ -712,8 +1174,13 @@ export function calculateMDPInfo(person: Partial<Personnel> | Record<string, any
 }
 
 /**
- * Fungsi Normalizer Terpusat (Load / Merge / Sync / Upload)
- * Mendukung seluruh alias kolom dari Master Perwira, Master Bata, Excel, CSV, JSON, & Firestore.
+ * Fungsi Normalizer Terpusat & Defensif (Excel, CSV, JSON, Sync, Upload)
+ * - Validasi wajib NRP 5-6 digit (/^\d{5,6}$/) saat mode strict
+ * - Pemetaan 22+ alias kolom fleksibel
+ * - Standarisasi pangkat, golongan, strata & gender (Wara/Pria)
+ * - Pemisahan ketat DIKUMTI (umum) vs DIKMILTI (militer)
+ * - Pemisahan KOTAMA vs status_dik_satuan
+ * - Pencatatan senyap error rumus (#N/A) & tanggal tidak valid
  */
 export function normalizePersonnelRecord(
   raw: Record<string, any>,
@@ -721,31 +1188,53 @@ export function normalizePersonnelRecord(
     categoryHint?: "perwira" | "bintara" | "tamtama";
     sourceLabel?: string;
     requireName?: boolean;
+    strictNrp?: boolean;
   }
 ): NormalizedPersonnel | null {
   if (!raw || typeof raw !== "object") return null;
 
   const { lookup, detectedKeys } = buildKeyLookup(raw);
   const matchedFields: Record<string, string> = {};
+  const verificationIssues: DataVerificationIssue[] = [];
 
-  const nrpRes = pickAlias(lookup, ["NRP", "N_R_P", "NO_NRP", "NIP", "NOMOR_NRP", "NRP_NIP", "ID_PERSONEL"]);
-  const nrp = normalizeNrp(nrpRes.value);
+  // 1. NRP (wajib 5-6 digit angka pada mode strict)
+  const nrpRes = pickAlias(lookup, ["NRP", "NO_NRP", "NRP_6_ANGKA", "N_R_P", "NOMOR_NRP", "NIP", "ID_PERSONEL"]);
+  const nrpStrict = extractStrictSixDigitNrp(nrpRes.value);
+  const nrp = opts?.strictNrp ? nrpStrict : (nrpStrict || normalizeNrp(nrpRes.value));
   if (!nrp) return null;
+  if (opts?.strictNrp && !/^\d{5,6}$/.test(nrp)) return null;
   if (nrpRes.matchedKey) matchedFields.NRP = nrpRes.matchedKey;
 
-  const namaRes = pickAlias(lookup, ["NAMA", "NAMA_LENGKAP", "NAME", "NAMA_PERSONEL", "FULL_NAME"]);
+  const nrpPanjangRes = pickAlias(lookup, ["NRP_PANJANG", "NRP_16_DIGIT", "NRP16DIGIT"]);
+  const nrpPanjang = cleanTextField(nrpPanjangRes.value).replace(/\.0+$/, "");
+
+  const namaRes = pickAlias(lookup, ["NAMA", "NAMA_LENGKAP", "NAMA_PERSONEL", "NAME", "FULL_NAME"]);
   const nama = namaRes.value;
   if (opts?.requireName !== false && !nama) return null;
   if (namaRes.matchedKey) matchedFields.NAMA = namaRes.matchedKey;
 
+  // 2. Pangkat, Korps, Sumber Masuk, Golongan, Strata & Gender
   const pangkatRes = pickAlias(lookup, ["PANGKAT", "PKT", "RANK", "PANGKAT_KORPS"]);
-  const pangkatRaw = pangkatRes.value
-    .replace(/\s+TNI.*$/i, "")
-    .replace(/\s+Lek.*$/i, "")
-    .trim();
+  const korpsRes = pickAlias(lookup, ["KORPS", "KORP"]);
+  const sumberRawRes = pickAlias(lookup, [
+    "LLS",
+    "ASLMSK",
+    "ASAL_MASUK",
+    "SUMBER",
+    "SUMBER_MASUK",
+    "SUMBER_PA",
+    "ABITUREN",
+    "SUMBER_PERWIRA",
+    "ASAL_DIK",
+  ]);
+  const sumberNormalized = normalizeSumberMasuk(sumberRawRes.value);
+  if (sumberRawRes.matchedKey) matchedFields.SUMBER_PA = sumberRawRes.matchedKey;
+
+  const rankInfo = normalizeRankAndStrata(pangkatRes.value, korpsRes.value, sumberRawRes.value);
+  const pangkatRaw = rankInfo.pangkat;
   if (pangkatRes.matchedKey) matchedFields.PANGKAT = pangkatRes.matchedKey;
 
-  // Tempat & Tanggal Lahir + fallback pecah string TTL
+  // 3. Tempat & Tanggal Lahir + fallback pecah string TTL
   const tmpRes = pickAlias(lookup, [
     "TEMPAT_LAHIR",
     "TMP_LAHIR",
@@ -756,16 +1245,12 @@ export function normalizePersonnelRecord(
     "KOTA_LAHIR",
     "LAHIR_DI",
   ]);
-  const tglRes = pickDateAlias(lookup, [
-    "TANGGAL_LAHIR",
+  const tglRes = pickDateAlias(
+    lookup,
+    ["TGL_LAHIR", "TGLLAHIR", "TANGGAL_LAHIR", "TANGGALLAHIR", "BIRTHDATE", "BIRTH_DATE", "DOB", "TGL_LHR"],
     "TGL_LAHIR",
-    "TANGGALLAHIR",
-    "TGLLAHIR",
-    "BIRTHDATE",
-    "BIRTH_DATE",
-    "DOB",
-    "TGL_LHR",
-  ]);
+    verificationIssues
+  );
   const ttlRes = pickAlias(lookup, [
     "TTL",
     "TEMPAT_TGL_LAHIR",
@@ -776,10 +1261,10 @@ export function normalizePersonnelRecord(
 
   let tmpLahir = tmpRes.value;
   let tglLahir = tglRes.value;
+  let tglLahirDisplay = tglRes.display;
   if (tmpRes.matchedKey) matchedFields.TMP_LAHIR = tmpRes.matchedKey;
-  if (tglRes.matchedKey) matchedFields.TGL_LAHIR = tglRes.matchedKey;
+  if (tglRes.matchedKey && tglRes.value) matchedFields.TGL_LAHIR = tglRes.matchedKey;
 
-  // Jika salah satu masih ada di string TTL gabungan, pecah secara cerdas
   if ((!tmpLahir || !tglLahir) && ttlRes.value) {
     const split = splitCombinedTTL(ttlRes.value);
     if (!tmpLahir && split.tmpLahir) {
@@ -788,107 +1273,116 @@ export function normalizePersonnelRecord(
     }
     if (!tglLahir && split.tglLahir) {
       tglLahir = split.tglLahir;
+      tglLahirDisplay = isoToDDMMYYYY(split.tglLahir);
       if (ttlRes.matchedKey) matchedFields.TGL_LAHIR = `${ttlRes.matchedKey} (split TTL)`;
     }
   }
-  // Jaga-jaga bila tempat lahir ikut membawa koma+tanggal ("Bandung, 12-05-1980")
   if (tmpLahir && !tglLahir) {
     const split = splitCombinedTTL(tmpLahir);
     if (split.tglLahir) {
       tmpLahir = split.tmpLahir;
       tglLahir = split.tglLahir;
+      tglLahirDisplay = isoToDDMMYYYY(split.tglLahir);
     }
   }
 
-  // TMT Pangkat, TMT Perwira / TMT Letda & TMT Jabatan / SKEP
-  const tmtPktRes = pickDateAlias(lookup, [
-    "TMT_PANGKAT",
-    "TMTPANGKAT",
+  // 4. TMT Pangkat, TMT Perwira, TMT Jabatan / SKEP (sanitasi non-tanggal & error Excel)
+  const tmtPktRes = pickDateAlias(
+    lookup,
+    ["TMT_PKT", "TMTPKT", "TMT_PANGKAT", "TMTPANGKAT", "TMT_PANGKAT_TERAKHIR"],
     "TMT_PKT",
-    "TMTPKT",
-    "TMT_PANGKAT_TERAKHIR",
-  ]);
-  if (tmtPktRes.matchedKey) matchedFields.TMT_PANGKAT = tmtPktRes.matchedKey;
+    verificationIssues
+  );
+  if (tmtPktRes.matchedKey && tmtPktRes.value) matchedFields.TMT_PANGKAT = tmtPktRes.matchedKey;
 
-  const tmtPerwiraRes = pickDateAlias(lookup, [
+  const tmtPerwiraRes = pickDateAlias(
+    lookup,
+    ["TMT_PERWIRA", "TMTPERWIRA", "TMT_PA", "TMTPA", "TMT_LETDA", "TMTLETDA", "TMT_MASUK_PA", "TMT_DINAS_PA", "TMT_DIKMA"],
     "TMT_PERWIRA",
-    "TMTPERWIRA",
-    "TMT_PA",
-    "TMTPA",
-    "TMT_LETDA",
-    "TMTLETDA",
-    "TMT_MASUK_PA",
-    "TMT_DINAS_PA",
-    "TMT_DIKMA",
-  ]);
-  if (tmtPerwiraRes.matchedKey) matchedFields.TMT_PERWIRA = tmtPerwiraRes.matchedKey;
+    verificationIssues
+  );
+  if (tmtPerwiraRes.matchedKey && tmtPerwiraRes.value) matchedFields.TMT_PERWIRA = tmtPerwiraRes.matchedKey;
 
-  const tmtJabRes = pickDateAlias(lookup, [
-    "TMT_JABATAN",
-    "TMTJABATAN",
+  const tmtJabRes = pickDateAlias(
+    lookup,
+    ["TMT_JAB", "TMTJAB", "TMT_JABATAN", "TMTJABATAN", "TMT_JABATAN_TERAKHIR", "TMT_JBT"],
     "TMT_JAB",
-    "TMTJAB",
-    "TMT_JABATAN_TERAKHIR",
-    "TMT_JBT",
-  ]);
-  const tglSkepRes = pickDateAlias(lookup, [
+    verificationIssues
+  );
+  const tglSkepRes = pickDateAlias(
+    lookup,
+    ["TGL_SKEP", "TGLSKEP", "TANGGAL_SKEP", "TMT_SKEP", "TGL_KEP", "TMT_KEP"],
     "TGL_SKEP",
-    "TGLSKEP",
-    "TANGGAL_SKEP",
-    "TMT_SKEP",
-    "TGL_KEP",
-    "TMT_KEP",
-  ]);
+    verificationIssues
+  );
   const tmtJabatan = tmtJabRes.value || tglSkepRes.value;
+  const tmtJabatanDisplay = tmtJabRes.display || tglSkepRes.display;
   const tglSkep = tglSkepRes.value || tmtJabRes.value;
-  if (tmtJabRes.matchedKey) matchedFields.TMT_JABATAN = tmtJabRes.matchedKey;
-  else if (tglSkepRes.matchedKey) matchedFields.TMT_JABATAN = tglSkepRes.matchedKey;
-  if (tglSkepRes.matchedKey) matchedFields.TGL_SKEP = tglSkepRes.matchedKey;
+  if (tmtJabRes.matchedKey && tmtJabRes.value) matchedFields.TMT_JABATAN = tmtJabRes.matchedKey;
+  else if (tglSkepRes.matchedKey && tglSkepRes.value) matchedFields.TMT_JABATAN = tglSkepRes.matchedKey;
+  if (tglSkepRes.matchedKey && tglSkepRes.value) matchedFields.TGL_SKEP = tglSkepRes.matchedKey;
 
-  // Pendidikan Terakhir (Dikum) & Dikbang — seragamkan format S3/S2/S1/D3/SMA termasuk gelar di NAMA
-  const pendRes = pickAlias(lookup, [
-    "PENDIDIKAN_TERAKHIR",
-    "PENDIDIKANTERAKHIR",
-    "PENDIDIKAN",
-    "DIKUMTI",
-    "DIKUM_TI",
-    "DIKUM",
-    "DIK_UMUM",
-    "PENDIDIKAN_UMUM",
-    "IJAZAH",
-    "EDUCATION",
-  ]);
-  const dikumtiExtra = pickAlias(lookup, ["DIKUMTI", "DIKUM_TI", "DIKUM"]);
-  const normalizedEdu = classifyAcademicQualification({
-    PENDIDIKAN: pendRes.value,
-    DIKUMTI: dikumtiExtra.value,
-    NAMA: nama,
-  });
-  // Jika kolom pendidikan berupa singkatan standar ("S-2", "S 2", "M.M.", "D-3", "A.Md") atau kosong tapi gelar terdeteksi di nama, seragamkan
-  const effectivePendidikan =
-    normalizedEdu !== "SMA" &&
-    (!pendRes.value ||
-      classifyDegreeFromSingleText(pendRes.value, false) === normalizedEdu ||
-      ACADEMIC_RANK[classifyDegreeFromSingleText(pendRes.value, false)] < ACADEMIC_RANK[normalizedEdu])
-      ? normalizedEdu
-      : pendRes.value;
-  if (pendRes.matchedKey) matchedFields.PENDIDIKAN = pendRes.matchedKey;
+  // 5. Pemisahan Ketat DIKUMTI (Umum) vs DIKMILTI (Militer)
+  const rawDikumtiHit = (() => {
+    for (const alias of ["DIKUMTI", "PENDIDIKAN_UMUM", "IJAZAH_UMUM", "DIKUM", "PENDIDIKAN_TERAKHIR", "PENDIDIKANTERAKHIR", "PENDIDIKAN", "DIK_UMUM", "IJAZAH", "EDUCATION"]) {
+      const hit = lookup.get(canonicalKey(alias));
+      if (hit && hit.value !== null && hit.value !== undefined && String(hit.value).trim() !== "") {
+        return hit;
+      }
+    }
+    return undefined;
+  })();
 
-  const dikbangRes = pickAlias(lookup, [
-    "DIKBANG",
-    "DIKBANGUM",
+  const dikumtiNorm = normalizeDikumti(rawDikumtiHit?.value);
+  if (dikumtiNorm.isFormulaError) {
+    verificationIssues.push({
+      field: "DIKUMTI",
+      rawValue: dikumtiNorm.rawValue,
+      reason: `Error rumus Excel (${dikumtiNorm.rawValue})`,
+      type: "formula_error",
+    });
+  }
+  const dikumtiValue = dikumtiNorm.value; // "" jika kosong / "-" / "#N/A"
+  if (rawDikumtiHit && dikumtiValue) {
+    matchedFields.PENDIDIKAN = rawDikumtiHit.rawKey;
+  }
+
+  const dikmiltiRes = pickAlias(lookup, [
     "DIKMILTI",
+    "DIKBANG",
+    "DIKMIL",
+    "PENDIDIKAN_MILITER",
+    "DIKBANGUM",
     "DIKMIL_TI",
     "DIK_MIL",
-    "DIKMIL",
     "DIKBANGSPES",
     "KURSUS_DIKLAT",
     "DIKLAT",
     "TRAINING",
   ]);
-  if (dikbangRes.matchedKey) matchedFields.DIKBANG = dikbangRes.matchedKey;
+  const sekkauRes = pickAlias(lookup, ["SEKKAU", "SEKKAU2"]);
+  const seskoauRes = pickAlias(lookup, ["SESKOAU", "SESKO"]);
+  const seskoTniRes = pickAlias(lookup, ["SESKO_TNI", "SESKOTNI"]);
+  const lemhannasRes = pickAlias(lookup, ["LEMHANNAS", "LEMHANAS", "PPRA"]);
 
-  // Jabatan, Satuan, Kotama, Kotas
+  const strategicBadges = extractStrategicDikbangBadges({
+    dikmilti: dikmiltiRes.value,
+    sekkau: sekkauRes.value,
+    seskoau: seskoauRes.value,
+    sesko_tni: seskoTniRes.value,
+    lemhannas: lemhannasRes.value,
+  });
+
+  const dikbangMergedParts = Array.from(
+    new Set([
+      ...strategicBadges,
+      ...(dikmiltiRes.value ? [dikmiltiRes.value] : []),
+    ])
+  );
+  const effectiveDikbang = dikbangMergedParts.join(", ");
+  if (dikmiltiRes.matchedKey) matchedFields.DIKBANG = dikmiltiRes.matchedKey;
+
+  // 6. Jabatan, Gol Jab, Satuan, Kotama vs status_dik_satuan
   const jabatanRes = pickAlias(lookup, [
     "JABATAN",
     "JAB",
@@ -900,58 +1394,77 @@ export function normalizePersonnelRecord(
   ]);
   if (jabatanRes.matchedKey) matchedFields.JABATAN = jabatanRes.matchedKey;
 
-  const satuanRes = pickAlias(lookup, ["SATUAN", "KESATUAN", "SATKER", "UNIT", "LANUD", "SKADRON"]);
+  const golJabRes = pickAlias(lookup, ["GOL_JAB", "GOLJAB", "GOLONGAN_JABATAN"]);
+  const satuanRes = pickAlias(lookup, ["SATUAN", "SAT", "KESATUAN", "SATKER", "UNIT", "LANUD", "SKADRON"]);
   if (satuanRes.matchedKey) matchedFields.SATUAN = satuanRes.matchedKey;
 
-  const kotamaRes = pickAlias(lookup, ["KOTAMA", "KOMANDO_UTAMA"]);
+  const kotamaRes = pickAlias(lookup, ["KOTAMA", "KOMANDO_UTAMA", "KOTAMA_OPS"]);
+  const { kotama: effectiveKotama, statusDikSatuan } = normalizeKotamaAndStatusDik(
+    kotamaRes.value,
+    satuanRes.value
+  );
   const kotasRes = pickAlias(lookup, ["KOTAS", "SATUAN_ATAS", "KOPASGAT_KOOPS"]);
 
-  // Profesi / Sub Korps
-  const subKorpsRes = pickAlias(lookup, ["PROFESI", "SUB_KORPS", "SUB_KORP", "SUBKORPS", "KORPS", "BIDANG"]);
-  const kejuruanRes = pickAlias(lookup, ["KEJURUAN", "JUR", "SPESIALISASI"]);
-  const normalizedSub = normalizeProfesiAndSubKorps(subKorpsRes.value, kejuruanRes.value);
-  if (subKorpsRes.matchedKey) matchedFields.PROFESI = subKorpsRes.matchedKey;
+  // 7. Sub-Korps / Profesi (kamus penuh Radar / Komunikasi / Avionik + siswa vs perlu konfirmasi)
+  const subKorpsRawRes = pickAlias(lookup, [
+    "JUR",
+    "JURUSAN",
+    "KEJURUAN",
+    "SUB_KORPS",
+    "SUB_KORP",
+    "SUBKORPS",
+    "PROFESI",
+    "BIDANG",
+    "SPESIALISASI",
+  ]);
+  const rawSubValue = subKorpsRawRes.value;
+  const subKorpsDetail = resolveSubKorpsDetailed({
+    rawSub: rawSubValue,
+    satuan: satuanRes.value,
+    kotama: effectiveKotama,
+    statusDikSatuan,
+    golongan: rankInfo.golongan,
+  });
+  if (subKorpsDetail.needsConfirmation && rawSubValue) {
+    verificationIssues.push({
+      field: "SUB_KORPS",
+      rawValue: rawSubValue,
+      reason: `Nilai Sub-Korps "${rawSubValue}" di luar kamus Radar/Komunikasi/Avionik`,
+      type: "unmapped_subkorps",
+    });
+  }
+  if (subKorpsRawRes.matchedKey) matchedFields.PROFESI = subKorpsRawRes.matchedKey;
 
   const statusRes = pickAlias(lookup, ["STATUS_DINAS", "STATUS", "ST_DINAS"]);
 
-  // Sumber Masuk & Tahun Lulus / TMT Perwira (JANGAN pernah fallback ke tahun 2026)
-  const sumberRes = pickAlias(lookup, [
-    "SUMBER_PA",
-    "SUMBER_MASUK",
-    "SUMBER",
-    "ABITUREN",
-    "SUMBER_PERWIRA",
-    "ASAL_DIK",
-  ]);
-  if (sumberRes.matchedKey) matchedFields.SUMBER_PA = sumberRes.matchedKey;
-
-  const tahunRes = pickAlias(lookup, [
-    "TAHUN_LULUS",
-    "TAHUNLULUS",
-    "LETING",
-    "THN_LULUS",
-    "ANGKATAN",
-    "TAHUN_PA",
-    "TAHUN_LETDA",
-    "TAHUN",
-  ]);
+  // 8. Tahun Lulus & Tahun Masuk (ekstrak 4 digit regex /(19|20)\d{2}/)
   const maxCurrentYear = new Date().getFullYear();
-  const tmtPerwiraYear = tmtPerwiraRes.value
-    ? Number(tmtPerwiraRes.value.slice(0, 4))
-    : 0;
+  const extractYearStrict = (text: string): number => {
+    if (!text || isExcelFormulaError(text)) return 0;
+    const m = /(19|20)\d{2}/.exec(text);
+    if (!m) return 0;
+    const yr = Number(m[0]);
+    return yr >= 1950 && yr <= maxCurrentYear + 1 ? yr : 0;
+  };
+
+  const tahunLulusRes = pickAlias(lookup, ["THN", "THN_LULUS", "TAHUN_LULUS", "TAHUNLULUS", "LETING", "ANGKATAN", "TAHUN_PA", "TAHUN_LETDA", "TAHUN"]);
+  const tahunMasukRes = pickAlias(lookup, ["THN_MASUK", "MSK_THN", "TAHUN_MASUK", "TMT_MASUK"]);
+
+  const tmtPerwiraYear = tmtPerwiraRes.value ? Number(tmtPerwiraRes.value.slice(0, 4)) : 0;
   const parsedTahunLulus =
-    parseTwoOrFourDigitYear(tahunRes.value, maxCurrentYear) ||
+    extractYearStrict(tahunLulusRes.value) ||
+    parseTwoOrFourDigitYear(tahunLulusRes.value, maxCurrentYear) ||
     tmtPerwiraYear ||
-    parseTwoOrFourDigitYear(sumberRes.value, maxCurrentYear) ||
+    extractYearStrict(sumberRawRes.value) ||
     extractYearFromNrpIfSupported(nrp, maxCurrentYear);
   const tahunLulus =
-    parsedTahunLulus >= 1950 && parsedTahunLulus <= maxCurrentYear
-      ? parsedTahunLulus
-      : 0;
-  if (tahunRes.matchedKey && tahunLulus > 0) matchedFields.TAHUN_LULUS = tahunRes.matchedKey;
+    parsedTahunLulus >= 1950 && parsedTahunLulus <= maxCurrentYear + 1 ? parsedTahunLulus : 0;
+
+  const thnMasuk = extractYearStrict(tahunMasukRes.value) || 0;
+  if (tahunLulusRes.matchedKey && tahunLulus > 0) matchedFields.TAHUN_LULUS = tahunLulusRes.matchedKey;
   else if (tmtPerwiraYear > 0 && tmtPerwiraRes.matchedKey) matchedFields.TAHUN_LULUS = tmtPerwiraRes.matchedKey;
 
-  // Estimasi Pensiun & UKP Eligible
+  // 9. Estimasi Pensiun & UKP Eligible
   const tglPensiunRes = pickDateAlias(lookup, ["TGL_PENSIUN", "TANGGAL_PENSIUN", "PENSIUN", "TMT_PENSIUN"]);
   const bupCalculated = tglLahir ? calculateBUPAndPensionDate(tglLahir, pangkatRaw) : null;
   const effectiveTglPensiun = tglPensiunRes.value || bupCalculated?.tglPensiun || "";
@@ -962,9 +1475,9 @@ export function normalizePersonnelRecord(
   const rawMdpDibutuhkan = Number(lookup.get("MDP_DIBUTUHKAN")?.value || 0);
 
   const kategori =
-    (raw.kategori as "perwira" | "bintara" | "tamtama" | undefined) ||
     opts?.categoryHint ||
-    normalizeKategoriByPangkat(pangkatRaw);
+    (raw.kategori as "perwira" | "bintara" | "tamtama" | undefined) ||
+    rankInfo.kategori;
 
   const prevMeta = raw._SOURCE_META as PersonnelSourceMeta | undefined;
   const sourceLabels = Array.from(
@@ -982,32 +1495,62 @@ export function normalizePersonnelRecord(
     }
   }
 
+  const existingIssues = Array.isArray(prevMeta?.verificationIssues) ? prevMeta!.verificationIssues : [];
+  const existingDataIssues = Array.isArray(raw.DATA_VERIFICATION_ISSUES) ? raw.DATA_VERIFICATION_ISSUES : [];
+  const mergedIssuesMap = new Map<string, DataVerificationIssue>();
+  for (const iss of [...existingIssues, ...existingDataIssues, ...verificationIssues]) {
+    if (iss && iss.field) {
+      mergedIssuesMap.set(`${iss.field}::${iss.rawValue}`, iss);
+    }
+  }
+  const finalIssues = Array.from(mergedIssuesMap.values());
+
   return {
     NRP: nrp,
+    NRP_PANJANG: nrpPanjang || undefined,
     NAMA: nama || "-",
     PANGKAT: pangkatRaw,
-    SUB_KORPS: normalizedSub,
-    SUB_KORP: normalizedSub,
-    PROFESI: normalizedSub,
+    GOLONGAN: rankInfo.golongan,
+    STRATA: rankInfo.strata,
+    GENDER: rankInfo.gender,
+    gender: rankInfo.gender,
+    KORPS: korpsRes.value || "Lek",
+    SUB_KORPS: subKorpsDetail.subKorps,
+    SUB_KORP: subKorpsDetail.subKorps,
+    SUB_KORPS_RAW: rawSubValue || undefined,
+    PROFESI: subKorpsDetail.subKorps,
     JABATAN: jabatanRes.value || "-",
-    KOTAMA: kotamaRes.value || undefined,
+    GOL_JAB: golJabRes.value || undefined,
+    KOTAMA: effectiveKotama || undefined,
     KOTAS: kotasRes.value || undefined,
     SATUAN: satuanRes.value || undefined,
+    status_dik_satuan: statusDikSatuan,
     STATUS_DINAS: statusRes.value || "Struktural",
     TMP_LAHIR: tmpLahir || undefined,
     TEMPAT_LAHIR: tmpLahir || undefined,
     TGL_LAHIR: tglLahir,
+    TGL_LAHIR_DISPLAY: tglLahirDisplay || undefined,
     TMT_PANGKAT: tmtPktRes.value,
+    TMT_PANGKAT_DISPLAY: tmtPktRes.display || undefined,
     TMT_PERWIRA: tmtPerwiraRes.value || undefined,
     TMT_LETDA: tmtPerwiraRes.value || undefined,
     TMT_JABATAN: tmtJabatan || undefined,
+    TMT_JABATAN_DISPLAY: tmtJabatanDisplay || undefined,
     TGL_SKEP: tglSkep || undefined,
-    SUMBER_PA: sumberRes.value,
-    sumber_masuk: sumberRes.value,
+    SUMBER_PA: sumberNormalized,
+    sumber_masuk: sumberNormalized,
     TAHUN_LULUS: tahunLulus,
     tahun_lulus: tahunLulus,
-    DIKBANG: dikbangRes.value,
-    PENDIDIKAN: effectivePendidikan,
+    THN_MASUK: thnMasuk || undefined,
+    DIKBANG: effectiveDikbang,
+    DIKMILTI: dikmiltiRes.value || undefined,
+    DIKUMTI: dikumtiValue,
+    SEKKAU: sekkauRes.value || undefined,
+    SESKOAU: seskoauRes.value || undefined,
+    SESKO_TNI: seskoTniRes.value || undefined,
+    LEMHANNAS: lemhannasRes.value || undefined,
+    dikbangum: strategicBadges,
+    PENDIDIKAN: dikumtiValue,
     TGL_PENSIUN: effectiveTglPensiun || undefined,
     BUP_AGE: rawBupAge,
     KETERANGAN_BUP: rawKetBup,
@@ -1016,11 +1559,13 @@ export function normalizePersonnelRecord(
     kategori,
     updatedAt: cleanTextField(raw.updatedAt) || new Date().toISOString(),
     updatedBy: cleanTextField(raw.updatedBy) || undefined,
+    DATA_VERIFICATION_ISSUES: finalIssues.length > 0 ? finalIssues : undefined,
     _SOURCE_META: {
       detectedKeys: Array.from(new Set([...(prevMeta?.detectedKeys || []), ...detectedKeys])),
       matchedFields: { ...(prevMeta?.matchedFields || {}), ...matchedFields },
       sourceLabels,
       rawSnapshot,
+      verificationIssues: finalIssues.length > 0 ? finalIssues : undefined,
     },
   };
 }
@@ -1041,10 +1586,27 @@ function coalesceDate(preferred: unknown, fallback: unknown): string {
   return "";
 }
 
+function countPopulatedFields(rec: NormalizedPersonnel): number {
+  let count = 0;
+  const checkKeys: Array<keyof NormalizedPersonnel> = [
+    "NAMA", "PANGKAT", "SUB_KORPS_RAW", "JABATAN", "GOL_JAB", "SATUAN", "KOTAMA",
+    "TGL_LAHIR", "TMT_PANGKAT", "TMT_PERWIRA", "TMT_JABATAN", "SUMBER_PA",
+    "TAHUN_LULUS", "THN_MASUK", "DIKUMTI", "DIKMILTI", "SEKKAU", "SESKOAU",
+    "SESKO_TNI", "LEMHANNAS", "NRP_PANJANG",
+  ];
+  for (const k of checkKeys) {
+    const v = rec[k];
+    if (v !== undefined && v !== null && v !== "" && v !== "-" && v !== 0) {
+      count++;
+    }
+  }
+  return count;
+}
+
 /**
- * Penggabungan Non-Destruktif (Coalesce) untuk record NRP yang sama
- * dari Master Perwira, Master Bata, IndexedDB, dan Firestore.
- * Tidak pernah menimpa nilai valid yang sudah ada dengan null, "", atau "-".
+ * Penggabungan Non-Destruktif (Coalesce) untuk record NRP yang sama.
+ * Jika kedua record sama-sama valid, record dengan kolom terisi paling lengkap diprioritaskan
+ * sebagai basis utama, sementara field yang kosong diisi dari pasangan duplikatnya.
  */
 export function mergeNormalizedPersonnel(
   existingRaw: Record<string, any> | undefined,
@@ -1053,81 +1615,145 @@ export function mergeNormalizedPersonnel(
     categoryHint?: "perwira" | "bintara" | "tamtama";
     sourceLabel?: string;
     updatedBy?: string;
+    strictNrp?: boolean;
   }
 ): NormalizedPersonnel | null {
   const incoming = normalizePersonnelRecord(incomingRaw, {
     categoryHint: opts?.categoryHint,
     sourceLabel: opts?.sourceLabel,
     requireName: false,
+    strictNrp: opts?.strictNrp,
   });
-  if (!incoming) return existingRaw ? normalizePersonnelRecord(existingRaw, { requireName: false }) : null;
+  if (!incoming) {
+    return existingRaw
+      ? normalizePersonnelRecord(existingRaw, { requireName: false, strictNrp: opts?.strictNrp })
+      : null;
+  }
 
   if (!existingRaw) {
     return incoming.NAMA && incoming.NAMA !== "-" ? incoming : null;
   }
 
-  const existing = normalizePersonnelRecord(existingRaw, { requireName: false });
+  const existing = normalizePersonnelRecord(existingRaw, {
+    requireName: false,
+    strictNrp: opts?.strictNrp,
+  });
   if (!existing) return incoming;
 
+  // Prioritaskan baris dengan kolom terisi paling lengkap sebagai preferred
+  const incomingScore = countPopulatedFields(incoming);
+  const existingScore = countPopulatedFields(existing);
+  const preferred = incomingScore >= existingScore ? incoming : existing;
+  const fallback = incomingScore >= existingScore ? existing : incoming;
+
   const tmpLahir = coalesceText(
-    incoming.TEMPAT_LAHIR || incoming.TMP_LAHIR,
-    existing.TEMPAT_LAHIR || existing.TMP_LAHIR
+    preferred.TEMPAT_LAHIR || preferred.TMP_LAHIR,
+    fallback.TEMPAT_LAHIR || fallback.TMP_LAHIR
   );
-  const tglLahir = coalesceDate(incoming.TGL_LAHIR, existing.TGL_LAHIR);
-  const pangkat = coalesceText(incoming.PANGKAT, existing.PANGKAT);
-  const nama = coalesceText(incoming.NAMA, existing.NAMA) || "-";
-  const jabatan = coalesceText(incoming.JABATAN, existing.JABATAN) || "-";
-  const satuan = coalesceText(incoming.SATUAN, existing.SATUAN);
-  const kotama = coalesceText(incoming.KOTAMA, existing.KOTAMA);
-  const kotas = coalesceText(incoming.KOTAS, existing.KOTAS);
-  const tmtPangkat = coalesceDate(incoming.TMT_PANGKAT, existing.TMT_PANGKAT);
+  const tglLahir = coalesceDate(preferred.TGL_LAHIR, fallback.TGL_LAHIR);
+  const pangkat = coalesceText(preferred.PANGKAT, fallback.PANGKAT);
+  const korps = coalesceText(preferred.KORPS, fallback.KORPS) || "Lek";
+  const sumberPa = normalizeSumberMasuk(
+    coalesceText(preferred.SUMBER_PA || preferred.sumber_masuk, fallback.SUMBER_PA || fallback.sumber_masuk)
+  );
+  const rankInfo = normalizeRankAndStrata(pangkat, korps, sumberPa);
+
+  const nama = coalesceText(preferred.NAMA, fallback.NAMA) || "-";
+  const jabatan = coalesceText(preferred.JABATAN, fallback.JABATAN) || "-";
+  const golJab = coalesceText(preferred.GOL_JAB, fallback.GOL_JAB);
+  const satuan = coalesceText(preferred.SATUAN, fallback.SATUAN);
+  const kotamaRaw = coalesceText(preferred.KOTAMA, fallback.KOTAMA);
+  const { kotama, statusDikSatuan } = normalizeKotamaAndStatusDik(
+    preferred.status_dik_satuan && preferred.status_dik_satuan !== "Aktif Satuan"
+      ? preferred.status_dik_satuan
+      : fallback.status_dik_satuan && fallback.status_dik_satuan !== "Aktif Satuan"
+        ? fallback.status_dik_satuan
+        : kotamaRaw,
+    satuan
+  );
+  const kotas = coalesceText(preferred.KOTAS, fallback.KOTAS);
+  const tmtPangkat = coalesceDate(preferred.TMT_PANGKAT, fallback.TMT_PANGKAT);
   const tmtPerwira = coalesceDate(
-    incoming.TMT_PERWIRA || incoming.TMT_LETDA,
-    existing.TMT_PERWIRA || existing.TMT_LETDA
+    preferred.TMT_PERWIRA || preferred.TMT_LETDA,
+    fallback.TMT_PERWIRA || fallback.TMT_LETDA
   );
   const tmtJabatan = coalesceDate(
-    incoming.TMT_JABATAN || incoming.TGL_SKEP,
-    existing.TMT_JABATAN || existing.TGL_SKEP
+    preferred.TMT_JABATAN || preferred.TGL_SKEP,
+    fallback.TMT_JABATAN || fallback.TGL_SKEP
   );
   const tglSkep = coalesceDate(
-    incoming.TGL_SKEP || incoming.TMT_JABATAN,
-    existing.TGL_SKEP || existing.TMT_JABATAN
+    preferred.TGL_SKEP || preferred.TMT_JABATAN,
+    fallback.TGL_SKEP || fallback.TMT_JABATAN
   );
-  const pendidikan = coalesceText(incoming.PENDIDIKAN, existing.PENDIDIKAN);
-  const dikbang = coalesceText(incoming.DIKBANG, existing.DIKBANG);
-  const sumberPa = coalesceText(
-    incoming.SUMBER_PA || incoming.sumber_masuk,
-    existing.SUMBER_PA || existing.sumber_masuk
-  );
+
+  // Strict separation: DIKUMTI hanya dari DIKUMTI/PENDIDIKAN umum, tidak pernah dari DIKMILTI!
+  const dikumti = normalizeDikumti(
+    coalesceText(preferred.DIKUMTI || preferred.PENDIDIKAN, fallback.DIKUMTI || fallback.PENDIDIKAN)
+  ).value;
+  const dikmilti = coalesceText(preferred.DIKMILTI, fallback.DIKMILTI);
+  const sekkau = coalesceText(preferred.SEKKAU, fallback.SEKKAU);
+  const seskoau = coalesceText(preferred.SESKOAU, fallback.SESKOAU);
+  const seskoTni = coalesceText(preferred.SESKO_TNI, fallback.SESKO_TNI);
+  const lemhannas = coalesceText(preferred.LEMHANNAS, fallback.LEMHANNAS);
+
+  const strategicBadges = extractStrategicDikbangBadges({
+    dikmilti: dikmilti || coalesceText(preferred.DIKBANG, fallback.DIKBANG),
+    sekkau,
+    seskoau,
+    sesko_tni: seskoTni,
+    lemhannas,
+  });
+  const dikbang = Array.from(
+    new Set([
+      ...strategicBadges,
+      ...(dikmilti ? [dikmilti] : []),
+    ])
+  ).join(", ");
+
   const tahunLulus =
-    (incoming.TAHUN_LULUS || incoming.tahun_lulus || 0) > 0
-      ? Number(incoming.TAHUN_LULUS || incoming.tahun_lulus)
-      : (existing.TAHUN_LULUS || existing.tahun_lulus || 0) > 0
-        ? Number(existing.TAHUN_LULUS || existing.tahun_lulus)
+    (preferred.TAHUN_LULUS || preferred.tahun_lulus || 0) > 0
+      ? Number(preferred.TAHUN_LULUS || preferred.tahun_lulus)
+      : (fallback.TAHUN_LULUS || fallback.tahun_lulus || 0) > 0
+        ? Number(fallback.TAHUN_LULUS || fallback.tahun_lulus)
         : tmtPerwira
           ? Number(tmtPerwira.slice(0, 4))
           : 0;
-  const statusDinas = coalesceText(incoming.STATUS_DINAS, existing.STATUS_DINAS) || "Struktural";
-  const subKorps = coalesceText(
-    incoming.PROFESI || incoming.SUB_KORPS,
-    existing.PROFESI || existing.SUB_KORPS
-  ) || "Elektronika";
+  const thnMasuk = preferred.THN_MASUK || fallback.THN_MASUK || undefined;
+  const statusDinas = coalesceText(preferred.STATUS_DINAS, fallback.STATUS_DINAS) || "Struktural";
 
-  const bupCalculated = tglLahir ? calculateBUPAndPensionDate(tglLahir, pangkat) : null;
+  const subKorpsRaw = coalesceText(preferred.SUB_KORPS_RAW, fallback.SUB_KORPS_RAW);
+  const subDetail = resolveSubKorpsDetailed({
+    rawSub: subKorpsRaw || coalesceText(preferred.SUB_KORPS, fallback.SUB_KORPS),
+    satuan,
+    kotama,
+    statusDikSatuan,
+    golongan: rankInfo.golongan,
+  });
+
+  const bupCalculated = tglLahir ? calculateBUPAndPensionDate(tglLahir, rankInfo.pangkat) : null;
   const tglPensiun =
-    coalesceDate(incoming.TGL_PENSIUN, existing.TGL_PENSIUN) || bupCalculated?.tglPensiun || "";
+    coalesceDate(preferred.TGL_PENSIUN, fallback.TGL_PENSIUN) || bupCalculated?.tglPensiun || "";
   const bupAge =
-    Number(incoming.BUP_AGE || existing.BUP_AGE || bupCalculated?.bupAge || 0) || undefined;
+    Number(preferred.BUP_AGE || fallback.BUP_AGE || bupCalculated?.bupAge || 0) || undefined;
   const ketBup =
-    coalesceText(incoming.KETERANGAN_BUP, existing.KETERANGAN_BUP) ||
+    coalesceText(preferred.KETERANGAN_BUP, fallback.KETERANGAN_BUP) ||
     bupCalculated?.keteranganBUP ||
     undefined;
 
-  const ukpDate = coalesceDate(incoming.UKP_ELIGIBLE_DATE, existing.UKP_ELIGIBLE_DATE);
+  const ukpDate = coalesceDate(preferred.UKP_ELIGIBLE_DATE, fallback.UKP_ELIGIBLE_DATE);
   const mdpDibutuhkan =
-    incoming.MDP_DIBUTUHKAN !== undefined
-      ? incoming.MDP_DIBUTUHKAN
-      : existing.MDP_DIBUTUHKAN;
+    preferred.MDP_DIBUTUHKAN !== undefined
+      ? preferred.MDP_DIBUTUHKAN
+      : fallback.MDP_DIBUTUHKAN;
+
+  const issuesMap = new Map<string, DataVerificationIssue>();
+  for (const iss of [
+    ...(fallback._SOURCE_META?.verificationIssues || []),
+    ...(preferred._SOURCE_META?.verificationIssues || []),
+  ]) {
+    if (iss && iss.field) issuesMap.set(`${iss.field}::${iss.rawValue}`, iss);
+  }
+  const mergedIssues = Array.from(issuesMap.values());
 
   const mergedMeta: PersonnelSourceMeta = {
     detectedKeys: Array.from(
@@ -1137,8 +1763,8 @@ export function mergeNormalizedPersonnel(
       ])
     ),
     matchedFields: {
-      ...(existing._SOURCE_META?.matchedFields || {}),
-      ...(incoming._SOURCE_META?.matchedFields || {}),
+      ...(fallback._SOURCE_META?.matchedFields || {}),
+      ...(preferred._SOURCE_META?.matchedFields || {}),
     },
     sourceLabels: Array.from(
       new Set([
@@ -1148,64 +1774,97 @@ export function mergeNormalizedPersonnel(
       ])
     ),
     rawSnapshot: {
-      ...(existing._SOURCE_META?.rawSnapshot || {}),
-      ...(incoming._SOURCE_META?.rawSnapshot || {}),
+      ...(fallback._SOURCE_META?.rawSnapshot || {}),
+      ...(preferred._SOURCE_META?.rawSnapshot || {}),
     },
+    verificationIssues: mergedIssues.length > 0 ? mergedIssues : undefined,
   };
 
   return {
     NRP: existing.NRP || incoming.NRP,
+    NRP_PANJANG: coalesceText(preferred.NRP_PANJANG, fallback.NRP_PANJANG) || undefined,
     NAMA: nama,
-    PANGKAT: pangkat,
-    SUB_KORPS: subKorps,
-    SUB_KORP: subKorps,
-    PROFESI: subKorps,
+    PANGKAT: rankInfo.pangkat,
+    GOLONGAN: rankInfo.golongan,
+    STRATA: rankInfo.strata,
+    GENDER: rankInfo.gender,
+    gender: rankInfo.gender,
+    KORPS: korps,
+    SUB_KORPS: subDetail.subKorps,
+    SUB_KORP: subDetail.subKorps,
+    SUB_KORPS_RAW: subKorpsRaw || undefined,
+    PROFESI: subDetail.subKorps,
     JABATAN: jabatan,
+    GOL_JAB: golJab || undefined,
     KOTAMA: kotama || undefined,
     KOTAS: kotas || undefined,
     SATUAN: satuan || undefined,
+    status_dik_satuan: statusDikSatuan,
     STATUS_DINAS: statusDinas,
     TMP_LAHIR: tmpLahir || undefined,
     TEMPAT_LAHIR: tmpLahir || undefined,
     TGL_LAHIR: tglLahir,
+    TGL_LAHIR_DISPLAY: tglLahir ? isoToDDMMYYYY(tglLahir) : undefined,
     TMT_PANGKAT: tmtPangkat,
+    TMT_PANGKAT_DISPLAY: tmtPangkat ? isoToDDMMYYYY(tmtPangkat) : undefined,
     TMT_PERWIRA: tmtPerwira || undefined,
     TMT_LETDA: tmtPerwira || undefined,
     TMT_JABATAN: tmtJabatan || undefined,
+    TMT_JABATAN_DISPLAY: tmtJabatan ? isoToDDMMYYYY(tmtJabatan) : undefined,
     TGL_SKEP: tglSkep || undefined,
     SUMBER_PA: sumberPa,
     sumber_masuk: sumberPa,
     TAHUN_LULUS: tahunLulus,
     tahun_lulus: tahunLulus,
+    THN_MASUK: thnMasuk,
     DIKBANG: dikbang,
-    PENDIDIKAN: pendidikan,
+    DIKMILTI: dikmilti || undefined,
+    DIKUMTI: dikumti,
+    SEKKAU: sekkau || undefined,
+    SESKOAU: seskoau || undefined,
+    SESKO_TNI: seskoTni || undefined,
+    LEMHANNAS: lemhannas || undefined,
+    dikbangum: strategicBadges,
+    PENDIDIKAN: dikumti,
     TGL_PENSIUN: tglPensiun || undefined,
     BUP_AGE: bupAge,
     KETERANGAN_BUP: ketBup,
     UKP_ELIGIBLE_DATE: ukpDate || undefined,
     MDP_DIBUTUHKAN: mdpDibutuhkan,
-    kategori: opts?.categoryHint || incoming.kategori || existing.kategori || normalizeKategoriByPangkat(pangkat),
+    kategori: opts?.categoryHint || rankInfo.kategori,
     updatedAt: incoming.updatedAt || new Date().toISOString(),
     updatedBy: opts?.updatedBy || incoming.updatedBy || existing.updatedBy,
+    DATA_VERIFICATION_ISSUES: mergedIssues.length > 0 ? mergedIssues : undefined,
     _SOURCE_META: mergedMeta,
   };
 }
 
 /**
- * Normalisasi seluruh daftar personel dan lakukan coalesce untuk NRP ganda.
+ * Normalisasi seluruh daftar personel dengan filter wajib NRP 5-6 digit (default strictNrp=true)
+ * dan deduplikasi cerdas berdasarkan kelengkapan kolom.
  */
 export function normalizePersonnelList(
   list: Record<string, any>[],
-  opts?: { sourceLabel?: string; categoryHint?: "perwira" | "bintara" | "tamtama" }
+  opts?: { sourceLabel?: string; categoryHint?: "perwira" | "bintara" | "tamtama"; strictNrp?: boolean }
 ): NormalizedPersonnel[] {
+  const strict = opts?.strictNrp !== false;
   const map = new Map<string, NormalizedPersonnel>();
   for (const row of list || []) {
-    const nrp = normalizeNrp(row?.NRP ?? row?.["N R P"] ?? row?.NO_NRP ?? row?.NIP);
+    const rawNrpCandidate =
+      row?.NRP ??
+      row?.["NRP 6 ANGKA"] ??
+      row?.["NO NRP"] ??
+      row?.["N R P"] ??
+      row?.NO_NRP ??
+      row?.nrp ??
+      row?.NIP;
+    const nrp = strict ? extractStrictSixDigitNrp(rawNrpCandidate) : normalizeNrp(rawNrpCandidate);
     if (!nrp) continue;
     const prev = map.get(nrp);
     const merged = mergeNormalizedPersonnel(prev, row, {
       categoryHint: opts?.categoryHint,
       sourceLabel: opts?.sourceLabel,
+      strictNrp: strict,
     });
     if (merged) {
       map.set(nrp, merged);

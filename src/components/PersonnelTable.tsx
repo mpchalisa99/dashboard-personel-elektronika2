@@ -1296,35 +1296,35 @@ export default function PersonnelTable({
               <span>Ekspor CSV</span>
             </button>
 
-            {/* Tombol Khusus Administrator: Cek Data Belum Lengkap (Deteksi Anomali Data) */}
-            {isAdminUnlocked && (
+            {/* Tombol Khusus Administrator: Indikator Ringkas Perlu Verifikasi (Hanya anomali data sumber asli) */}
+            {isAdminUnlocked && anomalyReport.totalSourceVerificationIssues > 0 && (
               <button
                 id="btn-check-data-anomalies"
                 type="button"
                 onClick={() => {
                   const nextOpen = !showAnomalyPanel;
                   setShowAnomalyPanel(nextOpen);
-                  setAnomalyFilter(nextOpen ? "all" : "none");
+                  setAnomalyFilter(nextOpen ? "source_verification" : "none");
                   setCurrentPage(1);
                 }}
-                className={`min-h-[52px] px-3.5 py-2 text-[14px] sm:text-[15px] font-extrabold rounded-xl border flex items-center gap-2 cursor-pointer transition-all ${
+                className={`min-h-[44px] px-3 py-1.5 text-[13px] font-bold rounded-xl border flex items-center gap-2 cursor-pointer transition-all ${
                   showAnomalyPanel || anomalyFilter !== "none"
                     ? "bg-amber-600 hover:bg-amber-500 text-white border-amber-400 shadow-md"
-                    : "bg-amber-950/40 hover:bg-amber-900/50 text-amber-200 border-amber-500/50"
+                    : "bg-amber-950/35 hover:bg-amber-900/50 text-amber-200 border-amber-500/45"
                 }`}
-                title="Pindai otomatis personel yang memiliki TTL, TMT, Pendidikan, atau Kaporlap belum lengkap"
+                title="Tampilkan baris yang memiliki anomali data sumber asli (mis. error rumus #N/A, TMTPKT non-tanggal, atau Sub-Korps di luar kamus)"
               >
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>Cek Data Belum Lengkap</span>
-                <span className="px-1.5 py-0.5 rounded bg-black/30 font-mono text-[12px] tabular-nums">
-                  {anomalyReport.totalAnomalousPersonnel}
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>Perlu Verifikasi</span>
+                <span className="px-1.5 py-0.5 rounded bg-black/30 font-mono text-[11px] tabular-nums">
+                  {anomalyReport.totalSourceVerificationIssues}
                 </span>
               </button>
             )}
           </div>
         </div>
 
-        {/* Panel Khusus Admin: Deteksi Anomali Data Otomatis */}
+        {/* Panel Khusus Admin: Log Perlu Verifikasi Data Sumber */}
         {isAdminUnlocked && (showAnomalyPanel || anomalyFilter !== "none") && (
           <div
             id="admin-anomaly-detector-panel"
@@ -1335,10 +1335,10 @@ export default function PersonnelTable({
                 <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
                 <div>
                   <h3 className="text-[14px] font-extrabold text-white leading-tight">
-                    Deteksi Anomali Data Otomatis (Khusus Admin)
+                    Perlu Verifikasi Data Sumber (Khusus Admin)
                   </h3>
                   <p className="text-[12px] text-amber-100/80">
-                    Klik badge kategori di bawah untuk memfilter daftar, lalu klik baris personel untuk membuka profil atau memperbaiki data.
+                    Menampilkan anomali data sumber asli (#N/A, TMTPKT non-tanggal, Sub-Korps di luar kamus) tanpa false-positive.
                   </p>
                 </div>
               </div>
@@ -1354,7 +1354,7 @@ export default function PersonnelTable({
                 className="min-h-[36px] px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-[12px] font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
-                <span>Tutup Filter Anomali</span>
+                <span>Tutup</span>
               </button>
             </div>
 
@@ -1372,7 +1372,7 @@ export default function PersonnelTable({
                     : "bg-zinc-950 text-zinc-200 border-zinc-700 hover:border-amber-400"
                 }`}
               >
-                <span>Semua Anomali</span>
+                <span>Semua</span>
                 <span className="px-1.5 py-0.5 rounded bg-black/35 font-mono text-[11px] tabular-nums">
                   {anomalyReport.totalAnomalousPersonnel}
                 </span>
@@ -1380,6 +1380,7 @@ export default function PersonnelTable({
 
               {(
                 [
+                  "source_verification",
                   "ttl_incomplete",
                   "tmt_missing",
                   "pendidikan_missing",
@@ -4188,26 +4189,41 @@ export default function PersonnelTable({
                     })()}
                   </div>
                   <div className="flex justify-between py-0.5 border-b border-zinc-850">
-                    <span className="text-zinc-500">Pendidikan Terakhir:</span>
+                    <span className="text-zinc-500">DIKUMTI (Umum):</span>
                     {(() => {
-                      const dikumti = (selectedPerson as any).DIKUMTI || (selectedPerson as any).dikumti || "";
-                      const dikmilti = (selectedPerson as any).DIKMILTI || (selectedPerson as any).dikmilti || "";
-                      const pend = dikumti && dikmilti ? `${dikumti} / ${dikmilti}` : (dikumti || dikmilti || selectedPerson.PENDIDIKAN || "-");
-                      return <span className="text-zinc-200 font-bold text-[10.5px]">{pend}</span>;
+                      const dikumti = (selectedPerson as any).DIKUMTI || (selectedPerson as any).dikumti || selectedPerson.PENDIDIKAN || "";
+                      const cleanDisplay =
+                        !dikumti || dikumti === "-" || /^#/.test(String(dikumti).trim())
+                          ? "-"
+                          : String(dikumti);
+                      return <span className="text-zinc-200 font-bold text-[10.5px]">{cleanDisplay}</span>;
                     })()}
                   </div>
                   <div className="flex justify-between py-0.5 border-b border-zinc-850">
-                    <span className="text-zinc-500">Dikbang:</span>
+                    <span className="text-zinc-500">Dikbang / Dikmilti:</span>
                     {(() => {
                       const dikbangArr = (selectedPerson as any).dikbangum;
-                      const dikbangStr = Array.isArray(dikbangArr) ? dikbangArr.join(", ") : (dikbangArr || selectedPerson.DIKBANG || "-");
-                      return <span className="text-zinc-300 italic truncate max-w-[150px] text-[10.5px]" title={dikbangStr}>{dikbangStr}</span>;
+                      const badgeStr = Array.isArray(dikbangArr) && dikbangArr.length > 0 ? dikbangArr.join(", ") : "";
+                      const dikmiltiStr = (selectedPerson as any).DIKMILTI || selectedPerson.DIKBANG || "";
+                      const dikbangStr = badgeStr && dikmiltiStr && !dikmiltiStr.includes(badgeStr)
+                        ? `${badgeStr} (${dikmiltiStr})`
+                        : (badgeStr || dikmiltiStr || "-");
+                      return <span className="text-zinc-300 italic truncate max-w-[160px] text-[10.5px]" title={dikbangStr}>{dikbangStr}</span>;
                     })()}
                   </div>
+                  {(selectedPerson as any).status_dik_satuan && (selectedPerson as any).status_dik_satuan !== "Aktif Satuan" && (
+                    <div className="flex justify-between py-0.5 border-b border-zinc-850">
+                      <span className="text-zinc-500">Status Dik Satuan:</span>
+                      <span className="text-sky-300 font-bold text-[10.5px]">
+                        {(selectedPerson as any).status_dik_satuan}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between py-0.5 border-b border-zinc-850">
                     <span className="text-zinc-500">Sumber / Leting:</span>
                     <span className="text-zinc-200 font-bold text-[10.5px]">
                       {selectedPerson.sumber_masuk || selectedPerson.SUMBER_PA || "-"} {selectedPerson.tahun_lulus || selectedPerson.TAHUN_LULUS ? `(${selectedPerson.tahun_lulus || selectedPerson.TAHUN_LULUS})` : ""}
+                      {((selectedPerson as any).gender || (selectedPerson as any).GENDER) === "Wara" ? " · Wara" : ""}
                     </span>
                   </div>
 

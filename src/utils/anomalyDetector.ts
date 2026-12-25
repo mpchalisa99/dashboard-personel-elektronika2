@@ -7,6 +7,7 @@ import {
 } from "./personnelNormalizer";
 
 export type AnomalyCategory =
+  | "source_verification"
   | "ttl_incomplete"
   | "tmt_missing"
   | "pendidikan_missing"
@@ -18,11 +19,13 @@ export interface PersonnelAnomalySummary {
   nrp: string;
   categories: AnomalyCategory[];
   labels: string[];
+  sourceIssueDetails?: string[];
 }
 
 export interface AnomalyDatasetReport {
   totalScanned: number;
   totalAnomalousPersonnel: number;
+  totalSourceVerificationIssues: number;
   counts: Record<AnomalyCategory, number>;
   byNrp: Map<string, PersonnelAnomalySummary>;
 }
@@ -35,6 +38,12 @@ export const ANOMALY_CATEGORY_META: Record<
     description: string;
   }
 > = {
+  source_verification: {
+    shortLabel: "Perlu Verifikasi",
+    label: "Perlu Verifikasi Data Sumber",
+    description:
+      "Error rumus Excel (#N/A, #REF!, #VALUE!), teks non-tanggal di kolom TMT/tanggal (mis. \"Kapten\" pada TMTPKT), atau kode Sub-Korps di luar kamus.",
+  },
   ttl_incomplete: {
     shortLabel: "TTL / Usia Kosong",
     label: "Tempat Lahir Ada / Tgl Lahir & Usia Kosong",
@@ -47,9 +56,9 @@ export const ANOMALY_CATEGORY_META: Record<
     description: "TMT Pangkat atau TMT Jabatan (SKEP) kosong atau format tanggal tidak valid.",
   },
   pendidikan_missing: {
-    shortLabel: "Pendidikan Kosong",
-    label: "Pendidikan Terakhir Kosong",
-    description: "Kolom pendidikan umum/terakhir belum terisi.",
+    shortLabel: "DIKUMTI Kosong",
+    label: "Pendidikan Umum (DIKUMTI) Kosong",
+    description: "Kolom pendidikan umum formal (DIKUMTI) belum terisi.",
   },
   kaporlap_incomplete: {
     shortLabel: "Kaporlap Belum Lengkap",
@@ -78,12 +87,10 @@ export function isKaporlapRecordComplete(rec?: LocalKaporlapRecord | null): bool
 }
 
 /**
- * Memindai kelengkapan data personel secara ketat dan anti false-positive 100%.
- * Membaca objek hasil normalizer/coalesce yang sama dengan profil & UKP:
- * - Tempat/Tanggal lahir + TTL gabungan (TEMPAT_LAHIR, TMP_LAHIR, TGL_LAHIR)
- * - TMT Pangkat & TMT Jabatan / TGL_SKEP
- * - Pendidikan Terakhir / Dikum (PENDIDIKAN)
- * - Kaporlap record
+ * Memindai kelengkapan dan kevalidan data sumber personel secara ketat & anti false-positive:
+ * - Memisahkan anomali data sumber asli ("Perlu Verifikasi": error rumus #N/A, TMTPKT non-tanggal, Sub-Korps di luar kamus)
+ * - Tidak pernah menganggap Siswa ("Belum Penjurusan (Siswa)") sebagai anomali
+ * - Tidak mencampur DIKMILTI ke dalam pengecekan DIKUMTI (umum)
  */
 export function detectPersonnelAnomalies(
   personnel: Personnel[],
@@ -96,6 +103,7 @@ export function detectPersonnelAnomalies(
   }
 
   const counts: Record<AnomalyCategory, number> = {
+    source_verification: 0,
     ttl_incomplete: 0,
     tmt_missing: 0,
     pendidikan_missing: 0,
@@ -109,6 +117,24 @@ export function detectPersonnelAnomalies(
 
     const categories: AnomalyCategory[] = [];
     const labels: string[] = [];
+
+    // 0. Perlu Verifikasi Data Sumber (error rumus Excel, teks non-tanggal di kolom TMT, Sub-Korps di luar kamus)
+    const rawIssues =
+      p.DATA_VERIFICATION_ISSUES ||
+      (p as any)._SOURCE_META?.verificationIssues ||
+      [];
+    const sourceIssueDetails: string[] = [];
+    if (Array.isArray(rawIssues) && rawIssues.length > 0) {
+      for (const iss of rawIssues) {
+        if (iss && iss.field) {
+          sourceIssueDetails.push(`${iss.field}: ${iss.reason || iss.rawValue}`);
+        }
+      }
+      if (sourceIssueDetails.length > 0) {
+        categories.push("source_verification");
+        labels.push(`Perlu Verifikasi (${sourceIssueDetails.length})`);
+      }
+    }
 
     // 1. TTL / Usia: Tempat lahir ada tetapi tanggal lahir kosong/tidak valid atau usia terhitung 0
     const tmpLahir = p.TEMPAT_LAHIR || p.TMP_LAHIR || "";
@@ -140,11 +166,11 @@ export function detectPersonnelAnomalies(
       );
     }
 
-    // 3. Pendidikan Terakhir kosong
-    const pendidikanStr = p.PENDIDIKAN || (p as any).DIKUMTI || (p as any).dikumti || (p as any).DIKMILTI || (p as any).dikmilti || (p as any).DIKBANGUM || (p as any).dikbangum;
-    if (isBlankValue(pendidikanStr)) {
+    // 3. Pendidikan Umum (DIKUMTI) kosong — JANGAN campur dengan DIKMILTI!
+    const dikumtiStr = (p as any).DIKUMTI || (p as any).dikumti || p.PENDIDIKAN || "";
+    if (isBlankValue(dikumtiStr)) {
       categories.push("pendidikan_missing");
-      labels.push("Pendidikan Kosong");
+      labels.push("DIKUMTI Kosong");
     }
 
     // 4. Data Kaporlap kosong atau belum lengkap
@@ -155,7 +181,12 @@ export function detectPersonnelAnomalies(
     }
 
     if (categories.length > 0) {
-      byNrp.set(nrp, { nrp, categories, labels });
+      byNrp.set(nrp, {
+        nrp,
+        categories,
+        labels,
+        sourceIssueDetails: sourceIssueDetails.length > 0 ? sourceIssueDetails : undefined,
+      });
       for (const cat of categories) {
         counts[cat] += 1;
       }
@@ -165,6 +196,7 @@ export function detectPersonnelAnomalies(
   return {
     totalScanned: personnel?.length || 0,
     totalAnomalousPersonnel: byNrp.size,
+    totalSourceVerificationIssues: counts.source_verification,
     counts,
     byNrp,
   };

@@ -34,6 +34,7 @@ import {
 import {
   classifyAcademicQualification,
   classifySubKorps,
+  normalizeDikumti,
 } from "../utils/personnelNormalizer";
 
 interface DashboardStatsProps {
@@ -115,15 +116,19 @@ export default function DashboardStats({ data, onNavigateToSatuanBaru, onSelectS
     };
   }).filter((item) => item.Jumlah > 0);
 
-  // 5. Data for Education distribution (Seragam S3/S2/S1/D3/SMA termasuk S-2, M.M., M.Han., S.T., dll.)
+  // 5. Data for Education distribution (Hanya pendidikan formal umum DIKUMTI & gelar nama — kosong/#N/A tidak dihitung sebagai SMA)
   const eduCounts: { [key: string]: number } = { S3: 0, S2: 0, S1: 0, D3: 0, SMA: 0 };
   data.forEach((p) => {
-    const level = classifyAcademicQualification({
-      PENDIDIKAN: p.PENDIDIKAN,
-      DIKUMTI: (p as any).DIKUMTI || (p as any).dikumti,
-      NAMA: p.NAMA,
-    });
-    eduCounts[level]++;
+    const rawDikumti = (p as any).DIKUMTI || (p as any).dikumti || p.PENDIDIKAN || "";
+    const normDikumti = normalizeDikumti(rawDikumti);
+    if (normDikumti.level) {
+      eduCounts[normDikumti.level]++;
+      return;
+    }
+    const fromNama = classifyAcademicQualification({ NAMA: p.NAMA });
+    if (fromNama !== "SMA") {
+      eduCounts[fromNama]++;
+    }
   });
 
   const maxEduCount = Math.max(...Object.values(eduCounts), 1);

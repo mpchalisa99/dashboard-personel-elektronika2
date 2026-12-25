@@ -1,34 +1,60 @@
 export interface Personnel {
   NRP: string;
+  NRP_PANJANG?: string;
   NAMA: string;
   PANGKAT: string;
+  GOLONGAN?: "Perwira" | "Bintara" | "Tamtama";
+  STRATA?: "PATI" | "PAMEN" | "PAMA" | "Bintara" | "Tamtama";
+  GENDER?: "Pria" | "Wara";
+  gender?: "Pria" | "Wara";
+  KORPS?: string;
   SUB_KORPS: string;
   SUB_KORP?: string;
+  SUB_KORPS_RAW?: string;
   PROFESI?: string;
   JABATAN: string;
+  GOL_JAB?: string;
   KOTAMA?: string;
   KOTAS?: string;
   SATUAN?: string;
+  status_dik_satuan?: string;
   STATUS_DINAS: string;
   TMP_LAHIR?: string;
   TEMPAT_LAHIR?: string;
   TGL_LAHIR: string;
+  TGL_LAHIR_DISPLAY?: string;
   TMT_PANGKAT: string;
+  TMT_PANGKAT_DISPLAY?: string;
   TMT_PERWIRA?: string;
   TMT_LETDA?: string;
   TMT_JABATAN?: string;
+  TMT_JABATAN_DISPLAY?: string;
   TGL_SKEP?: string;
   SUMBER_PA: string;
   TAHUN_LULUS: number;
+  THN_MASUK?: number;
   sumber_masuk: string;
   tahun_lulus: number;
   DIKBANG: string;
+  DIKMILTI?: string;
+  DIKUMTI?: string;
+  SEKKAU?: string;
+  SESKOAU?: string;
+  SESKO_TNI?: string;
+  LEMHANNAS?: string;
+  dikbangum?: string[];
   PENDIDIKAN: string;
   TGL_PENSIUN?: string;
   BUP_AGE?: number;
   KETERANGAN_BUP?: string;
   UKP_ELIGIBLE_DATE?: string;
   MDP_DIBUTUHKAN?: number;
+  DATA_VERIFICATION_ISSUES?: Array<{
+    field: string;
+    rawValue: string;
+    reason: string;
+    type: "invalid_date" | "formula_error" | "unmapped_subkorps";
+  }>;
 }
 
 // Data awal bersih (0 seed data). Data dimuat murni dari unggahan pengguna, Brankas GDrive (.lekenc), atau sinkronisasi Firestore.

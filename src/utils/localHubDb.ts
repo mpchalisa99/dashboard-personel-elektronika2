@@ -1,4 +1,5 @@
 import * as XLSX from "xlsx";
+import { parseExcelMatrixWithSubheaders } from "./excelMatrixParser";
 import type { Personnel } from "../mockData";
 import { COLLECTIONS } from "./vaultCollections";
 import {
@@ -930,7 +931,7 @@ export async function parsePersonnelUploadFile(
   for (const sheetName of workbook.SheetNames) {
     const sheet = workbook.Sheets[sheetName];
     if (!sheet) continue;
-    const rows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, { defval: "" });
+    const { rows } = parseExcelMatrixWithSubheaders(sheet);
     for (const row of rows) {
       const normalized = normalizeUploadedPersonnelRow(row, category, `${file.name} [${sheetName}]`);
       if (normalized) {
@@ -941,6 +942,7 @@ export async function parsePersonnelUploadFile(
   return normalizePersonnelList(collected, {
     categoryHint: category,
     sourceLabel: file.name,
+    strictNrp: true,
   }) as LocalPersonnelRecord[];
 }
 
