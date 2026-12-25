@@ -1,4 +1,10 @@
-export type DashboardTheme = "navy" | "army" | "black" | "snow";
+export type DashboardTheme =
+  | "navy"
+  | "biru-laut"
+  | "biru-putih"
+  | "army"
+  | "black"
+  | "snow";
 
 export const THEME_STORAGE_KEY = "diskomlekau_theme";
 export const DEFAULT_THEME: DashboardTheme = "navy";
@@ -24,6 +30,26 @@ export const THEME_OPTIONS: ThemeOption[] = [
     swatchCard: "#1E5AA8",
     swatchAccent: "#0EA5E9",
     themeColor: "#071E3B",
+  },
+  {
+    id: "biru-laut",
+    label: "Biru Laut",
+    shortLabel: "Biru Laut",
+    description: "Biru samudra gelap, modern & aksen cyan",
+    swatchBg: "#0C1625",
+    swatchCard: "#142235",
+    swatchAccent: "#0EA5E9",
+    themeColor: "#0C1625",
+  },
+  {
+    id: "biru-putih",
+    label: "Biru Putih",
+    shortLabel: "Biru Putih",
+    description: "Header biru navy tegas & kanvas putih bersih",
+    swatchBg: "#0F2A5C",
+    swatchCard: "#FFFFFF",
+    swatchAccent: "#1D4ED8",
+    themeColor: "#0F2A5C",
   },
   {
     id: "army",
@@ -58,7 +84,14 @@ export const THEME_OPTIONS: ThemeOption[] = [
 ];
 
 export function isDashboardTheme(value: unknown): value is DashboardTheme {
-  return value === "navy" || value === "army" || value === "black" || value === "snow";
+  return (
+    value === "navy" ||
+    value === "biru-laut" ||
+    value === "biru-putih" ||
+    value === "army" ||
+    value === "black" ||
+    value === "snow"
+  );
 }
 
 export function getStoredTheme(): DashboardTheme {

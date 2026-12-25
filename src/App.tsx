@@ -2,12 +2,10 @@ import React, { useState, useEffect, useCallback, useRef } from "react";
 import DashboardStats from "./components/DashboardStats";
 import PersonnelTable from "./components/PersonnelTable";
 import {
-  PersonnelSearchAndSync,
   SearchMode,
   SyncConnectionStatus,
   SyncNoticeMessage,
 } from "./components/PersonnelSearchAndSync";
-import SatuanBaruTable from "./components/SatuanBaruTable";
 import KaporlapPanel, { KaporlapRecord } from "./components/KaporlapPanel";
 import RegulasiPanel from "./components/RegulasiPanel";
 import KasubdisAuthModal from "./components/KasubdisAuthModal";
@@ -16,8 +14,6 @@ import UpdateRegulasiModal from "./components/UpdateRegulasiModal";
 import UpdateHubChooserModal from "./components/UpdateHubChooserModal";
 import AIAssistant from "./components/AIAssistant";
 import LoginScreen from "./components/LoginScreen";
-import { PWAInstallButton } from "./components/PWAInstallButton";
-import ThemeSwitcher from "./components/ThemeSwitcher";
 import { DashboardTheme, applyTheme, getStoredTheme } from "./utils/theme";
 import { Personnel, mockPersonnelData } from "./mockData";
 import { UserProfile } from "./data/users";
@@ -70,23 +66,15 @@ import {
 } from "./utils/firestoreSync";
 import {
   BarChart3,
-  Search,
   RefreshCw,
   Users,
-  Layers,
-  LogOut,
   Building2,
   Star,
   Shirt,
-  Type,
   Lock,
   Unlock,
-  Upload,
-  FileText,
-  ChevronDown,
   ShieldCheck,
   KeyRound,
-  Database,
   FolderOpen,
   ExternalLink,
   Trash2,
@@ -95,11 +83,19 @@ import {
   Eye,
   EyeOff,
   AlertCircle,
+  Settings,
+  CheckCircle2,
+  Info,
+  AlertTriangle,
+  FileText,
 } from "lucide-react";
 import BaganValidasiOrganisasi from "./components/BaganValidasiOrganisasi";
 import PejabatPatiTable from "./components/PejabatPatiTable";
 import DriveReaderModal from "./components/DriveReaderModal";
 import SmartAnalyzerPanel from "./components/SmartAnalyzerPanel";
+import SettingsDrawer, { SettingsTab } from "./components/SettingsDrawer";
+import OrganisasiSatradView from "./components/OrganisasiSatradView";
+import { classifySubKorps } from "./utils/personnelNormalizer";
 import { purgeAllLocalCollectionsData } from "./utils/localHubDb";
 import {
   COLLECTIONS,
@@ -115,14 +111,6 @@ import {
 } from "./utils/driveBridgeSync";
 
 type FontScale = "100" | "115" | "130";
-
-function getTimeGreeting(date: Date): string {
-  const hour = date.getHours();
-  if (hour >= 4 && hour < 11) return "Selamat Pagi";
-  if (hour >= 11 && hour < 15) return "Selamat Siang";
-  if (hour >= 15 && hour < 18) return "Selamat Sore";
-  return "Selamat Malam";
-}
 
 function formatWibClock(date: Date): { time: string; dateLabel: string } {
   try {
@@ -219,12 +207,18 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [activeTab, setActiveTab] = useState<
-    "eksisting" | "analisis_cerdas" | "kaporlap" | "regulasi" | "satuan_baru" | "pejabat_pati"
+    "eksisting" | "analisis" | "organisasi" | "pejabat_pati" | "kaporlap" | "regulasi"
   >("eksisting");
+  const [analisisSubTab, setAnalisisSubTab] = useState<"statistik" | "cerdas">("statistik");
+  const [orgInitialSubView, setOrgInitialSubView] = useState<"satrad" | "satuan_baru">("satrad");
+  const [showSettingsDrawer, setShowSettingsDrawer] = useState<boolean>(false);
+  const [settingsActiveTab, setSettingsActiveTab] = useState<SettingsTab>("sync");
   const [globalSearchMode, setGlobalSearchMode] = useState<SearchMode>("name");
   const [globalSearchQuery, setGlobalSearchQuery] = useState<string>("");
   const [kaporlapTargetNrp, setKaporlapTargetNrp] = useState<string>("");
   const [selectedSatrad, setSelectedSatrad] = useState<string | null>(null);
+  const [selectedKotamaFilter, setSelectedKotamaFilter] = useState<string | null>(null);
+  const [selectedKosekUnitFilter, setSelectedKosekUnitFilter] = useState<string | null>(null);
   const [showBaganValidasi, setShowBaganValidasi] = useState<boolean>(false);
   const [showKasubdisModal, setShowKasubdisModal] = useState<boolean>(false);
   const [showUpdateChooser, setShowUpdateChooser] = useState<boolean>(false);
@@ -1718,524 +1712,494 @@ export default function App() {
     return { ok: true, summary: "Seluruh data lokal berhasil dikosongkan." };
   }, []);
 
+  const handleOpenSettings = useCallback((tab: SettingsTab = "sync") => {
+    setSettingsActiveTab(tab);
+    setShowSettingsDrawer(true);
+  }, []);
+
+  const handleExportCsvGlobal = useCallback(() => {
+    const rows = dataRef.current;
+    if (!rows || rows.length === 0) {
+      setSyncNotice({
+        type: "info",
+        text: "Belum ada data personel untuk diekspor ke CSV.",
+      });
+      return;
+    }
+    const headers = [
+      "NRP",
+      "NAMA",
+      "PANGKAT",
+      "SUB_KORPS",
+      "JABATAN",
+      "KOTAMA",
+      "KOTAS",
+      "SATUAN",
+      "STATUS_DINAS",
+      "PENDIDIKAN",
+      "SUMBER_MASUK",
+      "TAHUN_LULUS",
+    ];
+    const csvRows = [headers.join(",")];
+    for (const row of rows as any[]) {
+      const vals = headers.map((h) => {
+        const val =
+          h === "SUB_KORPS"
+            ? classifySubKorps(row)
+            : h === "SUMBER_MASUK"
+              ? row.sumber_masuk || row.SUMBER_PA || ""
+              : h === "TAHUN_LULUS"
+                ? row.tahun_lulus || row.TAHUN_LULUS || ""
+                : row[h] ?? "";
+        return `"${String(val).replace(/"/g, '""')}"`;
+      });
+      csvRows.push(vals.join(","));
+    }
+    const blob = new Blob([csvRows.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `SIP_Korps_Lek_Personel_${new Date().toISOString().split("T")[0]}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }, []);
+
+  const handlePrintRekap = useCallback(() => {
+    window.print();
+  }, []);
+
   if (!currentUser) {
     return <LoginScreen onLoginSuccess={(u) => setCurrentUser(u)} />;
   }
 
   const wibClock = formatWibClock(clockNow);
-  const greetingText = getTimeGreeting(clockNow);
+  const shortDateLabel = (() => {
+    try {
+      return new Intl.DateTimeFormat("id-ID", {
+        timeZone: "Asia/Jakarta",
+        weekday: "short",
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      }).format(clockNow);
+    } catch {
+      return wibClock.dateLabel;
+    }
+  })();
+  const isPendingSync = syncStatus === "pending_upload" || pendingOutboxCount > 0;
+  const isOfflineSync = !isNetworkOnline || syncStatus === "offline";
+  const syncPillDotClass = isPendingSync
+    ? "bg-amber-400"
+    : isOfflineSync
+      ? "bg-zinc-400"
+      : syncing || syncStatus === "syncing"
+        ? "bg-sky-400 animate-pulse"
+        : syncStatus === "local_fallback"
+          ? "bg-amber-400"
+          : "bg-emerald-400";
+  const syncPillText = isPendingSync
+    ? `Pending · ${pendingOutboxCount || 1}`
+    : isOfflineSync
+      ? `Offline · ${data.length.toLocaleString("id-ID")}`
+      : syncing || syncStatus === "syncing"
+        ? "Sync..."
+        : syncStatus === "local_fallback"
+          ? `Lokal · ${data.length.toLocaleString("id-ID")}`
+          : `Sync OK · ${data.length.toLocaleString("id-ID")}`;
+
+  const subKorpsSummary = (() => {
+    let radar = 0;
+    let komunikasi = 0;
+    let avionik = 0;
+    let belum = 0;
+    data.forEach((p) => {
+      const s = classifySubKorps(p as Personnel);
+      if (s === "Radar") radar++;
+      else if (s === "Komunikasi") komunikasi++;
+      else if (s === "Avionik") avionik++;
+      else belum++;
+    });
+    return { radar, komunikasi, avionik, belum };
+  })();
 
   return (
     <div className="min-h-screen theme-shell font-sans flex flex-col justify-between overflow-x-hidden">
-      {/* Header: Scroll alami di HP, Sticky di Tablet/Desktop */}
-      <header className="w-full theme-header text-[var(--theme-text-primary)] border-b shadow-lg md:sticky md:top-0 z-30">
-        <div className="max-w-[1720px] mx-auto px-3 sm:px-5 lg:px-6 pt-3 pb-2.5 space-y-2.5">
-          {/* Baris Atas: Logo Swa Bhuwana Paksa + Logo Korps Lek + Judul + Jam WIB + Identitas User */}
-          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-            <div className="flex items-center gap-3 sm:gap-3.5 min-w-0">
-              <img
-                src="/tni_au.svg?v=12"
-                alt="Logo Swa Bhuwana Paksa TNI AU"
-                className="w-12 h-13 sm:w-14 sm:h-15 object-contain shrink-0 drop-shadow-[0_2px_10px_rgba(250,204,21,0.38)]"
-                referrerPolicy="no-referrer"
-              />
-
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="min-w-0">
-                  <h1 className="text-base sm:text-xl lg:text-2xl font-black tracking-wide uppercase leading-tight text-[var(--theme-text-primary)] truncate">
-                    SISTEM INFORMASI PERSONEL
-                  </h1>
-                  <p
-                    className="text-[12px] sm:text-[13px] font-extrabold tracking-wider uppercase leading-snug truncate"
-                    style={{ color: "var(--theme-brand-title)" }}
-                  >
-                    KORPS ELEKTRONIKA (LEK) TNI ANGKATAN UDARA
-                  </p>
-                </div>
-
-                <div
-                  className="w-11 h-11 sm:w-12 sm:h-12 shrink-0 rounded-full overflow-hidden bg-[#030712] border flex items-center justify-center shadow-[0_2px_10px_rgba(250,204,21,0.28)]"
-                  style={{ borderColor: "var(--theme-logo-border)" }}
-                >
-                  <img
-                    src="/assets/aistudio/1794622160588_bf320b0e-picsay__1__166e4b0f.png"
-                    alt="Logo Petir Korps Elektronika"
-                    className="w-full h-full object-cover scale-[1.08]"
-                    referrerPolicy="no-referrer"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Jam WIB + Identitas Pejabat / Administrator */}
-            <div className="flex flex-wrap sm:flex-nowrap items-center justify-between lg:justify-end gap-3">
-              <div className="text-left sm:text-right shrink-0">
-                <div className="text-lg sm:text-xl font-black font-mono tracking-tight text-[var(--theme-text-primary)] tabular-nums leading-none">
-                  {wibClock.time}
-                </div>
-                <div className="text-[12px] font-medium text-[var(--theme-text-muted)] mt-1 tabular-nums">
-                  {wibClock.dateLabel}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2.5 rounded-xl border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] px-3.5 py-2 min-w-0 max-w-full">
-                <div className="w-9 h-9 rounded-full border border-[var(--theme-accent-border)]/45 bg-[var(--theme-accent-soft)] flex items-center justify-center shrink-0">
-                  {kasubdis.isUnlocked ? (
-                    <ShieldCheck className="w-5 h-5 text-emerald-400" />
-                  ) : (
-                    <KeyRound className="w-4 h-4 text-[var(--theme-brand-title)]" />
-                  )}
-                </div>
-                <div className="min-w-0 leading-tight">
-                  <div className="text-[11px] font-semibold text-[var(--theme-text-muted)]">
-                    {greetingText},
-                  </div>
-                  <div className="text-[13px] sm:text-[14px] font-extrabold text-[var(--theme-text-primary)] truncate">
-                    {currentUser.pangkatNama}
-                  </div>
-                  <div className="text-[11px] font-medium text-[var(--theme-text-secondary)] truncate tabular-nums">
-                    NRP {currentUser.nrp}
-                    {kasubdis.isUnlocked ? (
-                      <span className="text-emerald-300 font-bold"> · Administrator Aktif</span>
-                    ) : (
-                      <span className="text-amber-300 font-semibold"> · Mode Baca</span>
-                    )}
-                    {kasubdis.isUnlocked && kasubdis.firebaseAdmin.email && (
-                      <span className="text-[var(--theme-accent-soft-text)]"> · {kasubdis.firebaseAdmin.email}</span>
-                    )}
-                  </div>
-                </div>
-              </div>
+      {/* Header Utama: Ringkas 1 Baris (Logo + Judul | Status Sync Mini | Jam, Profil & Pengaturan) */}
+      <header className="w-full theme-header text-[var(--theme-text-primary)] border-b shadow-md sticky top-0 z-30 no-print">
+        <div className="max-w-[1720px] mx-auto px-3 sm:px-5 h-16 flex items-center justify-between gap-2 sm:gap-3">
+          {/* Kiri: Logo + Judul Ringkas */}
+          <div className="flex items-center gap-2.5 min-w-0 shrink-1">
+            <img
+              src="/tni_au.svg?v=12"
+              alt="Logo TNI AU"
+              className="w-9 h-10 sm:w-10 sm:h-11 object-contain shrink-0 drop-shadow-[0_2px_6px_rgba(250,204,21,0.32)]"
+              referrerPolicy="no-referrer"
+            />
+            <div className="min-w-0 leading-tight">
+              <h1 className="theme-header-title text-[14px] sm:text-[16px] lg:text-[17px] font-black tracking-tight text-[var(--theme-text-primary)] truncate">
+                SIP Korps Elektronika TNI AU
+              </h1>
+              <p className="theme-header-subtitle text-[11px] font-medium text-[var(--theme-text-muted)] truncate hidden sm:block">
+                Sistem Informasi Personel
+              </p>
             </div>
           </div>
 
-          {/* Baris Utilitas: Tema, Ukuran Teks, Hak Akses Administrator & Update Data */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--theme-card-border)]/70">
-            <div className="flex flex-wrap items-center gap-2">
-              <ThemeSwitcher theme={theme} onChangeTheme={setTheme} />
+          {/* Tengah: Status Sinkronisasi Mini (klik membuka Pengaturan -> Sinkronisasi & Drive) */}
+          <button
+            id="btn-header-sync-pill"
+            type="button"
+            onClick={() => handleOpenSettings("sync")}
+            title="Klik untuk membuka Pengaturan Sinkronisasi & Drive"
+            className={`theme-header-control hidden md:inline-flex items-center gap-2 px-3 min-h-[34px] rounded-full! border text-[12px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              isPendingSync
+                ? "border-amber-500/45 bg-amber-950/35 text-amber-200"
+                : isOfflineSync
+                  ? "border-zinc-500/45 bg-zinc-800/40 text-zinc-200"
+                  : syncStatus === "local_fallback"
+                    ? "border-amber-500/35 bg-amber-950/25 text-amber-200"
+                    : "border-emerald-500/40 bg-emerald-950/30 text-emerald-200"
+            }`}
+          >
+            <span className={`w-2 h-2 rounded-full shrink-0 ${syncPillDotClass}`} />
+            <span className="tabular-nums">{syncPillText}</span>
+          </button>
 
-              {/* Toggle Ukuran Teks */}
-              <div
-                className="inline-flex items-center bg-[var(--theme-inset-bg)] border border-[var(--theme-card-border)] rounded-lg p-1 gap-1"
-                role="group"
-                aria-label="Pilih ukuran teks"
-              >
-                <span className="px-2 text-[var(--theme-text-secondary)] flex items-center" aria-hidden="true">
-                  <Type className="w-4 h-4" />
-                </span>
-                {(["100", "115", "130"] as FontScale[]).map((scale) => (
-                  <button
-                    key={scale}
-                    id={`btn-font-scale-${scale}`}
-                    type="button"
-                    onClick={() => setFontScale(scale)}
-                    aria-pressed={fontScale === scale}
-                    className={`min-h-[40px] sm:min-h-[44px] px-2.5 sm:px-3 text-[14px] font-bold cursor-pointer whitespace-nowrap tabular-nums ${
-                      fontScale === scale
-                        ? "btn-level-2-active"
-                        : "text-[var(--theme-text-secondary)] hover:text-[var(--theme-text-primary)] hover:bg-[var(--theme-card-bg)]"
-                    }`}
-                  >
-                    {scale}%
-                  </button>
-                ))}
+          {/* Kanan: Jam/Tanggal Ringkas + Chip Profil User + 1 Tombol Pengaturan */}
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="hidden xl:flex items-center gap-1.5 text-[12px] font-medium text-[var(--theme-text-secondary)] tabular-nums whitespace-nowrap pr-1">
+              <span>{shortDateLabel}</span>
+              <span className="opacity-45">·</span>
+              <span className="font-mono font-bold">{wibClock.time.slice(0, 5)} WIB</span>
+            </div>
+
+            {/* Mobile sync dot trigger */}
+            <button
+              type="button"
+              onClick={() => handleOpenSettings("sync")}
+              aria-label={`Status sinkronisasi: ${syncPillText}`}
+              title={syncPillText}
+              className="md:hidden theme-header-control min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] cursor-pointer shrink-0"
+            >
+              <span className={`w-2.5 h-2.5 rounded-full ${syncPillDotClass}`} />
+            </button>
+
+            {/* Chip Profil User Aktif (tanpa duplikasi sapaan) */}
+            <button
+              type="button"
+              onClick={() => handleOpenSettings("appearance")}
+              title={`${currentUser.pangkatNama} · NRP ${currentUser.nrp} · ${kasubdis.isUnlocked ? "Admin" : "Mode Baca"}`}
+              className="theme-header-control hidden sm:flex items-center gap-2 px-2.5 min-h-[38px] rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] hover:border-[var(--theme-accent-border)] cursor-pointer max-w-[260px]"
+            >
+              <div className="w-6 h-6 rounded-full bg-[var(--theme-accent-soft)] flex items-center justify-center shrink-0">
+                {kasubdis.isUnlocked ? (
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <KeyRound className="w-3.5 h-3.5 text-[var(--theme-brand-title)]" />
+                )}
               </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {/* Label Versi Aktif (Latest-Wins) + Status Pending Upload */}
-              <span
-                id="header-active-version-badge"
-                className={`min-h-[44px] px-3 rounded-xl border text-[12.5px] sm:text-[13px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums ${
-                  syncStatus === "pending_upload" || pendingOutboxCount > 0
-                    ? "border-amber-500/50 bg-amber-950/35 text-amber-200"
-                    : activeVersionAt
-                      ? "border-sky-500/40 bg-sky-950/30 text-sky-200"
-                      : "border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] text-[var(--theme-text-muted)]"
-                }`}
-                title="Versi data aktif berdasarkan waktu unggahan terakhir (aturan Latest-Wins)"
-              >
-                <Database className="w-4 h-4 shrink-0 text-sky-400" />
-                <span>
-                  Versi Aktif:{" "}
-                  {activeVersionAt ? formatIndonesianTimestamp(activeVersionAt) : "Belum ada data"}
-                </span>
-                {(syncStatus === "pending_upload" || pendingOutboxCount > 0) && (
-                  <span className="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/50 text-[11px] font-extrabold text-amber-200">
-                    pending_upload
+              <div className="min-w-0 text-left leading-tight">
+                <div className="text-[12px] font-bold text-[var(--theme-text-primary)] truncate">
+                  {currentUser.pangkatNama}
+                </div>
+                <div className="text-[10.5px] text-[var(--theme-text-muted)] truncate tabular-nums">
+                  {currentUser.nrp} ·{" "}
+                  <span
+                    className={
+                      kasubdis.isUnlocked
+                        ? "text-emerald-400 font-bold"
+                        : "text-amber-300 font-semibold"
+                    }
+                  >
+                    {kasubdis.isUnlocked ? "Admin" : "Mode Baca"}
                   </span>
-                )}
-              </span>
+                </div>
+              </div>
+            </button>
 
-              {/* Badge Status Peran Ringkas di Header */}
-              <span
-                id="header-role-status-badge"
-                className={`min-h-[44px] px-3 rounded-xl border text-[13px] font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap ${
-                  kasubdis.isUnlocked
-                    ? "border-emerald-500/50 bg-emerald-950/40 text-emerald-200"
-                    : "border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] text-[var(--theme-text-secondary)]"
-                }`}
-              >
-                {kasubdis.isUnlocked ? (
-                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                ) : (
-                  <Lock className="w-4 h-4 text-amber-400 shrink-0" />
-                )}
-                <span>{kasubdis.isUnlocked ? "Administrator Aktif" : "Mode Baca"}</span>
-              </span>
-
-              {/* Tombol Masuk Administrator / Keluar & Kunci */}
-              {kasubdis.isUnlocked ? (
-                <>
-                  <button
-                    id="btn-kasubdis-access"
-                    type="button"
-                    onClick={() => setShowKasubdisModal(true)}
-                    className="min-h-[48px] px-3.5 rounded-xl text-[14px] font-extrabold flex items-center gap-2 cursor-pointer whitespace-nowrap border bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400 transition-colors"
-                  >
-                    <Unlock className="w-4 h-4 shrink-0" />
-                    <span>Panel Admin</span>
-                  </button>
-                  <button
-                    id="btn-header-lock-admin"
-                    type="button"
-                    onClick={() => void kasubdis.lock(false, true)}
-                    className="min-h-[48px] px-3.5 rounded-xl text-[14px] font-extrabold flex items-center gap-2 cursor-pointer whitespace-nowrap border bg-amber-600/20 hover:bg-amber-600/35 text-amber-200 border-amber-500/50 transition-colors"
-                    title="Kunci sesi tulis dan bersihkan status Administrator di memori"
-                  >
-                    <Lock className="w-4 h-4 shrink-0" />
-                    <span>Keluar / Kunci</span>
-                  </button>
-                </>
-              ) : (
-                <button
-                  id="btn-kasubdis-access"
-                  type="button"
-                  onClick={() => setShowKasubdisModal(true)}
-                  className="min-h-[48px] px-4 rounded-xl text-[14px] sm:text-[15px] font-extrabold flex items-center gap-2 cursor-pointer whitespace-nowrap border bg-[var(--theme-inset-bg)] hover:bg-[var(--theme-card-bg)] text-amber-300 border-amber-500/50 transition-colors"
-                >
-                  <Lock className="w-4 h-4 sm:w-5 sm:h-5" />
-                  <span>Masuk Administrator</span>
-                </button>
-              )}
-
-              {/* Tombol Update Data & Regulasi (Langsung Satu Pintu Input Terenkripsi) */}
-              <button
-                id="btn-open-update-hub"
-                type="button"
-                disabled={!kasubdis.isUnlocked}
-                onClick={() => {
-                  if (!kasubdis.isUnlocked) return;
-                  openUpdateTarget("smart");
-                }}
-                aria-haspopup="dialog"
-                aria-expanded={showUpdateDataModal}
-                title={
-                  kasubdis.isUnlocked
-                    ? "Buka Satu Pintu Input (Personel & Regulasi sekaligus + Enkripsi AES-256-GCM ke Google Drive)"
-                    : "Terkunci di Mode Baca — Masuk sebagai Administrator untuk membuka menu tulis"
-                }
-                className="min-h-[48px] px-4 btn-level-1 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer flex items-center gap-2 text-[14px] sm:text-[15px] font-bold whitespace-nowrap shrink-0"
-              >
-                {kasubdis.isUnlocked ? (
-                  <Upload className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-                ) : (
-                  <Lock className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-                )}
-                <span>Update Data &amp; Regulasi</span>
-                <ChevronDown className="w-4 h-4 shrink-0" />
-              </button>
-
-              {/* Tombol Aksi Google Drive Utama: Buka Folder Drive */}
-              <a
-                id="btn-header-open-drive"
-                href="https://drive.google.com/drive/folders/1oyescsEcNceqehTryKl5ZVC7Y8Kpc6sp"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[48px] px-3.5 sm:px-4 rounded-xl text-[14px] sm:text-[15px] font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap border bg-[var(--theme-inset-bg)] hover:bg-[var(--theme-card-bg)] text-sky-400 border-sky-500/40 transition-colors shadow-sm"
-                title="Buka Folder Google Drive Resmi Korps Elektronika (1oyescsEcNceqehTryKl5ZVC7Y8Kpc6sp)"
-              >
-                <FolderOpen className="w-4 h-4 shrink-0 text-sky-400" />
-                <span className="hidden sm:inline">Buka Folder Drive</span>
-                <span className="sm:hidden">Drive</span>
-                <ExternalLink className="w-3.5 h-3.5 opacity-70" />
-              </a>
-
-              {/* Tombol Aksi Google Drive Utama: Muat & Analisis dari Drive */}
-              <button
-                id="btn-header-drive-reader"
-                type="button"
-                onClick={() => setShowDriveReaderModal(true)}
-                className="min-h-[48px] px-3.5 sm:px-4 rounded-xl text-[14px] sm:text-[15px] font-extrabold flex items-center gap-2 cursor-pointer whitespace-nowrap border bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white border-sky-400 shadow-md transition-all active:scale-95"
-                title="Muat & pilah data personel + regulasi langsung dari Folder Google Drive (.lekenc / Excel / CSV / Word / PDF / Gambar)"
-              >
-                <Sparkles className="w-4 h-4 shrink-0" />
-                <span>Muat &amp; Analisis dari Drive</span>
-              </button>
-
-              {/* Tombol Reset / Kosongkan Memori HP */}
-              <button
-                id="btn-header-purge-local"
-                type="button"
-                onClick={() => setShowResetConfirmModal(true)}
-                className="min-h-[48px] px-3 sm:px-3.5 rounded-xl text-[13px] sm:text-[14px] font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap border bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border-rose-500/30 transition-colors"
-                title="Kosongkan seluruh data lokal di HP (kembali ke 0 data untuk HP super ringan)"
-              >
-                <Trash2 className="w-4 h-4 shrink-0 text-rose-400" />
-                <span className="hidden sm:inline">Kosongkan Memori HP</span>
-                <span className="sm:hidden">Reset HP</span>
-              </button>
-
-              <PWAInstallButton />
-
-              <button
-                id="btn-logout-officer"
-                type="button"
-                onClick={() => void handleLogout()}
-                className="min-h-[48px] px-3.5 sm:px-4 btn-level-2-inactive cursor-pointer flex items-center gap-2 text-[14px] sm:text-[15px] font-bold whitespace-nowrap"
-                title="Keluar dari sistem"
-              >
-                <LogOut className="w-4 h-4 sm:w-5 sm:h-5" />
-                <span>Keluar</span>
-              </button>
-            </div>
+            {/* 1 Tombol Pengaturan */}
+            <button
+              id="btn-open-settings"
+              type="button"
+              onClick={() => handleOpenSettings("sync")}
+              className="theme-header-control min-h-[38px] px-3 rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] hover:border-[var(--theme-accent-border)] text-[var(--theme-text-primary)] flex items-center gap-1.5 text-[13px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+              aria-label="Buka Pengaturan"
+            >
+              <Settings className="w-4 h-4 shrink-0 text-[var(--theme-brand-title)]" />
+              <span className="hidden sm:inline">Pengaturan</span>
+            </button>
           </div>
         </div>
       </header>
 
+      {/* Navigasi Utama: Maksimal 6 Tab Horizontal, Responsif & Tanpa Terpotong */}
+      <nav
+        className="theme-nav-bar w-full border-b border-[var(--theme-card-border)] bg-[var(--theme-card-bg)]/75 no-print"
+        aria-label="Menu utama"
+      >
+        <div className="max-w-[1720px] mx-auto px-3 sm:px-5 flex items-center gap-1 overflow-x-auto no-scrollbar">
+          {(
+            [
+              {
+                id: "eksisting",
+                label: `Personel (${data.length.toLocaleString("id-ID")})`,
+                icon: <Users className="w-4 h-4 shrink-0" />,
+                htmlId: "tab-personel-eksisting",
+              },
+              {
+                id: "analisis",
+                label: "Analisis & Statistik",
+                icon: <BarChart3 className="w-4 h-4 shrink-0" />,
+                htmlId: "tab-analisis-statistik",
+              },
+              {
+                id: "organisasi",
+                label: "Organisasi & Satrad",
+                icon: <Building2 className="w-4 h-4 shrink-0" />,
+                htmlId: "tab-organisasi-satrad",
+              },
+              {
+                id: "pejabat_pati",
+                label: "Pejabat PATI",
+                icon: <Star className="w-4 h-4 shrink-0 text-amber-400" />,
+                htmlId: "tab-pejabat-pati",
+              },
+              {
+                id: "kaporlap",
+                label: `Kaporlap (${kaporlapList.length.toLocaleString("id-ID")})`,
+                icon: <Shirt className="w-4 h-4 shrink-0" />,
+                htmlId: "tab-kaporlap",
+              },
+              {
+                id: "regulasi",
+                label: `Regulasi (${regulations.length.toLocaleString("id-ID")})`,
+                icon: <FileText className="w-4 h-4 shrink-0" />,
+                htmlId: "tab-regulasi",
+              },
+            ] as const
+          ).map((tab) => {
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                id={tab.htmlId}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`min-h-[46px] px-3.5 py-2 text-[13.5px] flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 border-b-2 transition-colors rounded-none! ${
+                  isActive
+                    ? "border-[var(--theme-accent-border)] text-[var(--theme-accent-soft-text)] font-extrabold bg-[var(--theme-accent-soft)]/50"
+                    : "border-transparent text-[var(--theme-text-secondary)] hover:text-[var(--theme-text-primary)] font-semibold"
+                }`}
+              >
+                {tab.icon}
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
       {/* Main Body Stage */}
-      <main className="flex-1 w-full max-w-[1720px] mx-auto px-3 sm:px-5 lg:px-6 py-4 space-y-4">
-        {/* Panel HUD Sapaan, Status Mode Lokal Aman & Pencarian Anti-Jepit */}
-        <PersonnelSearchAndSync
-          onSearchSubmit={handleGlobalSearchSubmit}
-          onResetSearch={handleGlobalSearchReset}
-          activeQuery={globalSearchQuery}
-          onSyncNow={() => runAppsScriptDriveSync(true)}
-          totalPersonnel={data.length}
-          lastSyncedAt={lastSyncedAt}
-          lastCheckedAt={lastCheckedAt}
-          activeVersionAt={activeVersionAt}
-          isSyncing={syncing}
-          pendingOutboxCount={pendingOutboxCount}
-          isPendingUpload={syncStatus === "pending_upload" || pendingOutboxCount > 0}
-          isNetworkOnline={isNetworkOnline}
-          syncStatus={syncStatus}
-          syncDetail={syncDetail}
-          syncNotice={syncNotice}
-          onDismissSyncNotice={() => setSyncNotice(null)}
-          onOpenLocalJsonTransfer={() => {
-            setUpdateDataInitialSection("backup");
-            setShowUpdateDataModal(true);
-          }}
-          onOpenManualDriveReader={() => setShowDriveReaderModal(true)}
-          fontScale={Number(fontScale) / 100}
-          greetingTitle={greetingText}
-          userLabel={currentUser.pangkatNama}
-          isAdminUnlocked={kasubdis.isUnlocked}
-        />
-
-        {/* Navigasi Tab Utama */}
-        <nav
-          className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1"
-          aria-label="Menu utama"
-        >
-          <button
-            id="tab-personel-eksisting"
-            type="button"
-            onClick={() => setActiveTab("eksisting")}
-            className={`min-h-[52px] px-4 text-[15px] font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
-              activeTab === "eksisting" ? "btn-level-2-active" : "btn-level-2-inactive"
+      <main className="flex-1 w-full max-w-[1720px] mx-auto px-3 sm:px-5 py-3 space-y-3 no-print">
+        {/* Notice Sinkronisasi Ringkas (hanya muncul saat ada pesan aktif) */}
+        {syncNotice && (
+          <div
+            role="status"
+            className={`flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-[13px] font-medium animate-fade-in ${
+              syncNotice.type === "success"
+                ? "border-emerald-500/40 bg-emerald-950/30 text-emerald-200"
+                : syncNotice.type === "warning"
+                  ? "border-amber-500/45 bg-amber-950/35 text-amber-200"
+                  : "border-sky-500/35 bg-sky-950/30 text-sky-200"
             }`}
           >
-            <Users className="w-5 h-5" />
-            <span>Personel ({data.length})</span>
-          </button>
-
-          <button
-            id="tab-analisis-cerdas"
-            type="button"
-            onClick={() => setActiveTab("analisis_cerdas")}
-            className={`min-h-[52px] px-4 text-[15px] font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
-              activeTab === "analisis_cerdas" ? "btn-level-2-active" : "btn-level-2-inactive"
-            }`}
-          >
-            <Sparkles className="w-5 h-5 text-sky-400" />
-            <span>Analisis Cerdas</span>
-          </button>
-
-          <button
-            id="tab-kaporlap"
-            type="button"
-            onClick={() => setActiveTab("kaporlap")}
-            className={`min-h-[52px] px-4 text-[15px] font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
-              activeTab === "kaporlap" ? "btn-level-2-active" : "btn-level-2-inactive"
-            }`}
-          >
-            <Shirt className="w-5 h-5" />
-            <span>Kaporlap ({kaporlapList.length})</span>
-          </button>
-
-          <button
-            id="tab-regulasi"
-            type="button"
-            onClick={() => setActiveTab("regulasi")}
-            className={`min-h-[52px] px-4 text-[15px] font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
-              activeTab === "regulasi" ? "btn-level-2-active" : "btn-level-2-inactive"
-            }`}
-          >
-            <FileText className="w-5 h-5" />
-            <span>Regulasi ({regulations.length})</span>
-          </button>
-
-          <button
-            id="tab-satuan-baru"
-            type="button"
-            onClick={() => setActiveTab("satuan_baru")}
-            className={`min-h-[52px] px-4 text-[15px] font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
-              activeTab === "satuan_baru" ? "btn-level-2-active" : "btn-level-2-inactive"
-            }`}
-          >
-            <Layers className="w-5 h-5" />
-            <span>Satuan Baru (23)</span>
-          </button>
-
-          <button
-            id="tab-pejabat-pati"
-            type="button"
-            onClick={() => setActiveTab("pejabat_pati")}
-            className={`min-h-[52px] px-4 text-[15px] font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
-              activeTab === "pejabat_pati" ? "btn-level-2-active" : "btn-level-2-inactive"
-            }`}
-          >
-            <Star
-              className={`w-5 h-5 ${
-                activeTab === "pejabat_pati" ? "text-yellow-300 fill-yellow-300" : "text-yellow-400"
-              }`}
-            />
-            <span>Pejabat PATI</span>
-          </button>
-
-          <button
-            id="tab-bagan-validasi-tni-au"
-            type="button"
-            onClick={() => setShowBaganValidasi(true)}
-            className="min-h-[52px] px-4 text-[15px] font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 bg-zinc-900 hover:bg-blue-950 text-yellow-300 border-1.5 border-yellow-500/50 md:ml-auto"
-          >
-            <Building2 className="w-5 h-5 text-yellow-400" />
-            <span>Bagan Organisasi</span>
-          </button>
-        </nav>
+            <div className="flex items-start gap-2 min-w-0">
+              {syncNotice.type === "success" ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+              ) : syncNotice.type === "warning" ? (
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+              ) : (
+                <Info className="w-4 h-4 shrink-0 mt-0.5 text-sky-400" />
+              )}
+              <span className="leading-snug">{syncNotice.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSyncNotice(null)}
+              aria-label="Tutup pemberitahuan"
+              className="p-1 rounded-md opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* Loading State hanya jika sedang memuat awal */}
         {loading && data.length === 0 ? (
-          <div className="h-80 flex flex-col items-center justify-center gap-4 bg-zinc-900 p-6 rounded-2xl border border-zinc-800 shadow-xl">
-            <RefreshCw className="w-10 h-10 text-sky-400 animate-spin" />
+          <div className="h-72 flex flex-col items-center justify-center gap-4 bg-[var(--theme-card-bg)] p-6 rounded-2xl border border-[var(--theme-card-border)] shadow-lg">
+            <RefreshCw className="w-9 h-9 text-sky-400 animate-spin" />
             <div className="text-center space-y-1">
-              <p className="text-[17px] font-bold text-white">Membuka Penyimpanan Lokal Aman...</p>
-              <p className="text-[15px] text-zinc-300">
+              <p className="text-[16px] font-bold text-[var(--theme-text-primary)]">
+                Membuka Penyimpanan Lokal Aman...
+              </p>
+              <p className="text-[14px] text-[var(--theme-text-muted)]">
                 Memeriksa IndexedDB perangkat...
               </p>
             </div>
           </div>
         ) : !loading && data.length === 0 && activeTab === "eksisting" ? (
-          <div className="flex flex-col items-center justify-center text-center p-8 sm:p-12 rounded-3xl border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] shadow-xl space-y-6 max-w-3xl mx-auto my-6 animate-fade-in">
-            <div className="w-20 h-20 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 shadow-inner">
-              <FolderOpen className="w-10 h-10" />
+          <div className="flex flex-col items-center justify-center text-center p-8 sm:p-10 rounded-2xl border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] shadow-lg space-y-5 max-w-2xl mx-auto my-6 animate-fade-in">
+            <div className="w-16 h-16 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400">
+              <FolderOpen className="w-8 h-8" />
             </div>
-            <div className="space-y-2 max-w-xl">
-              <h2 className="text-2xl sm:text-3xl font-black text-[var(--theme-text-primary)]">
-                Aplikasi Super Ringan (Drive-Only Smart Analyzer)
+            <div className="space-y-1.5 max-w-lg">
+              <h2 className="text-xl sm:text-2xl font-black text-[var(--theme-text-primary)]">
+                Aplikasi Super Ringan (Drive-Only)
               </h2>
-              <p className="text-[15px] sm:text-[16px] text-[var(--theme-text-muted)] leading-relaxed">
-                Penyimpanan lokal perangkat dalam kondisi bersih (<strong>0 Personel &amp; 0 Regulasi</strong>) agar memori HP tetap enteng. Pilih banyak berkas sekaligus dari Folder Google Drive resmi Korps Elektronika untuk dipilah dan dianalisis otomatis.
+              <p className="text-[14px] sm:text-[15px] text-[var(--theme-text-muted)] leading-relaxed">
+                Penyimpanan lokal bersih (<strong>0 Personel &amp; 0 Regulasi</strong>). Sinkronkan otomatis atau pilih berkas dari Folder Google Drive resmi Korps Elektronika.
               </p>
             </div>
 
-            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 w-full sm:w-auto pt-2">
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 w-full sm:w-auto">
+              <button
+                id="btn-zero-sync-now"
+                type="button"
+                onClick={() => void runAppsScriptDriveSync(true)}
+                disabled={syncing}
+                className="w-full sm:w-auto min-h-[48px] px-5 btn-level-1 font-extrabold text-[14.5px] flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <RefreshCw className={`w-4 h-4 shrink-0 ${syncing ? "animate-spin" : ""}`} />
+                <span>Sinkronkan Sekarang</span>
+              </button>
+              <button
+                id="btn-zero-drive-reader"
+                type="button"
+                onClick={() => setShowDriveReaderModal(true)}
+                className="w-full sm:w-auto min-h-[48px] px-5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[14.5px] flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4 shrink-0" />
+                <span>Muat &amp; Analisis dari Drive</span>
+              </button>
               <a
                 id="btn-zero-open-drive"
                 href="https://drive.google.com/drive/folders/1oyescsEcNceqehTryKl5ZVC7Y8Kpc6sp"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="w-full sm:w-auto min-h-[52px] px-6 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white font-extrabold text-[15px] flex items-center justify-center gap-2 cursor-pointer shadow-lg transition-transform active:scale-95"
+                className="w-full sm:w-auto min-h-[48px] px-4 rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] text-[var(--theme-text-primary)] font-bold text-[14px] flex items-center justify-center gap-2 cursor-pointer"
               >
-                <FolderOpen className="w-5 h-5 shrink-0" />
-                <span>Buka Folder Drive</span>
-                <ExternalLink className="w-4 h-4 opacity-80" />
+                <FolderOpen className="w-4 h-4 shrink-0 text-sky-400" />
+                <span>Folder Drive</span>
+                <ExternalLink className="w-3.5 h-3.5 opacity-70" />
               </a>
-
-              <button
-                id="btn-zero-drive-reader"
-                type="button"
-                onClick={() => setShowDriveReaderModal(true)}
-                className="w-full sm:w-auto min-h-[52px] px-6 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[15px] flex items-center justify-center gap-2 cursor-pointer shadow-lg transition-transform active:scale-95"
-              >
-                <Sparkles className="w-5 h-5 shrink-0" />
-                <span>Muat &amp; Analisis dari Drive</span>
-              </button>
-            </div>
-
-            <div className="pt-4 border-t border-[var(--theme-card-border)]/60 text-[13px] text-[var(--theme-text-muted)] flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>Mendukung Brankas .lekenc (AES-256-GCM), Excel/CSV, Word (.docx), PDF, JPG/PNG, &amp; Pagination 25 baris/halaman.</span>
             </div>
           </div>
         ) : activeTab === "eksisting" ? (
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start animate-fade-in">
-            <div className="md:col-span-7 xl:col-span-8 space-y-3 min-w-0" id="personnel-table-section">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--theme-card-border)] pb-2">
-                <div className="flex items-center gap-2">
-                  <Search className="w-5 h-5 text-[var(--theme-accent-soft-text)]" />
-                  <h2 className="text-[17px] font-extrabold text-[var(--theme-text-primary)]">
-                    Pencarian &amp; Data Personel
-                  </h2>
-                </div>
-                {globalSearchQuery && (
-                  <span className="text-[14px] font-semibold text-[var(--theme-accent-soft-text)]">
-                    Hasil {globalSearchMode === "nrp" ? "NRP" : "Nama"}: &ldquo;{globalSearchQuery}&rdquo;
-                  </span>
-                )}
+          <div id="personnel-table-section" className="min-w-0 animate-fade-in">
+            <PersonnelTable
+              data={data as Personnel[]}
+              kaporlapList={kaporlapList}
+              selectedSatrad={selectedSatrad}
+              onSelectSatrad={setSelectedSatrad}
+              externalKotamaFilter={selectedKotamaFilter}
+              onClearExternalKotama={() => setSelectedKotamaFilter(null)}
+              externalKosekUnitFilter={selectedKosekUnitFilter}
+              onClearExternalKosekUnit={() => setSelectedKosekUnitFilter(null)}
+              onOpenKaporlap={handleOpenKaporlap}
+              onQuickEditPersonnel={handleQuickEditPersonnel}
+              onPrintRekap={handlePrintRekap}
+              onOpenBaganOrganisasi={() => setShowBaganValidasi(true)}
+              externalSearchQuery={globalSearchQuery || undefined}
+              externalSearchMode={globalSearchQuery ? globalSearchMode : undefined}
+              hideSearchBar={false}
+              resultsScrollNonce={searchScrollNonce}
+              isAdminUnlocked={kasubdis.isUnlocked}
+            />
+          </div>
+        ) : activeTab === "analisis" ? (
+          <div className="space-y-4 animate-fade-in">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] p-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  id="analisis-subtab-statistik"
+                  type="button"
+                  onClick={() => setAnalisisSubTab("statistik")}
+                  className={`min-h-[42px] px-4 text-[13.5px] font-bold flex items-center gap-2 cursor-pointer ${
+                    analisisSubTab === "statistik" ? "btn-level-2-active" : "btn-level-2-inactive"
+                  }`}
+                >
+                  <BarChart3 className="w-4 h-4 shrink-0" />
+                  <span>Statistik &amp; Grafik Kekuatan</span>
+                </button>
+                <button
+                  id="analisis-subtab-cerdas"
+                  type="button"
+                  onClick={() => setAnalisisSubTab("cerdas")}
+                  className={`min-h-[42px] px-4 text-[13.5px] font-bold flex items-center gap-2 cursor-pointer ${
+                    analisisSubTab === "cerdas" ? "btn-level-2-active" : "btn-level-2-inactive"
+                  }`}
+                >
+                  <Sparkles className="w-4 h-4 shrink-0" />
+                  <span>Analisis Cerdas (UKP · BUP · Anomali)</span>
+                </button>
               </div>
-              <PersonnelTable
-                data={data as Personnel[]}
-                kaporlapList={kaporlapList}
-                selectedSatrad={selectedSatrad}
-                onSelectSatrad={setSelectedSatrad}
-                onOpenKaporlap={handleOpenKaporlap}
-                onQuickEditPersonnel={handleQuickEditPersonnel}
-                externalSearchQuery={globalSearchQuery}
-                externalSearchMode={globalSearchMode}
-                hideSearchBar={true}
-                resultsScrollNonce={searchScrollNonce}
-                isAdminUnlocked={kasubdis.isUnlocked}
-              />
+              <span className="text-[12px] text-[var(--theme-text-muted)] px-2 tabular-nums">
+                Basis data aktif: {data.length.toLocaleString("id-ID")} personel
+              </span>
             </div>
 
-            <div className="md:col-span-5 xl:col-span-4 space-y-3 min-w-0">
-              <div className="flex items-center gap-2 border-b border-[var(--theme-card-border)] pb-2">
-                <BarChart3 className="w-5 h-5 text-[var(--theme-accent-soft-text)]" />
-                <h2 className="text-[17px] font-extrabold text-[var(--theme-text-primary)]">
-                  Ringkasan Kekuatan
-                </h2>
-              </div>
+            {analisisSubTab === "statistik" ? (
               <DashboardStats
                 data={data as Personnel[]}
-                onNavigateToSatuanBaru={() => setActiveTab("satuan_baru")}
+                onNavigateToSatuanBaru={() => {
+                  setOrgInitialSubView("satuan_baru");
+                  setActiveTab("organisasi");
+                }}
                 onSelectSatrad={(satrad) => {
                   setSelectedSatrad(satrad);
-                  const el = document.getElementById("satrad-organigram-section");
-                  if (el) el.scrollIntoView({ behavior: "smooth" });
+                  setActiveTab("eksisting");
                 }}
               />
-            </div>
+            ) : (
+              <SmartAnalyzerPanel
+                personnel={data as Personnel[]}
+                kaporlapList={kaporlapList}
+                regulations={regulations}
+                isOnline={isNetworkOnline}
+                onOpenDriveReader={() => setShowDriveReaderModal(true)}
+              />
+            )}
           </div>
-        ) : activeTab === "analisis_cerdas" ? (
-          <SmartAnalyzerPanel
-            personnel={data as Personnel[]}
-            kaporlapList={kaporlapList}
-            regulations={regulations}
-            isOnline={isNetworkOnline}
-            onOpenDriveReader={() => setShowDriveReaderModal(true)}
+        ) : activeTab === "organisasi" ? (
+          <OrganisasiSatradView
+            allPersonnel={data as Personnel[]}
+            initialSubView={orgInitialSubView}
+            onOpenBaganValidasi={() => setShowBaganValidasi(true)}
+            onFilterPersonnelBySatrad={(satrad) => {
+              setSelectedKotamaFilter(null);
+              setSelectedKosekUnitFilter(null);
+              setSelectedSatrad(satrad);
+              setActiveTab("eksisting");
+            }}
+            onFilterPersonnelByKosekUnit={(unit) => {
+              setSelectedSatrad(null);
+              setSelectedKotamaFilter(null);
+              setSelectedKosekUnitFilter(unit);
+              setActiveTab("eksisting");
+            }}
+            onFilterPersonnelByKotama={(kotama) => {
+              setSelectedSatrad(null);
+              setSelectedKosekUnitFilter(null);
+              setSelectedKotamaFilter(kotama);
+              setActiveTab("eksisting");
+            }}
+          />
+        ) : activeTab === "pejabat_pati" ? (
+          <PejabatPatiTable
+            allPersonnel={data as Personnel[]}
+            onOpenBaganValidasi={() => setShowBaganValidasi(true)}
           />
         ) : activeTab === "kaporlap" ? (
           <KaporlapPanel
@@ -2247,17 +2211,92 @@ export default function App() {
             onSaveKaporlap={handleSaveKaporlap}
             onDeleteKaporlap={handleDeleteKaporlap}
           />
-        ) : activeTab === "regulasi" ? (
-          <RegulasiPanel regulations={regulations} />
-        ) : activeTab === "satuan_baru" ? (
-          <SatuanBaruTable />
         ) : (
-          <PejabatPatiTable
-            allPersonnel={data as Personnel[]}
-            onOpenBaganValidasi={() => setShowBaganValidasi(true)}
-          />
+          <RegulasiPanel regulations={regulations} />
         )}
       </main>
+
+      {/* Ringkasan Cetak Rekap Bulanan (tampil hanya saat Print / PDF) */}
+      <section className="hidden print:block p-8 bg-white text-black space-y-4">
+        <div className="border-b-2 border-black pb-3">
+          <h1 className="text-xl font-black uppercase">
+            Rekapitulasi Bulanan Personel Korps Elektronika (Lek) TNI AU
+          </h1>
+          <p className="text-sm">
+            Dicetak: {wibClock.dateLabel} · {wibClock.time} WIB · Oleh: {currentUser.pangkatNama} (NRP{" "}
+            {currentUser.nrp})
+          </p>
+        </div>
+        <div className="grid grid-cols-4 gap-3 text-center">
+          <div className="border border-black p-3">
+            <div className="text-xs font-bold uppercase">Total Personel</div>
+            <div className="text-2xl font-black">{data.length.toLocaleString("id-ID")}</div>
+          </div>
+          <div className="border border-black p-3">
+            <div className="text-xs font-bold uppercase">Radar</div>
+            <div className="text-2xl font-black">{subKorpsSummary.radar.toLocaleString("id-ID")}</div>
+          </div>
+          <div className="border border-black p-3">
+            <div className="text-xs font-bold uppercase">Komunikasi</div>
+            <div className="text-2xl font-black">{subKorpsSummary.komunikasi.toLocaleString("id-ID")}</div>
+          </div>
+          <div className="border border-black p-3">
+            <div className="text-xs font-bold uppercase">Avionik</div>
+            <div className="text-2xl font-black">{subKorpsSummary.avionik.toLocaleString("id-ID")}</div>
+          </div>
+        </div>
+        <p className="text-xs">
+          Belum Terpetakan: {subKorpsSummary.belum.toLocaleString("id-ID")} personel · Kaporlap Tercatat:{" "}
+          {kaporlapList.length.toLocaleString("id-ID")} · Dokumen Regulasi:{" "}
+          {regulations.length.toLocaleString("id-ID")}.
+        </p>
+      </section>
+
+      <SettingsDrawer
+        isOpen={showSettingsDrawer}
+        activeTab={settingsActiveTab}
+        onChangeTab={setSettingsActiveTab}
+        onClose={() => setShowSettingsDrawer(false)}
+        syncStatus={syncStatus}
+        syncDetail={syncDetail}
+        isSyncing={syncing}
+        isNetworkOnline={isNetworkOnline}
+        totalPersonnel={data.length}
+        totalRegulations={regulations.length}
+        totalKaporlap={kaporlapList.length}
+        lastSyncedAt={lastSyncedAt}
+        lastCheckedAt={lastCheckedAt}
+        activeVersionAt={activeVersionAt}
+        pendingOutboxCount={pendingOutboxCount}
+        onSyncNow={() => void runAppsScriptDriveSync(true)}
+        onOpenDriveReader={() => setShowDriveReaderModal(true)}
+        driveFolderUrl="https://drive.google.com/drive/folders/1oyescsEcNceqehTryKl5ZVC7Y8Kpc6sp"
+        isAdminUnlocked={kasubdis.isUnlocked}
+        onOpenUpdateDataAndRegulasi={() => {
+          if (kasubdis.isUnlocked) {
+            openUpdateTarget("smart");
+          } else {
+            setPendingUpdateTarget("smart");
+            setShowKasubdisModal(true);
+          }
+        }}
+        onOpenJsonTransfer={() => {
+          setUpdateDataInitialSection("backup");
+          setShowUpdateDataModal(true);
+        }}
+        onExportCsv={handleExportCsvGlobal}
+        onPrintRekap={handlePrintRekap}
+        theme={theme}
+        onChangeTheme={setTheme}
+        fontScale={fontScale}
+        onChangeFontScale={setFontScale}
+        currentUserLabel={currentUser.pangkatNama}
+        currentUserNrp={currentUser.nrp}
+        onOpenAdminPanel={() => setShowKasubdisModal(true)}
+        onLockAdmin={() => void kasubdis.lock(false, true)}
+        onRequestPurgeLocal={() => setShowResetConfirmModal(true)}
+        onLogout={() => void handleLogout()}
+      />
 
       <AIAssistant
         currentUser={currentUser}
@@ -2383,7 +2422,8 @@ export default function App() {
           setSyncStatus("synced");
           setSyncDetail("Data dimuat manual (Sync OK)");
           if (result.openAnalyzerAfter) {
-            setActiveTab("analisis_cerdas");
+            setAnalisisSubTab("cerdas");
+            setActiveTab("analisis");
           }
         }}
       />

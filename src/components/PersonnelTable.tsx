@@ -28,6 +28,10 @@ import {
   Layers,
   Building2,
   Shirt,
+  SlidersHorizontal,
+  ChevronDown,
+  Printer,
+  RotateCcw,
 } from "lucide-react";
 import { scrollInputIntoView } from "../utils/scrollIntoView";
 import BaganSatrad from "./BaganSatrad";
@@ -86,8 +90,14 @@ interface PersonnelTableProps {
   kaporlapList?: LocalKaporlapRecord[];
   selectedSatrad?: string | null;
   onSelectSatrad?: (satrad: string | null) => void;
+  externalKotamaFilter?: string | null;
+  onClearExternalKotama?: () => void;
+  externalKosekUnitFilter?: string | null;
+  onClearExternalKosekUnit?: () => void;
   onOpenKaporlap?: (nrp: string) => void;
   onQuickEditPersonnel?: (nrp: string) => void;
+  onPrintRekap?: () => void;
+  onOpenBaganOrganisasi?: () => void;
   externalSearchQuery?: string;
   externalSearchMode?: "name" | "nrp";
   hideSearchBar?: boolean;
@@ -132,8 +142,14 @@ export default function PersonnelTable({
   kaporlapList = [],
   selectedSatrad,
   onSelectSatrad,
+  externalKotamaFilter,
+  onClearExternalKotama,
+  externalKosekUnitFilter,
+  onClearExternalKosekUnit,
   onOpenKaporlap,
   onQuickEditPersonnel,
+  onPrintRekap,
+  onOpenBaganOrganisasi,
   externalSearchQuery,
   externalSearchMode,
   hideSearchBar = false,
@@ -142,6 +158,16 @@ export default function PersonnelTable({
 }: PersonnelTableProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchInputMode, setSearchInputMode] = useState<"nama" | "nrp">("nama");
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(false);
+  const [openFilterAccordion, setOpenFilterAccordion] = useState<Record<string, boolean>>({
+    kepangkatan: true,
+    pendidikan: false,
+    sumber: false,
+    satuan: false,
+  });
+  const [showTableActionsMenu, setShowTableActionsMenu] = useState<boolean>(false);
+  const [showCalculatorDrawer, setShowCalculatorDrawer] = useState<boolean>(false);
+  const tableActionsRef = useRef<HTMLDivElement | null>(null);
   const effectiveSearchQuery =
     externalSearchQuery !== undefined ? externalSearchQuery : searchQuery;
   const effectiveSearchMode: "name" | "nrp" =
@@ -208,6 +234,52 @@ export default function PersonnelTable({
       }
     }
   }, [selectedSatrad]);
+
+  useEffect(() => {
+    if (externalKotamaFilter) {
+      setKotamaFilter([externalKotamaFilter]);
+      setKotasFilter([]);
+      setSatuanFilter([]);
+      setSelectedKosekUnit(null);
+      if (onSelectSatrad) onSelectSatrad(null);
+      setInternalSatrad(null);
+      setCurrentPage(1);
+    }
+  }, [externalKotamaFilter, onSelectSatrad]);
+
+  useEffect(() => {
+    if (externalKosekUnitFilter) {
+      setSelectedKosekUnit(externalKosekUnitFilter);
+      if (onSelectSatrad) onSelectSatrad(null);
+      setInternalSatrad(null);
+      setSatuanFilter([]);
+      setCurrentPage(1);
+    }
+  }, [externalKosekUnitFilter, onSelectSatrad]);
+
+  useEffect(() => {
+    if (!showTableActionsMenu) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      if (tableActionsRef.current && !tableActionsRef.current.contains(e.target as Node)) {
+        setShowTableActionsMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("touchstart", onPointerDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("touchstart", onPointerDown);
+    };
+  }, [showTableActionsMenu]);
+
+  useEffect(() => {
+    if (!showCalculatorDrawer) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowCalculatorDrawer(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showCalculatorDrawer]);
   
   // Criteria Checker state
   const [selectedPersonNrp, setSelectedPersonNrp] = useState<string>("");
@@ -1171,43 +1243,220 @@ export default function PersonnelTable({
     return res;
   }, [data]);
 
-  return (
-    <div className="bg-zinc-900 border border-zinc-800 p-3 sm:p-4 rounded-xl space-y-3 shadow-lg pb-keyboard-safe">
-      {/* Filters Head */}
-      <div className="flex flex-col gap-3">
-        {/* Row 1: Search and Column setup (anti-squeeze layout) */}
-        <div className="flex flex-col gap-2.5 items-stretch">
-          {!hideSearchBar && (
-            <div className="flex flex-col sm:flex-row gap-2 w-full min-w-0">
-              <div className="inline-flex rounded-xl border border-zinc-700 bg-zinc-950 p-1 shrink-0" role="group" aria-label="Mode pencarian">
-                <button
-                  type="button"
-                  id="search-mode-nama-btn"
-                  onClick={() => setSearchInputMode("nama")}
-                  className={`min-h-[48px] flex-1 sm:flex-initial px-3.5 rounded-lg text-[14px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                    searchInputMode === "nama"
-                      ? "bg-sky-600 text-white shadow-xs"
-                      : "text-zinc-300 hover:text-white"
-                  }`}
-                >
-                  Abc Nama
-                </button>
-                <button
-                  type="button"
-                  id="search-mode-nrp-btn"
-                  onClick={() => setSearchInputMode("nrp")}
-                  className={`min-h-[48px] flex-1 sm:flex-initial px-3.5 rounded-lg text-[14px] font-bold font-mono transition-colors cursor-pointer whitespace-nowrap ${
-                    searchInputMode === "nrp"
-                      ? "bg-sky-600 text-white shadow-xs"
-                      : "text-zinc-300 hover:text-white"
-                  }`}
-                >
-                  123 NRP
-                </button>
-              </div>
+  const activeFilterCount =
+    (activeFilter !== "Semua" ? 1 : 0) +
+    (golonganFilter !== "Semua" ? 1 : 0) +
+    (profesiFilter !== "Semua" ? 1 : 0) +
+    pangkatFilter.length +
+    pendidikanFilter.length +
+    kotamaFilter.length +
+    kotasFilter.length +
+    satuanFilter.length +
+    (sumberMasukFilter !== "Semua" ? 1 : 0) +
+    (tahunLulusFilter !== "Semua" ? 1 : 0) +
+    (filterLulusanSeskoTNI ? 1 : 0) +
+    (filterLulusanLemhannas ? 1 : 0) +
+    (effectiveSatrad ? 1 : 0) +
+    (selectedKosekUnit ? 1 : 0) +
+    (isAdminUnlocked && anomalyFilter !== "none" ? 1 : 0);
 
-              <div className="relative flex min-w-0 flex-1 items-center rounded-xl border-2 border-sky-500/70 bg-zinc-950 px-3.5 focus-within:border-sky-400 focus-within:ring-2 focus-within:ring-sky-400/40">
-                <Search className="w-5 h-5 text-zinc-400 shrink-0 mr-2.5 pointer-events-none" />
+  const handleResetAllFilters = () => {
+    setSearchQuery("");
+    setActiveFilter("Semua");
+    setGolonganFilter("Semua");
+    setProfesiFilter("Semua");
+    setPangkatFilter([]);
+    setPendidikanFilter([]);
+    setKotamaFilter([]);
+    setKotasFilter([]);
+    setSatuanFilter([]);
+    setSumberMasukFilter("Semua");
+    setTahunLulusFilter("Semua");
+    setFilterLulusanSeskoTNI(false);
+    setFilterLulusanLemhannas(false);
+    setAnomalyFilter("none");
+    setShowAnomalyPanel(false);
+    setSelectedKosekUnit(null);
+    setInternalSatrad(null);
+    if (onSelectSatrad) onSelectSatrad(null);
+    if (onClearExternalKotama) onClearExternalKotama();
+    if (onClearExternalKosekUnit) onClearExternalKosekUnit();
+    setCurrentPage(1);
+  };
+
+  const toggleAccordion = (key: string) => {
+    setOpenFilterAccordion((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const openPersonCalculator = (nrp: string) => {
+    setSelectedPersonNrp(nrp);
+    setShowCalculatorDrawer(true);
+  };
+
+  const activeFilterChips: Array<{ id: string; label: string; onRemove: () => void }> = [];
+  if (profesiFilter !== "Semua") {
+    activeFilterChips.push({
+      id: "profesi",
+      label: `Sub-Korps: ${profesiFilter}`,
+      onRemove: () => {
+        setProfesiFilter("Semua");
+        setCurrentPage(1);
+      },
+    });
+  }
+  if (golonganFilter !== "Semua") {
+    activeFilterChips.push({
+      id: "golongan",
+      label: `Gol: ${golonganFilter}`,
+      onRemove: () => {
+        setGolonganFilter("Semua");
+        setCurrentPage(1);
+      },
+    });
+  }
+  if (activeFilter !== "Semua") {
+    activeFilterChips.push({
+      id: "quick",
+      label: `Filter: ${activeFilter.replace(/_/g, " ")}`,
+      onRemove: () => {
+        setActiveFilter("Semua");
+        setCurrentPage(1);
+      },
+    });
+  }
+  if (filterLulusanSeskoTNI) {
+    activeFilterChips.push({
+      id: "seskotni-grad",
+      label: "Lulusan Sesko TNI",
+      onRemove: () => {
+        setFilterLulusanSeskoTNI(false);
+        setCurrentPage(1);
+      },
+    });
+  }
+  if (filterLulusanLemhannas) {
+    activeFilterChips.push({
+      id: "lemhannas-grad",
+      label: "Lulusan Lemhannas",
+      onRemove: () => {
+        setFilterLulusanLemhannas(false);
+        setCurrentPage(1);
+      },
+    });
+  }
+  pangkatFilter.forEach((p) => {
+    activeFilterChips.push({
+      id: `pkt-${p}`,
+      label: `Pkt: ${p}`,
+      onRemove: () => {
+        setPangkatFilter((prev) => prev.filter((x) => x !== p));
+        setCurrentPage(1);
+      },
+    });
+  });
+  pendidikanFilter.forEach((ed) => {
+    activeFilterChips.push({
+      id: `edu-${ed}`,
+      label: `Pend: ${ed}`,
+      onRemove: () => {
+        setPendidikanFilter((prev) => prev.filter((x) => x !== ed));
+        setCurrentPage(1);
+      },
+    });
+  });
+  if (sumberMasukFilter !== "Semua") {
+    activeFilterChips.push({
+      id: "sumber",
+      label: `Sumber: ${sumberMasukFilter}`,
+      onRemove: () => {
+        setSumberMasukFilter("Semua");
+        setCurrentPage(1);
+      },
+    });
+  }
+  if (tahunLulusFilter !== "Semua") {
+    activeFilterChips.push({
+      id: "tahun",
+      label: `Leting: ${tahunLulusFilter}`,
+      onRemove: () => {
+        setTahunLulusFilter("Semua");
+        setCurrentPage(1);
+      },
+    });
+  }
+  kotamaFilter.forEach((k) => {
+    activeFilterChips.push({
+      id: `ktm-${k}`,
+      label: `Kotama: ${k}`,
+      onRemove: () => {
+        setKotamaFilter((prev) => prev.filter((x) => x !== k));
+        if (onClearExternalKotama) onClearExternalKotama();
+        setCurrentPage(1);
+      },
+    });
+  });
+  kotasFilter.forEach((k) => {
+    activeFilterChips.push({
+      id: `kts-${k}`,
+      label: `Kotas: ${k}`,
+      onRemove: () => {
+        setKotasFilter((prev) => prev.filter((x) => x !== k));
+        setCurrentPage(1);
+      },
+    });
+  });
+  satuanFilter.forEach((s) => {
+    activeFilterChips.push({
+      id: `sat-${s}`,
+      label: `Sat: ${s}`,
+      onRemove: () => {
+        setSatuanFilter((prev) => prev.filter((x) => x !== s));
+        if (effectiveSatrad === s) handleSelectSatrad(null);
+        setCurrentPage(1);
+      },
+    });
+  });
+  if (selectedKosekUnit) {
+    activeFilterChips.push({
+      id: "kosek-unit",
+      label: selectedKosekUnit,
+      onRemove: () => {
+        handleSelectKosekUnit(null);
+        if (onClearExternalKosekUnit) onClearExternalKosekUnit();
+      },
+    });
+  }
+  if (isAdminUnlocked && anomalyFilter !== "none") {
+    activeFilterChips.push({
+      id: "anomaly",
+      label: "Perlu Verifikasi Data",
+      onRemove: () => {
+        setAnomalyFilter("none");
+        setShowAnomalyPanel(false);
+        setCurrentPage(1);
+      },
+    });
+  }
+
+  const totalBaseCount = profesiCounts.Semua || 0;
+  const pctOf = (val: number) =>
+    totalBaseCount > 0 ? ((val / totalBaseCount) * 100).toFixed(1).replace(".", ",") : "0,0";
+
+  return (
+    <div className="bg-[var(--theme-card-bg)] border border-[var(--theme-card-border)] p-3 sm:p-4 rounded-xl space-y-3 shadow-sm pb-keyboard-safe">
+      {/* Filters Head: Search-First Compact Top Bar */}
+      <div className="flex flex-col gap-2.5">
+        <div className="flex flex-col lg:flex-row lg:items-center gap-2">
+          {!hideSearchBar && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setCurrentPage(1);
+              }}
+              className="flex flex-1 items-center gap-2 min-w-0"
+            >
+              <div className="relative flex min-w-0 flex-1 items-center rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] px-3 focus-within:border-[var(--theme-accent-border)] focus-within:ring-2 focus-within:ring-[var(--theme-focus-ring)]/25">
+                <Search className="w-4 h-4 text-[var(--theme-text-muted)] shrink-0 mr-2 pointer-events-none" />
                 <input
                   id="search-input"
                   type={searchInputMode === "nrp" ? "tel" : "search"}
@@ -1219,10 +1468,11 @@ export default function PersonnelTable({
                   spellCheck={false}
                   placeholder={
                     searchInputMode === "nrp"
-                      ? "Ketik nomor NRP..."
-                      : "Ketik nama atau pangkat..."
+                      ? "Cari nomor NRP (Enter)..."
+                      : "Cari nama, pangkat, jabatan, atau NRP..."
                   }
-                  className="w-full min-w-0 min-h-[52px] bg-transparent pr-2 text-[18px] font-semibold focus:outline-hidden text-white placeholder-zinc-400 tabular-nums"
+                  className="w-full min-w-0 min-h-[42px] bg-transparent pr-1 text-[14.5px] font-medium focus:outline-hidden text-[var(--theme-text-primary)] placeholder-[var(--theme-text-muted)] tabular-nums"
+                  style={{ fontSize: "15px" }}
                   value={searchQuery}
                   onFocus={(e) => scrollInputIntoView(e.currentTarget)}
                   onChange={(e) => {
@@ -1242,86 +1492,494 @@ export default function PersonnelTable({
                       setCurrentPage(1);
                     }}
                     aria-label="Hapus pencarian"
-                    className="ml-1 min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-lg text-zinc-300 hover:text-white hover:bg-zinc-800 cursor-pointer"
+                    className="p-1.5 rounded-md text-[var(--theme-text-muted)] hover:text-[var(--theme-text-primary)] cursor-pointer shrink-0"
                   >
-                    <X className="w-5 h-5" />
+                    <X className="w-4 h-4" />
                   </button>
                 )}
               </div>
-            </div>
+
+              {/* Compact Nama / NRP Mode Toggle */}
+              <div
+                className="inline-flex rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] p-0.5 shrink-0"
+                role="group"
+                aria-label="Mode pencarian"
+              >
+                <button
+                  type="button"
+                  id="search-mode-nama-btn"
+                  onClick={() => setSearchInputMode("nama")}
+                  className={`min-h-[38px] px-2.5 rounded-md text-[12px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    searchInputMode === "nama"
+                      ? "btn-level-2-active"
+                      : "text-[var(--theme-text-secondary)] hover:text-[var(--theme-text-primary)]"
+                  }`}
+                >
+                  Nama
+                </button>
+                <button
+                  type="button"
+                  id="search-mode-nrp-btn"
+                  onClick={() => setSearchInputMode("nrp")}
+                  className={`min-h-[38px] px-2.5 rounded-md text-[12px] font-bold font-mono transition-colors cursor-pointer whitespace-nowrap ${
+                    searchInputMode === "nrp"
+                      ? "btn-level-2-active"
+                      : "text-[var(--theme-text-secondary)] hover:text-[var(--theme-text-primary)]"
+                  }`}
+                >
+                  NRP
+                </button>
+              </div>
+
+              <button
+                type="submit"
+                id="btn-search-submit"
+                className="hidden sm:inline-flex min-h-[42px] px-4 btn-level-1 text-[13.5px] font-bold items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <Search className="w-3.5 h-3.5" />
+                <span>Cari</span>
+              </button>
+            </form>
           )}
 
-          <div className="flex gap-2 items-center justify-start flex-wrap">
-            {/* Group By Toggle - Level 2 */}
+          {/* Control Buttons: Filter Lanjutan + Reset + Aksi Tabel dropdown */}
+          <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
             <button
-              id="top-group-by-btn"
-              onClick={() => setIsGroupByAbituren(!isGroupByAbituren)}
-              className={`min-h-[52px] px-3.5 py-2 text-[14px] sm:text-[15px] font-bold flex items-center gap-2 rounded-xl border transition-all cursor-pointer ${
-                isGroupByAbituren ? "btn-level-2-active" : "btn-level-2-inactive"
+              id="btn-toggle-advanced-filters"
+              type="button"
+              onClick={() => setShowAdvancedFilters((v) => !v)}
+              aria-expanded={showAdvancedFilters}
+              className={`min-h-[42px] px-3.5 text-[13px] font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap ${
+                showAdvancedFilters || activeFilterCount > 0
+                  ? "btn-level-2-active"
+                  : "btn-level-2-inactive"
               }`}
-              title="Kelompokkan tabel berdasarkan Sumber Masuk & Tahun Kelulusan (Blok Sub-Tabel)"
             >
-              <Layers className="w-4 h-4 shrink-0" />
-              <span>Group By {isGroupByAbituren ? "(Aktif)" : ""}</span>
+              <SlidersHorizontal className="w-4 h-4 shrink-0" />
+              <span>Filter Lanjutan</span>
+              {activeFilterCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-black/25 text-[11px] font-black tabular-nums leading-none">
+                  {activeFilterCount}
+                </span>
+              )}
             </button>
 
-            {/* Toggle Config Menu - Level 1 */}
             <button
-              id="col-config-btn"
-              onClick={() => setShowColumnConfig(!showColumnConfig)}
-              className="min-h-[52px] px-3.5 py-2 btn-level-1 text-[14px] sm:text-[15px] font-bold flex items-center gap-2 cursor-pointer"
+              id="btn-reset-all-filters"
+              type="button"
+              onClick={handleResetAllFilters}
+              disabled={activeFilterCount === 0 && !searchQuery}
+              className="min-h-[42px] px-3 rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] hover:border-[var(--theme-accent-border)] text-[var(--theme-text-secondary)] hover:text-[var(--theme-text-primary)] disabled:opacity-45 disabled:cursor-not-allowed text-[13px] font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              title="Reset seluruh filter dan pencarian"
             >
-              <Settings2 className="w-4 h-4 text-sky-300 shrink-0" />
-              <span>Kolom</span>
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Reset Filter</span>
+              <span className="sm:hidden">Reset</span>
             </button>
 
-            {/* Bagan Validasi Organisasi TNI AU Button */}
-            <button
-              id="btn-bagan-validasi-organisasi"
-              onClick={() => setShowBaganValidasi(true)}
-              className="min-h-[52px] px-3.5 py-2 bg-linear-to-r from-blue-700 via-indigo-700 to-purple-800 hover:from-blue-600 hover:to-purple-700 text-white border border-blue-400/60 text-[14px] sm:text-[15px] font-bold rounded-xl flex items-center gap-2 shadow-md cursor-pointer transition-all"
-              title="Buka Bagan Validasi Struktur Organisasi TNI AU (Perpres No 84 Tahun 2025)"
-            >
-              <Building2 className="w-4 h-4 text-yellow-300 shrink-0" />
-              <span>Bagan Organisasi</span>
-            </button>
-
-            {/* Export CSV - Level 1 */}
-            <button
-              id="export-csv-btn"
-              onClick={handleCSVDownload}
-              className="min-h-[52px] px-3.5 py-2 btn-level-1 text-[14px] sm:text-[15px] font-bold flex items-center gap-2 shadow-xs cursor-pointer"
-            >
-              <Download className="w-4 h-4 text-sky-300 shrink-0" />
-              <span>Ekspor CSV</span>
-            </button>
-
-            {/* Tombol Khusus Administrator: Indikator Ringkas Perlu Verifikasi (Hanya anomali data sumber asli) */}
-            {isAdminUnlocked && anomalyReport.totalSourceVerificationIssues > 0 && (
+            {/* Dropdown Aksi Tabel */}
+            <div ref={tableActionsRef} className="relative">
               <button
-                id="btn-check-data-anomalies"
+                id="btn-table-actions-menu"
+                type="button"
+                onClick={() => setShowTableActionsMenu((v) => !v)}
+                aria-haspopup="menu"
+                aria-expanded={showTableActionsMenu}
+                className="min-h-[42px] px-3.5 rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] hover:border-[var(--theme-accent-border)] text-[var(--theme-text-primary)] text-[13px] font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <span>Aksi Tabel</span>
+                <ChevronDown
+                  className={`w-4 h-4 shrink-0 transition-transform ${showTableActionsMenu ? "rotate-180" : ""}`}
+                />
+              </button>
+
+              {showTableActionsMenu && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-1.5 w-64 z-40 rounded-xl border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] p-1.5 shadow-2xl space-y-0.5 animate-fade-in"
+                >
+                  <button
+                    id="top-group-by-btn"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsGroupByAbituren((v) => !v);
+                      setShowTableActionsMenu(false);
+                    }}
+                    className="w-full min-h-[40px] px-3 rounded-lg text-left text-[13px] font-semibold flex items-center justify-between gap-2 hover:bg-[var(--theme-inset-bg)] text-[var(--theme-text-primary)] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Layers className="w-4 h-4 text-[var(--theme-accent-soft-text)]" />
+                      <span>Group By Sumber &amp; Leting</span>
+                    </span>
+                    <span
+                      className={`text-[10px] font-black px-1.5 py-0.5 rounded ${
+                        isGroupByAbituren
+                          ? "bg-emerald-500/20 text-emerald-400"
+                          : "bg-zinc-700/40 text-[var(--theme-text-muted)]"
+                      }`}
+                    >
+                      {isGroupByAbituren ? "ON" : "OFF"}
+                    </span>
+                  </button>
+
+                  <button
+                    id="col-config-btn"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowColumnConfig((v) => !v);
+                      setShowTableActionsMenu(false);
+                    }}
+                    className="w-full min-h-[40px] px-3 rounded-lg text-left text-[13px] font-semibold flex items-center gap-2 hover:bg-[var(--theme-inset-bg)] text-[var(--theme-text-primary)] cursor-pointer"
+                  >
+                    <Settings2 className="w-4 h-4 text-[var(--theme-accent-soft-text)]" />
+                    <span>Atur Kolom Tabel</span>
+                  </button>
+
+                  <button
+                    id="export-csv-btn"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      handleCSVDownload();
+                      setShowTableActionsMenu(false);
+                    }}
+                    className="w-full min-h-[40px] px-3 rounded-lg text-left text-[13px] font-semibold flex items-center gap-2 hover:bg-[var(--theme-inset-bg)] text-[var(--theme-text-primary)] cursor-pointer"
+                  >
+                    <Download className="w-4 h-4 text-emerald-400" />
+                    <span>Ekspor CSV ({sortedData.length.toLocaleString("id-ID")})</span>
+                  </button>
+
+                  <button
+                    id="menu-print-rekap-btn"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowTableActionsMenu(false);
+                      if (onPrintRekap) onPrintRekap();
+                      else window.print();
+                    }}
+                    className="w-full min-h-[40px] px-3 rounded-lg text-left text-[13px] font-semibold flex items-center gap-2 hover:bg-[var(--theme-inset-bg)] text-[var(--theme-text-primary)] cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4 text-amber-400" />
+                    <span>Cetak Rekap Bulanan</span>
+                  </button>
+
+                  <div className="my-1 border-t border-[var(--theme-card-border)]" />
+
+                  <button
+                    id="btn-bagan-validasi-organisasi"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowTableActionsMenu(false);
+                      if (onOpenBaganOrganisasi) onOpenBaganOrganisasi();
+                      else setShowBaganValidasi(true);
+                    }}
+                    className="w-full min-h-[40px] px-3 rounded-lg text-left text-[13px] font-semibold flex items-center gap-2 hover:bg-[var(--theme-inset-bg)] text-[var(--theme-text-primary)] cursor-pointer"
+                  >
+                    <Building2 className="w-4 h-4 text-amber-400" />
+                    <span>Bagan Organisasi (Perpres 84/2025)</span>
+                  </button>
+
+                  {isAdminUnlocked && anomalyReport.totalSourceVerificationIssues > 0 && (
+                    <button
+                      id="btn-check-data-anomalies"
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const nextOpen = !showAnomalyPanel;
+                        setShowAnomalyPanel(nextOpen);
+                        setAnomalyFilter(nextOpen ? "source_verification" : "none");
+                        setCurrentPage(1);
+                        setShowTableActionsMenu(false);
+                      }}
+                      className="w-full min-h-[40px] px-3 rounded-lg text-left text-[13px] font-bold flex items-center justify-between gap-2 hover:bg-amber-950/35 text-amber-300 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4" />
+                        <span>Perlu Verifikasi Data</span>
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 font-mono text-[11px] tabular-nums">
+                        {anomalyReport.totalSourceVerificationIssues}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Quick Filter Row: 1 baris horizontal scrollable */}
+        <div
+          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
+          aria-label="Filter cepat"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setProfesiFilter("Semua");
+              setGolonganFilter("Semua");
+              setActiveFilter("Semua");
+              setFilterLulusanSeskoTNI(false);
+              setFilterLulusanLemhannas(false);
+              setCurrentPage(1);
+            }}
+            className={`min-h-[34px] px-3 rounded-full! border text-[12px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              profesiFilter === "Semua" &&
+              golonganFilter === "Semua" &&
+              activeFilter === "Semua" &&
+              !filterLulusanSeskoTNI &&
+              !filterLulusanLemhannas
+                ? "btn-level-2-active"
+                : "border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] text-[var(--theme-text-secondary)] hover:text-[var(--theme-text-primary)]"
+            }`}
+          >
+            Semua
+          </button>
+
+          {(
+            [
+              { key: "Radar", label: "Radar", count: profesiCounts.Radar, dot: "bg-orange-400" },
+              { key: "Komunikasi", label: "Komunikasi", count: profesiCounts.Komunikasi, dot: "bg-sky-400" },
+              { key: "Avionik", label: "Avionik", count: profesiCounts.Avionik, dot: "bg-purple-400" },
+            ] as const
+          ).map((item) => {
+            const active = profesiFilter === item.key;
+            return (
+              <button
+                key={item.key}
                 type="button"
                 onClick={() => {
-                  const nextOpen = !showAnomalyPanel;
-                  setShowAnomalyPanel(nextOpen);
-                  setAnomalyFilter(nextOpen ? "source_verification" : "none");
+                  setProfesiFilter(active ? "Semua" : item.key);
                   setCurrentPage(1);
                 }}
-                className={`min-h-[44px] px-3 py-1.5 text-[13px] font-bold rounded-xl border flex items-center gap-2 cursor-pointer transition-all ${
-                  showAnomalyPanel || anomalyFilter !== "none"
-                    ? "bg-amber-600 hover:bg-amber-500 text-white border-amber-400 shadow-md"
-                    : "bg-amber-950/35 hover:bg-amber-900/50 text-amber-200 border-amber-500/45"
+                className={`min-h-[34px] px-3 rounded-full! border text-[12px] font-bold cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-colors ${
+                  active
+                    ? "btn-level-2-active"
+                    : "border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] text-[var(--theme-text-secondary)] hover:text-[var(--theme-text-primary)]"
                 }`}
-                title="Tampilkan baris yang memiliki anomali data sumber asli (mis. error rumus #N/A, TMTPKT non-tanggal, atau Sub-Korps di luar kamus)"
               >
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                <span>Perlu Verifikasi</span>
-                <span className="px-1.5 py-0.5 rounded bg-black/30 font-mono text-[11px] tabular-nums">
-                  {anomalyReport.totalSourceVerificationIssues}
+                <span className={`w-2 h-2 rounded-full ${item.dot}`} />
+                <span>{item.label}</span>
+                <span className="tabular-nums opacity-75 text-[11px]">
+                  {item.count.toLocaleString("id-ID")}
                 </span>
               </button>
-            )}
+            );
+          })}
+
+          <span className="w-px h-5 bg-[var(--theme-card-border)] shrink-0 mx-0.5" aria-hidden="true" />
+
+          {(["Perwira", "Bintara", "Tamtama"] as const).map((gol) => {
+            const active = golonganFilter === gol;
+            return (
+              <button
+                key={gol}
+                type="button"
+                onClick={() => {
+                  setGolonganFilter(active ? "Semua" : gol);
+                  setCurrentPage(1);
+                }}
+                className={`min-h-[34px] px-3 rounded-full! border text-[12px] font-bold cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-colors ${
+                  active
+                    ? "btn-level-2-active"
+                    : "border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] text-[var(--theme-text-secondary)] hover:text-[var(--theme-text-primary)]"
+                }`}
+              >
+                <span>{gol}</span>
+                <span className="tabular-nums opacity-75 text-[11px]">
+                  {golonganCounts[gol].toLocaleString("id-ID")}
+                </span>
+              </button>
+            );
+          })}
+
+          <span className="w-px h-5 bg-[var(--theme-card-border)] shrink-0 mx-0.5" aria-hidden="true" />
+
+          <button
+            type="button"
+            onClick={() => {
+              setFilterLulusanSeskoTNI((v) => !v);
+              setCurrentPage(1);
+            }}
+            className={`min-h-[34px] px-3 rounded-full! border text-[12px] font-bold cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-colors ${
+              filterLulusanSeskoTNI
+                ? "btn-level-2-active"
+                : "border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] text-[var(--theme-text-secondary)] hover:text-[var(--theme-text-primary)]"
+            }`}
+          >
+            <span>Sesko TNI</span>
+            <span className="tabular-nums opacity-75 text-[11px]">{countSeskoTNI}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setFilterLulusanLemhannas((v) => !v);
+              setCurrentPage(1);
+            }}
+            className={`min-h-[34px] px-3 rounded-full! border text-[12px] font-bold cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-colors ${
+              filterLulusanLemhannas
+                ? "btn-level-2-active"
+                : "border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] text-[var(--theme-text-secondary)] hover:text-[var(--theme-text-primary)]"
+            }`}
+          >
+            <span>Lemhannas</span>
+            <span className="tabular-nums opacity-75 text-[11px]">{countLemhannas}</span>
+          </button>
+
+          {(
+            [
+              { id: "UKP", label: "Kandidat UKP" },
+              { id: "Pensiun", label: "Pensiun 1 Thn" },
+              { id: "Masa_Jabatan_2", label: "Jabatan > 2 Thn" },
+              { id: "Masa_Jabatan_3", label: "Jabatan > 3 Thn" },
+              { id: "Masa_Jabatan_4", label: "Jabatan > 4 Thn" },
+            ] as Array<{ id: FilterType; label: string }>
+          ).map((flt) => {
+            const active = activeFilter === flt.id;
+            return (
+              <button
+                key={flt.id}
+                type="button"
+                onClick={() => {
+                  setActiveFilter(active ? "Semua" : flt.id);
+                  setCurrentPage(1);
+                }}
+                className={`min-h-[34px] px-3 rounded-full! border text-[12px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                  active
+                    ? "btn-level-2-active"
+                    : "border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] text-[var(--theme-text-secondary)] hover:text-[var(--theme-text-primary)]"
+                }`}
+              >
+                {flt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Active Filter Chips (hanya muncul saat ada filter aktif) */}
+        {activeFilterChips.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--theme-text-muted)] mr-1">
+              Aktif:
+            </span>
+            {activeFilterChips.map((chip) => (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={chip.onRemove}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full! border border-[var(--theme-accent-border)]/50 bg-[var(--theme-accent-soft)] text-[var(--theme-accent-soft-text)] text-[11.5px] font-bold cursor-pointer hover:opacity-85"
+              >
+                <span>{chip.label}</span>
+                <X className="w-3 h-3" />
+              </button>
+            ))}
           </div>
+        )}
+
+        {/* Compact 4-Metric KPI Strip (Single Source of Truth dari classifySubKorps) */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 pt-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              setProfesiFilter("Semua");
+              setCurrentPage(1);
+            }}
+            className="text-left rounded-xl border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] px-3.5 py-2.5 hover:border-[var(--theme-accent-border)] transition-colors cursor-pointer border-b-2 border-b-[var(--theme-accent-border)]"
+          >
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--theme-text-muted)]">
+              Total Personel
+            </div>
+            <div className="mt-0.5 flex items-baseline justify-between gap-2">
+              <span className="text-xl sm:text-2xl font-black tabular-nums text-[var(--theme-text-primary)]">
+                {profesiCounts.Semua.toLocaleString("id-ID")}
+              </span>
+              {profesiCounts.BelumTerpetakan > 0 && (
+                <span className="text-[10.5px] font-semibold text-[var(--theme-text-muted)] tabular-nums truncate">
+                  {profesiCounts.BelumTerpetakan} blm petakan
+                </span>
+              )}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setProfesiFilter(profesiFilter === "Radar" ? "Semua" : "Radar");
+              setCurrentPage(1);
+            }}
+            className={`text-left rounded-xl border px-3.5 py-2.5 transition-colors cursor-pointer border-b-2 border-b-orange-400 ${
+              profesiFilter === "Radar"
+                ? "border-orange-400 bg-orange-950/20"
+                : "border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] hover:border-orange-400/60"
+            }`}
+          >
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--theme-text-muted)]">
+              Sub-Korps Radar
+            </div>
+            <div className="mt-0.5 flex items-baseline justify-between gap-2">
+              <span className="text-xl sm:text-2xl font-black tabular-nums text-orange-400">
+                {profesiCounts.Radar.toLocaleString("id-ID")}
+              </span>
+              <span className="text-[11px] font-semibold text-[var(--theme-text-muted)] tabular-nums">
+                {pctOf(profesiCounts.Radar)}%
+              </span>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setProfesiFilter(profesiFilter === "Komunikasi" ? "Semua" : "Komunikasi");
+              setCurrentPage(1);
+            }}
+            className={`text-left rounded-xl border px-3.5 py-2.5 transition-colors cursor-pointer border-b-2 border-b-sky-400 ${
+              profesiFilter === "Komunikasi"
+                ? "border-sky-400 bg-sky-950/20"
+                : "border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] hover:border-sky-400/60"
+            }`}
+          >
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--theme-text-muted)]">
+              Sub-Korps Komunikasi
+            </div>
+            <div className="mt-0.5 flex items-baseline justify-between gap-2">
+              <span className="text-xl sm:text-2xl font-black tabular-nums text-sky-400">
+                {profesiCounts.Komunikasi.toLocaleString("id-ID")}
+              </span>
+              <span className="text-[11px] font-semibold text-[var(--theme-text-muted)] tabular-nums">
+                {pctOf(profesiCounts.Komunikasi)}%
+              </span>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setProfesiFilter(profesiFilter === "Avionik" ? "Semua" : "Avionik");
+              setCurrentPage(1);
+            }}
+            className={`text-left rounded-xl border px-3.5 py-2.5 transition-colors cursor-pointer border-b-2 border-b-purple-400 ${
+              profesiFilter === "Avionik"
+                ? "border-purple-400 bg-purple-950/20"
+                : "border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] hover:border-purple-400/60"
+            }`}
+          >
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--theme-text-muted)]">
+              Sub-Korps Avionik
+            </div>
+            <div className="mt-0.5 flex items-baseline justify-between gap-2">
+              <span className="text-xl sm:text-2xl font-black tabular-nums text-purple-400">
+                {profesiCounts.Avionik.toLocaleString("id-ID")}
+              </span>
+              <span className="text-[11px] font-semibold text-[var(--theme-text-muted)] tabular-nums">
+                {pctOf(profesiCounts.Avionik)}%
+              </span>
+            </div>
+          </button>
         </div>
 
         {/* Panel Khusus Admin: Log Perlu Verifikasi Data Sumber */}
@@ -1464,6 +2122,39 @@ export default function PersonnelTable({
           </div>
         )}
 
+        {/* Collapsible Filter Lanjutan Panel (Tertutup by default agar tabel langsung terlihat) */}
+        {showAdvancedFilters && (
+          <div
+            id="advanced-filters-panel"
+            className="rounded-xl border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] p-3 space-y-2 animate-fade-in"
+          >
+            <div className="flex items-center justify-between pb-1.5 border-b border-[var(--theme-card-border)]">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal className="w-4 h-4 text-[var(--theme-accent-soft-text)]" />
+                <span className="text-[13px] font-extrabold text-[var(--theme-text-primary)]">
+                  Filter Lanjutan (4 Kelompok)
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAdvancedFilters(false)}
+                className="text-[12px] font-bold text-[var(--theme-text-muted)] hover:text-[var(--theme-text-primary)] flex items-center gap-1 cursor-pointer"
+              >
+                <span>Tutup</span>
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+        {/* Accordion 1: Pendidikan Strategis & Kepangkatan/Profesi */}
+        <button
+          type="button"
+          onClick={() => toggleAccordion("kepangkatan")}
+          className="w-full min-h-[40px] px-3 rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] flex items-center justify-between text-[13px] font-bold text-[var(--theme-text-primary)] cursor-pointer"
+        >
+          <span>1. Kepangkatan, Sub-Korps &amp; Profesi</span>
+          <ChevronDown className={`w-4 h-4 transition-transform ${openFilterAccordion.kepangkatan ? "rotate-180" : ""}`} />
+        </button>
+        <div className={openFilterAccordion.kepangkatan ? "space-y-2.5 pt-1" : "hidden"}>
         {/* Filter Cepat Pendidikan Strategis (Lulusan Sesko TNI & Lemhannas) */}
         <div className="p-1.5 px-2 bg-[#0b1f3d]/60 rounded-md border border-blue-800/70 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1.5 shadow-inner">
           <div className="flex items-center gap-1.5">
@@ -2073,6 +2764,17 @@ export default function PersonnelTable({
 
         </div>
 
+        </div>
+        {/* Accordion 2: Pendidikan & Karier */}
+        <button
+          type="button"
+          onClick={() => toggleAccordion("pendidikan")}
+          className="w-full min-h-[40px] px-3 rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] flex items-center justify-between text-[13px] font-bold text-[var(--theme-text-primary)] cursor-pointer"
+        >
+          <span>2. Pendidikan, Target Sekolah &amp; Karier</span>
+          <ChevronDown className={`w-4 h-4 transition-transform ${openFilterAccordion.pendidikan ? "rotate-180" : ""}`} />
+        </button>
+        <div className={openFilterAccordion.pendidikan ? "space-y-2.5 pt-1" : "hidden"}>
         {/* Filter Cepat Administratif & Pendidikan Strategis (Berada di Bawah Strata Pangkat) */}
         <div className="pb-2.5 border-b border-zinc-800/80">
           <div className="flex items-center justify-between mb-1.5">
@@ -2432,6 +3134,17 @@ export default function PersonnelTable({
 
         </div>
 
+        </div>
+        {/* Accordion 4: Satuan & Kotama */}
+        <button
+          type="button"
+          onClick={() => toggleAccordion("satuan")}
+          className="w-full min-h-[40px] px-3 rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] flex items-center justify-between text-[13px] font-bold text-[var(--theme-text-primary)] cursor-pointer"
+        >
+          <span>3. Satuan, Kotama Ops/Bin &amp; Satrad (Kosek I–IV)</span>
+          <ChevronDown className={`w-4 h-4 transition-transform ${openFilterAccordion.satuan ? "rotate-180" : ""}`} />
+        </button>
+        <div className={openFilterAccordion.satuan ? "space-y-2.5 pt-1" : "hidden"}>
         {/* Kotama, Kotas & Satuan Filters (Dipindahkan tepat di atas Akses Cepat Satuan Radar) */}
         <div className="flex flex-col gap-2 p-2.5 bg-zinc-950/40 rounded-lg border border-blue-900/40 shadow-xs">
           
@@ -2742,6 +3455,9 @@ export default function PersonnelTable({
             })}
           </div>
         </div>
+        </div>
+          </div>
+        )}
 
         {/* Bagan Struktur Organisasi Satrad (Tepat di Bawah Akses Cepat Satuan Radar) */}
         {effectiveSatrad && (
@@ -2981,7 +3697,7 @@ export default function PersonnelTable({
           <thead>
             <tr className="bg-zinc-800/60 border-b border-zinc-700 text-zinc-200 text-xs uppercase font-extrabold tracking-wider select-none">
               {visibleColumns.NRP && (
-                <th onClick={() => handleSort("NRP")} className="px-2.5 py-1.5 cursor-pointer hover:bg-zinc-800 transition-colors">
+                <th onClick={() => handleSort("NRP")} className="px-2.5 py-2.5 cursor-pointer hover:bg-zinc-800 transition-colors sticky left-0 z-20 bg-[var(--color-zinc-900)] border-r border-zinc-800/60 min-w-[88px]">
                   <div className="flex items-center gap-1">
                     {columnLabels.NRP}
                     <ArrowUpDown className="w-3 h-3 text-zinc-500" />
@@ -2989,7 +3705,7 @@ export default function PersonnelTable({
                 </th>
               )}
               {visibleColumns.NAMA && (
-                <th onClick={() => handleSort("NAMA")} className="px-2.5 py-1.5 cursor-pointer hover:bg-zinc-800 transition-colors min-w-[190px]">
+                <th onClick={() => handleSort("NAMA")} className="px-2.5 py-2.5 cursor-pointer hover:bg-zinc-800 transition-colors md:sticky md:left-[88px] z-20 bg-[var(--color-zinc-900)] md:border-r md:border-zinc-800/60 min-w-[200px]">
                   <div className="flex items-center gap-1">
                     {columnLabels.NAMA}
                     <ArrowUpDown className="w-3 h-3 text-zinc-500" />
@@ -3170,25 +3886,19 @@ export default function PersonnelTable({
           return (
             <tr
               key={row.NRP || rIdx}
-              onClick={() => {
-                setSelectedPersonNrp(row.NRP);
-                const el = document.getElementById("eligibility-checker-panel");
-                if (el) {
-                  el.scrollIntoView({ behavior: "smooth" });
-                }
-              }}
+              onClick={() => openPersonCalculator(row.NRP)}
               className={`${rowBg} border-b border-zinc-800/80 active:bg-zinc-800/80 transition-colors text-zinc-100 cursor-pointer`}
-              title={isOver4Years ? `Prioritas Rotasi: Telah berdinas ${masaJabatanTahun} tahun di jabatan ini` : "Klik untuk memilih & menganalisis kelayakan personel"}
+              title={isOver4Years ? `Prioritas Rotasi: Telah berdinas ${masaJabatanTahun} tahun di jabatan ini` : "Klik untuk membuka Detail & Kalkulator Kelayakan"}
             >
               {visibleColumns.NRP && (
-                <td className="px-3 py-2.5 text-[13px] font-bold text-zinc-300 font-mono tabular-nums">
+                <td className="px-2.5 py-2 text-[12.5px] font-bold text-zinc-300 font-mono tabular-nums sticky left-0 z-10 bg-[var(--color-zinc-900)] border-r border-zinc-800/50">
                   {row.NRP}
                 </td>
               )}
               {visibleColumns.NAMA && (
-                <td className="px-3 py-2.5 text-[14px] font-bold text-white">
+                <td className="px-2.5 py-2 text-[13.5px] font-bold text-white md:sticky md:left-[88px] z-10 bg-[var(--color-zinc-900)] md:border-r md:border-zinc-800/50">
                   <div className="flex items-center justify-between gap-2 group/name">
-                    <div className="min-w-0 space-y-1">
+                    <div className="min-w-0 space-y-0.5">
                       <span className={isOver4Years ? "text-rose-100 font-extrabold block" : "block"}>{row.NAMA}</span>
                       {isAdminUnlocked && anomalyFilter !== "none" && (() => {
                         const anom = anomalyReport.byNrp.get(normalizeNrp(row.NRP));
@@ -3207,7 +3917,7 @@ export default function PersonnelTable({
                         );
                       })()}
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0">
                       {isAdminUnlocked && onQuickEditPersonnel && anomalyFilter !== "none" && (
                         <button
                           type="button"
@@ -3215,10 +3925,10 @@ export default function PersonnelTable({
                             e.stopPropagation();
                             onQuickEditPersonnel(row.NRP);
                           }}
-                          className="min-h-[36px] px-2.5 py-1 rounded-lg bg-amber-600/25 hover:bg-amber-600/45 border border-amber-400/50 text-amber-200 text-xs font-bold transition-colors cursor-pointer flex items-center gap-1"
+                          className="min-h-[30px] px-2 rounded-md bg-amber-600/25 hover:bg-amber-600/45 border border-amber-400/50 text-amber-200 text-[11px] font-bold cursor-pointer"
                           title="Edit cepat profil NRP ini"
                         >
-                          <span>Edit Data</span>
+                          Edit
                         </button>
                       )}
                       {onOpenKaporlap && (
@@ -3228,28 +3938,24 @@ export default function PersonnelTable({
                             e.stopPropagation();
                             onOpenKaporlap(row.NRP);
                           }}
-                          className="min-h-[36px] px-2.5 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600/40 border border-sky-500/40 text-sky-200 text-xs font-bold transition-colors cursor-pointer flex items-center gap-1"
-                          title="Input ukuran Kaporlap personel ini"
+                          className="min-h-[30px] min-w-[30px] px-1.5 rounded-md bg-sky-600/15 hover:bg-sky-600/35 border border-sky-500/35 text-sky-300 text-[11px] font-bold cursor-pointer flex items-center justify-center"
+                          title="Input ukuran Kaporlap"
+                          aria-label={`Kaporlap ${row.NAMA}`}
                         >
                           <Shirt className="w-3.5 h-3.5" />
-                          <span>Kaporlap</span>
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setSelectedPersonNrp(row.NRP);
-                          const el = document.getElementById("eligibility-checker-panel");
-                          if (el) {
-                            el.scrollIntoView({ behavior: "smooth" });
-                          }
+                          openPersonCalculator(row.NRP);
                         }}
-                        className="opacity-0 group-hover/name:opacity-100 min-h-[36px] px-2.5 py-1 btn-level-1 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1 shrink-0"
-                        title="Analisis kelayakan pendidikan & pangkat"
+                        className="min-h-[30px] min-w-[30px] px-1.5 rounded-md btn-level-1 text-[11px] font-bold cursor-pointer flex items-center justify-center"
+                        title="Buka Detail & Kalkulator Analisis Kelayakan"
+                        aria-label={`Analisis ${row.NAMA}`}
                       >
-                        <Zap className="w-3.5 h-3.5 text-sky-300" />
-                        Analisis
+                        <Zap className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
@@ -3568,16 +4274,10 @@ export default function PersonnelTable({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => {
-                    setSelectedPersonNrp(row.NRP);
-                    const el = document.getElementById("eligibility-checker-panel");
-                    if (el) {
-                      el.scrollIntoView({ behavior: "smooth" });
-                    }
-                  }}
-                  className="min-h-[52px] px-4 rounded-xl btn-level-1 text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer"
+                  onClick={() => openPersonCalculator(row.NRP)}
+                  className="min-h-[44px] px-4 rounded-xl btn-level-1 text-[14px] font-bold flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <Zap className="w-4 h-4 text-sky-300" />
+                  <Zap className="w-4 h-4" />
                   <span>Analisis Kelayakan</span>
                 </button>
                 {onOpenKaporlap && (
@@ -3716,17 +4416,17 @@ export default function PersonnelTable({
         );
       })()}
 
-      {/* Pagination Controls (Tampil Hanya Saat Tampilan Standar / Non-Grouped) */}
+      {/* Pagination Controls (1 baris rapi di desktop) */}
       {!isGroupByAbituren && (
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 text-[15px] text-zinc-300">
-          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3">
+        <div className="flex flex-col md:flex-row items-center justify-between gap-2.5 pt-2.5 border-t border-[var(--theme-card-border)] text-[13px] text-[var(--theme-text-secondary)]">
+          <div className="flex items-center gap-2.5 whitespace-nowrap">
             <span className="tabular-nums">
               Menampilkan{" "}
-              <strong className="text-white">
-                {sortedData.length === 0 ? 0 : (currentPage - 1) * itemsPerPage + 1}-
+              <strong className="text-[var(--theme-text-primary)]">
+                {sortedData.length === 0 ? 0 : (currentPage - 1) * itemsPerPage + 1}–
                 {Math.min(sortedData.length, currentPage * itemsPerPage)}
               </strong>{" "}
-              dari <strong className="text-white">{sortedData.length}</strong> Personel
+              dari <strong className="text-[var(--theme-text-primary)]">{sortedData.length.toLocaleString("id-ID")}</strong> Personel
             </span>
 
             <select
@@ -3736,25 +4436,27 @@ export default function PersonnelTable({
                 setItemsPerPage(Number(e.target.value));
                 setCurrentPage(1);
               }}
-              className="min-h-[52px] px-3 py-2 border border-zinc-700 rounded-xl bg-zinc-950 text-white text-[16px] font-bold cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-sky-400"
+              style={{ fontSize: "13px" }}
+              className="min-h-[36px] px-2.5 py-1 border border-[var(--theme-card-border)] rounded-lg bg-[var(--theme-inset-bg)] text-[var(--theme-text-primary)] font-bold cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-[var(--theme-focus-ring)]"
             >
-              <option value={25}>25 per Hal (Default Cepat)</option>
-              <option value={50}>50 per Hal</option>
-              <option value={100}>100 per Hal</option>
-              <option value={10}>10 per Hal</option>
+              <option value={25}>25 / hal</option>
+              <option value={50}>50 / hal</option>
+              <option value={100}>100 / hal</option>
+              <option value={10}>10 / hal</option>
             </select>
           </div>
 
-          <div className="flex items-center gap-1.5 flex-wrap justify-center">
+          <div className="flex items-center gap-1 whitespace-nowrap">
             <button
               id="prev-page-btn"
+              type="button"
               onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
               disabled={currentPage === 1}
-              className="min-h-[52px] min-w-[52px] btn-level-icon disabled:opacity-30 disabled:hover:bg-transparent transition-all cursor-pointer rounded-xl flex items-center justify-center"
+              className="min-h-[36px] min-w-[36px] btn-level-icon disabled:opacity-30 cursor-pointer flex items-center justify-center"
               title="Halaman Sebelumnya"
               aria-label="Halaman Sebelumnya"
             >
-              <ChevronLeft className="w-5 h-5" />
+              <ChevronLeft className="w-4 h-4" />
             </button>
 
             {Array.from({ length: totalPages }).map((_, idx) => {
@@ -3763,8 +4465,9 @@ export default function PersonnelTable({
                 return (
                   <button
                     key={pageNum}
+                    type="button"
                     onClick={() => setCurrentPage(pageNum)}
-                    className={`min-h-[52px] min-w-[52px] px-3 rounded-xl text-[15px] font-bold tabular-nums transition-all cursor-pointer flex items-center justify-center ${
+                    className={`min-h-[36px] min-w-[36px] px-2 text-[13px] font-bold tabular-nums cursor-pointer flex items-center justify-center ${
                       currentPage === pageNum
                         ? "btn-level-2-active"
                         : "btn-level-2-inactive"
@@ -3774,40 +4477,61 @@ export default function PersonnelTable({
                   </button>
                 );
               } else if (pageNum === 2 || pageNum === totalPages - 1) {
-                return <span key={pageNum} className="px-1 text-zinc-500 text-[15px]">...</span>;
+                return <span key={pageNum} className="px-1 text-[var(--theme-text-muted)] text-[13px]">…</span>;
               }
               return null;
             })}
 
             <button
               id="next-page-btn"
+              type="button"
               onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
               disabled={currentPage === totalPages}
-              className="min-h-[52px] min-w-[52px] btn-level-icon disabled:opacity-30 disabled:hover:bg-transparent transition-all cursor-pointer rounded-xl flex items-center justify-center"
+              className="min-h-[36px] min-w-[36px] btn-level-icon disabled:opacity-30 cursor-pointer flex items-center justify-center"
               title="Halaman Selanjutnya"
               aria-label="Halaman Selanjutnya"
             >
-              <ChevronRight className="w-5 h-5" />
+              <ChevronRight className="w-4 h-4" />
             </button>
           </div>
         </div>
       )}
 
-      {/* Interactive Eligibility Checker Panel */}
-      <div id="eligibility-checker-panel" className="mt-5 pt-5 border-t border-zinc-800 space-y-4">
-        <div className="flex flex-col md:flex-row justify-between items-stretch md:items-center gap-3">
+      {/* Interactive Eligibility Checker Drawer / Modal (dibuka saat klik baris atau tombol Analisis) */}
+      {showCalculatorDrawer && (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Kalkulator Elektro-Eligibility & Analisis Berkas"
+        className="fixed inset-0 z-50 flex justify-end bg-black/65 backdrop-blur-[2px] animate-fade-in no-print"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) setShowCalculatorDrawer(false);
+        }}
+      >
+      <div id="eligibility-checker-panel" className="relative w-full max-w-4xl h-full overflow-y-auto thin-scrollbar bg-[var(--theme-card-bg)] border-l border-[var(--theme-card-border)] p-4 sm:p-5 shadow-2xl space-y-4">
+        <div className="flex items-start justify-between gap-3 pb-3 border-b border-[var(--theme-card-border)]">
           <div>
-            <h3 className="text-[16px] sm:text-[18px] font-extrabold text-white tracking-tight flex items-center gap-2">
+            <h3 className="text-[16px] sm:text-[18px] font-extrabold text-[var(--theme-text-primary)] tracking-tight flex items-center gap-2">
               <Zap className="w-5 h-5 text-emerald-400 shrink-0" />
               Kalkulator Elektro-Eligibility &amp; Analisis Berkas
             </h3>
-            <p className="text-[15px] text-zinc-300 mt-1">
-              Analisis otomatis kualifikasi pendidikan, kenaikan pangkat (UKP), dan kelayakan dikbang berdasarkan kriteria.
+            <p className="text-[13px] text-[var(--theme-text-muted)] mt-0.5">
+              Analisis otomatis kualifikasi pendidikan, kenaikan pangkat (UKP), dan kelayakan dikbang.
             </p>
           </div>
+          <button
+            type="button"
+            onClick={() => setShowCalculatorDrawer(false)}
+            aria-label="Tutup Kalkulator"
+            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] text-[var(--theme-text-secondary)] hover:text-[var(--theme-text-primary)] cursor-pointer shrink-0"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+        <div className="flex flex-col md:flex-row justify-between items-stretch md:items-center gap-3">
           <div className="flex flex-col sm:flex-row sm:items-center gap-2 shrink-0 relative w-full md:w-auto">
-            <label htmlFor="checker-search-input" className="text-[15px] font-bold text-zinc-200 whitespace-nowrap">
-              Cari Personel:
+            <label htmlFor="checker-search-input" className="text-[13.5px] font-bold text-[var(--theme-text-secondary)] whitespace-nowrap">
+              Ganti Personel:
             </label>
             <div className="relative w-full sm:w-72">
               <input
@@ -4630,6 +5354,8 @@ export default function PersonnelTable({
           );
         })()}
       </div>
+      </div>
+      )}
 
       {/* Modal Bagan Validasi Organisasi TNI AU Perpres No 84 Tahun 2025 */}
       {showBaganValidasi && (

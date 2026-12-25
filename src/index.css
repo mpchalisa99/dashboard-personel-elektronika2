@@ -6,11 +6,13 @@
 }
 
 /* ==========================================================================
-   SISTEM 4 TEMA DASHBOARD PERSONEL ELEKTRONIKA TNI AU (CSS VARIABLES)
-   1. navy  : Navy TNI AU (Default)
-   2. army  : Army Green
-   3. black : Black Tactical
-   4. snow  : White Snow (Cerah, Bersih & Nyaman di Mata)
+   SISTEM 6 TEMA DASHBOARD PERSONEL ELEKTRONIKA TNI AU (CSS VARIABLES)
+   1. navy       : Navy TNI AU (Default)
+   2. biru-laut  : Biru Laut (Deep Oceanic Slate & Cyan)
+   3. biru-putih : Biru Putih (Header Navy Tegas & Kanvas Putih Bersih)
+   4. army       : Army Green
+   5. black      : Black Tactical
+   6. snow       : White Snow (Cerah, Bersih & Nyaman di Mata)
    ========================================================================== */
 
 :root,
@@ -84,6 +86,152 @@ html[data-theme="navy"] {
   --color-zinc-300: #cbd5e1;
   --color-zinc-200: #e2e8f0;
   --color-zinc-100: #f8fafc;
+}
+
+html[data-theme="biru-laut"] {
+  --theme-bg-start: #0f1b2d;
+  --theme-bg-end: #0a1423;
+  --theme-pattern-overlay:
+    radial-gradient(circle at 18% 0%, rgba(14, 165, 233, 0.08), transparent 46%),
+    radial-gradient(circle at 86% 10%, rgba(56, 189, 248, 0.05), transparent 40%);
+  --theme-pattern-size: 100% 100%;
+  --theme-header-bg: rgba(11, 22, 39, 0.96);
+  --theme-header-border: #1e334d;
+  --theme-card-bg: #132236;
+  --theme-inset-bg: #0e1a2b;
+  --theme-card-border: #203651;
+  --theme-accent-border: #0ea5e9;
+  --theme-panel-glow: rgba(14, 165, 233, 0.14);
+  --theme-corner-color: rgba(56, 189, 248, 0.5);
+
+  --theme-text-primary: #f1f5f9;
+  --theme-text-secondary: #cbd5e1;
+  --theme-text-muted: #94a3b8;
+
+  --theme-accent-bg: #0ea5e9;
+  --theme-accent-hover: #38bdf8;
+  --theme-accent-text: #061322;
+  --theme-accent-strong: #0284c7;
+  --theme-accent-strong-hover: #0ea5e9;
+  --theme-accent-strong-text: #ffffff;
+  --theme-accent-soft: rgba(14, 165, 233, 0.16);
+  --theme-accent-soft-text: #38bdf8;
+  --theme-kpi-accent: #38bdf8;
+  --theme-brand-title: #f5c542;
+  --theme-logo-border: rgba(245, 197, 66, 0.55);
+  --theme-focus-ring: #38bdf8;
+
+  /* Button Hierarchy Tokens (Biru Laut Flat Modern) */
+  --btn1-bg: #0ea5e9;
+  --btn1-hover: #38bdf8;
+  --btn1-active: #0284c7;
+  --btn1-border: #38bdf8;
+  --btn1-text: #051324;
+
+  --btn2-active-bg: #0284c7;
+  --btn2-active-hover: #0ea5e9;
+  --btn2-active-border: #38bdf8;
+  --btn2-active-text: #ffffff;
+  --btn2-active-ring: rgba(56, 189, 248, 0.32);
+
+  --btn2-inact-bg: #101e31;
+  --btn2-inact-hover: #182b45;
+  --btn2-inact-border: #233b59;
+  --btn2-inact-text: #cbd5e1;
+
+  --btn3-active-bg: #0ea5e9;
+  --btn3-active-hover: #38bdf8;
+  --btn3-active-border: #7dd3fc;
+  --btn3-active-text: #061322;
+
+  --btn3-inact-bg: #0e1a2b;
+  --btn3-inact-hover: rgba(14, 165, 233, 0.16);
+  --btn3-inact-border: #233b59;
+  --btn3-inact-text: #cbd5e1;
+
+  /* Utilitas permukaan netral Tailwind v4 agar selaras Biru Laut */
+  --color-zinc-950: #0b1625;
+  --color-zinc-900: #132236;
+  --color-zinc-800: #1d314b;
+  --color-zinc-700: #253e5e;
+  --color-zinc-600: #36547a;
+  --color-zinc-500: #647b99;
+  --color-zinc-400: #94a8c2;
+  --color-zinc-300: #cbd5e1;
+  --color-zinc-200: #e2e8f0;
+  --color-zinc-100: #f1f5f9;
+}
+
+html[data-theme="biru-putih"] {
+  --theme-bg-start: #f3f6fb;
+  --theme-bg-end: #e9eff7;
+  --theme-pattern-overlay: none;
+  --theme-pattern-size: 100% 100%;
+  --theme-header-bg: #0f2a5c;
+  --theme-header-border: #1e3f7e;
+  --theme-card-bg: #ffffff;
+  --theme-inset-bg: #f8fafc;
+  --theme-card-border: #dbe3ef;
+  --theme-accent-border: #1d4ed8;
+  --theme-panel-glow: rgba(29, 78, 216, 0.08);
+  --theme-corner-color: rgba(29, 78, 216, 0.35);
+
+  --theme-text-primary: #0f172a;
+  --theme-text-secondary: #334155;
+  --theme-text-muted: #64748b;
+
+  --theme-accent-bg: #1d4ed8;
+  --theme-accent-hover: #1e40af;
+  --theme-accent-text: #ffffff;
+  --theme-accent-strong: #1d4ed8;
+  --theme-accent-strong-hover: #1e40af;
+  --theme-accent-strong-text: #ffffff;
+  --theme-accent-soft: rgba(29, 78, 216, 0.1);
+  --theme-accent-soft-text: #1d4ed8;
+  --theme-kpi-accent: #0f2a5c;
+  --theme-brand-title: #f5c542;
+  --theme-logo-border: rgba(245, 197, 66, 0.7);
+  --theme-focus-ring: #2563eb;
+
+  /* Button Hierarchy Tokens (Biru Putih Crisp Corporate) */
+  --btn1-bg: #1d4ed8;
+  --btn1-hover: #1e40af;
+  --btn1-active: #1e3a8a;
+  --btn1-border: #1e40af;
+  --btn1-text: #ffffff;
+
+  --btn2-active-bg: #1d4ed8;
+  --btn2-active-hover: #1e40af;
+  --btn2-active-border: #1d4ed8;
+  --btn2-active-text: #ffffff;
+  --btn2-active-ring: rgba(29, 78, 216, 0.22);
+
+  --btn2-inact-bg: #ffffff;
+  --btn2-inact-hover: #eff6ff;
+  --btn2-inact-border: #d5deec;
+  --btn2-inact-text: #1e293b;
+
+  --btn3-active-bg: #1e3a8a;
+  --btn3-active-hover: #0f2a5c;
+  --btn3-active-border: #0f2a5c;
+  --btn3-active-text: #ffffff;
+
+  --btn3-inact-bg: #f1f5f9;
+  --btn3-inact-hover: #e2e8f0;
+  --btn3-inact-border: #cbd5e1;
+  --btn3-inact-text: #1e293b;
+
+  /* Utilitas permukaan netral Tailwind v4 agar modul putih bersih & tegas */
+  --color-zinc-950: #f1f5f9;
+  --color-zinc-900: #ffffff;
+  --color-zinc-800: #e2e8f0;
+  --color-zinc-700: #cbd5e1;
+  --color-zinc-600: #94a3b8;
+  --color-zinc-500: #64748b;
+  --color-zinc-400: #475569;
+  --color-zinc-300: #334155;
+  --color-zinc-200: #1e293b;
+  --color-zinc-100: #0f172a;
 }
 
 html[data-theme="army"] {
@@ -558,108 +706,183 @@ html[data-font-scale="130"] {
 }
 
 /* ==========================================================================
-   PENYESUAIAN KONTRAS & KENYAMANAN TEMA WHITE SNOW
+   PENYESUAIAN KONTRAS & KENYAMANAN TEMA CERAH (WHITE SNOW & BIRU PUTIH)
    Menjamin seluruh teks, badge status, dan kotak tint terbaca tajam di latar cerah
+   Catatan: Header Biru Putih tetap biru navy gelap (#0f2a5c) dengan teks putih!
    ========================================================================== */
-html[data-theme="snow"] .theme-header {
-  box-shadow: 0 4px 20px -8px rgba(15, 23, 42, 0.12);
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) .theme-header {
+  box-shadow: 0 4px 20px -8px rgba(15, 23, 42, 0.14);
 }
 
-html[data-theme="snow"] .theme-card {
-  box-shadow: 0 8px 24px -10px rgba(15, 23, 42, 0.1), 0 0 0 1px rgba(203, 213, 225, 0.5);
+html[data-theme="biru-putih"] .theme-header {
+  background-color: #0f2a5c;
+  border-color: #1e3f7e;
+  color: #f8fafc;
 }
 
-html[data-theme="snow"] .theme-hud-panel {
+html[data-theme="biru-putih"] .theme-header .theme-header-title {
+  color: #ffffff;
+}
+
+html[data-theme="biru-putih"] .theme-header .theme-header-subtitle {
+  color: #cbd5e1;
+}
+
+html[data-theme="biru-putih"] .theme-header .theme-header-control {
+  background-color: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #f8fafc;
+}
+
+html[data-theme="biru-putih"] .theme-header .theme-header-control:hover {
+  background-color: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) .theme-card {
+  box-shadow: 0 6px 20px -10px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(203, 213, 225, 0.45);
+}
+
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) .theme-hud-panel {
   box-shadow:
     inset 0 1px 0 0 rgba(255, 255, 255, 0.9),
-    0 12px 28px -12px rgba(15, 23, 42, 0.12),
-    0 0 22px -12px var(--theme-panel-glow);
+    0 10px 24px -12px rgba(15, 23, 42, 0.1),
+    0 0 20px -12px var(--theme-panel-glow);
 }
 
-/* Ubah teks putih bawaan di kartu/tabel/modal ke slate gelap, kecuali pada tombol/badge berwarna solid */
-html[data-theme="snow"] .text-white:not(.btn-level-1):not(.btn-level-2-active):not(.btn-level-3-active):not([class*="bg-emerald-600"]):not([class*="bg-emerald-500"]):not([class*="bg-blue-600"]):not([class*="bg-blue-500"]):not([class*="bg-sky-600"]):not([class*="bg-sky-500"]):not([class*="bg-red-600"]):not([class*="bg-red-500"]):not([class*="bg-amber-600"]):not([class*="bg-amber-500"]):not([class*="bg-indigo-600"]):not([class*="bg-purple-600"]):not([class*="bg-emerald-700"]) {
+/* Ubah teks putih bawaan di kartu/tabel/modal ke slate gelap, kecuali pada tombol/badge berwarna solid atau header Biru Putih */
+html[data-theme="snow"] .text-white:not(.btn-level-1):not(.btn-level-2-active):not(.btn-level-3-active):not([class*="bg-emerald-600"]):not([class*="bg-emerald-500"]):not([class*="bg-blue-600"]):not([class*="bg-blue-500"]):not([class*="bg-sky-600"]):not([class*="bg-sky-500"]):not([class*="bg-red-600"]):not([class*="bg-red-500"]):not([class*="bg-rose-600"]):not([class*="bg-amber-600"]):not([class*="bg-amber-500"]):not([class*="bg-indigo-600"]):not([class*="bg-purple-600"]):not([class*="bg-emerald-700"]),
+html[data-theme="biru-putih"] :not(.theme-header) .text-white:not(.btn-level-1):not(.btn-level-2-active):not(.btn-level-3-active):not([class*="bg-emerald-600"]):not([class*="bg-emerald-500"]):not([class*="bg-blue-600"]):not([class*="bg-blue-500"]):not([class*="bg-sky-600"]):not([class*="bg-sky-500"]):not([class*="bg-red-600"]):not([class*="bg-red-500"]):not([class*="bg-rose-600"]):not([class*="bg-amber-600"]):not([class*="bg-amber-500"]):not([class*="bg-indigo-600"]):not([class*="bg-purple-600"]):not([class*="bg-emerald-700"]):not(.keep-white) {
   color: #0f172a;
 }
 
-html[data-theme="snow"] :is(.btn-level-1, .btn-level-2-active, .btn-level-3-active, [class*="bg-emerald-600"], [class*="bg-blue-600"], [class*="bg-sky-600"], [class*="bg-red-600"], [class*="bg-amber-600"], [class*="bg-indigo-600"], [class*="bg-purple-600"]) .text-white {
+html[data-theme="biru-putih"] .theme-header .text-white {
+  color: #ffffff;
+}
+
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) :is(.btn-level-1, .btn-level-2-active, .btn-level-3-active, [class*="bg-emerald-600"], [class*="bg-blue-600"], [class*="bg-sky-600"], [class*="bg-red-600"], [class*="bg-rose-600"], [class*="bg-amber-600"], [class*="bg-indigo-600"], [class*="bg-purple-600"]) .text-white {
   color: #ffffff;
 }
 
 /* Latar tint gelap -> tint pastel lembut yang nyaman di mata */
-html[data-theme="snow"] [class*="bg-emerald-950"] {
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) [class*="bg-emerald-950"] {
   background-color: #ecfdf5;
 }
-html[data-theme="snow"] [class*="bg-amber-950"] {
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) [class*="bg-amber-950"] {
   background-color: #fffbeb;
 }
-html[data-theme="snow"] [class*="bg-sky-950"] {
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) [class*="bg-sky-950"] {
   background-color: #f0f9ff;
 }
-html[data-theme="snow"] [class*="bg-blue-950"] {
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) [class*="bg-blue-950"] {
   background-color: #eff6ff;
 }
-html[data-theme="snow"] [class*="bg-red-950"] {
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) [class*="bg-red-950"] {
   background-color: #fef2f2;
 }
-html[data-theme="snow"] [class*="bg-purple-950"] {
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) [class*="bg-rose-950"] {
+  background-color: #fff1f2;
+}
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) [class*="bg-purple-950"] {
   background-color: #f5f3ff;
 }
 
 /* Warna teks pastel terang -> versi tegas berkontras tinggi di atas latar cerah */
-html[data-theme="snow"] .text-emerald-200,
-html[data-theme="snow"] .text-emerald-300,
-html[data-theme="snow"] .text-emerald-400 {
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) :is(.text-emerald-200, .text-emerald-300, .text-emerald-400) {
   color: #047857;
 }
-html[data-theme="snow"] :is([class*="bg-emerald-600"], [class*="bg-blue-600"], .btn-level-2-active) :is(.text-emerald-200, .text-emerald-300, .text-emerald-400) {
-  color: #d1fae5;
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) :is([class*="bg-emerald-600"], [class*="bg-blue-600"], .btn-level-2-active, .theme-header) :is(.text-emerald-200, .text-emerald-300, .text-emerald-400) {
+  color: #6ee7b7;
 }
 
-html[data-theme="snow"] .text-amber-100,
-html[data-theme="snow"] .text-amber-200,
-html[data-theme="snow"] .text-amber-300,
-html[data-theme="snow"] .text-amber-400 {
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) :is(.text-amber-100, .text-amber-200, .text-amber-300, .text-amber-400) {
   color: #b45309;
 }
-html[data-theme="snow"] .text-yellow-300,
-html[data-theme="snow"] .text-yellow-400 {
+html[data-theme="biru-putih"] .theme-header :is(.text-amber-200, .text-amber-300, .text-amber-400) {
+  color: #fcd34d;
+}
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) :is(.text-yellow-300, .text-yellow-400) {
   color: #a16207;
 }
-html[data-theme="snow"] .btn-level-2-active .text-yellow-300 {
-  color: #fef08a;
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) :is(.btn-level-2-active, .theme-header) :is(.text-yellow-300, .text-yellow-400) {
+  color: #fde047;
 }
 
-html[data-theme="snow"] .text-sky-100,
-html[data-theme="snow"] .text-sky-200,
-html[data-theme="snow"] .text-sky-300,
-html[data-theme="snow"] .text-sky-400,
-html[data-theme="snow"] .text-blue-200,
-html[data-theme="snow"] .text-blue-300,
-html[data-theme="snow"] .text-blue-400 {
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) :is(.text-sky-100, .text-sky-200, .text-sky-300, .text-sky-400, .text-blue-200, .text-blue-300, .text-blue-400) {
   color: #0369a1;
 }
-html[data-theme="snow"] :is(.btn-level-1, .btn-level-2-active, [class*="bg-blue-600"], [class*="bg-sky-600"]) :is(.text-sky-100, .text-sky-200, .text-blue-200) {
+html[data-theme="biru-putih"] .theme-header :is(.text-sky-100, .text-sky-200, .text-sky-300, .text-sky-400, .text-blue-200, .text-blue-300) {
+  color: #93c5fd;
+}
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) :is(.btn-level-1, .btn-level-2-active, [class*="bg-blue-600"], [class*="bg-sky-600"]) :is(.text-sky-100, .text-sky-200, .text-blue-200) {
   color: #e0f2fe;
 }
 
-html[data-theme="snow"] .text-red-100,
-html[data-theme="snow"] .text-red-200,
-html[data-theme="snow"] .text-red-300,
-html[data-theme="snow"] .text-red-400 {
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) :is(.text-red-100, .text-red-200, .text-red-300, .text-red-400, .text-rose-200, .text-rose-300, .text-rose-400) {
   color: #b91c1c;
 }
 
-html[data-theme="snow"] .text-purple-300,
-html[data-theme="snow"] .text-purple-400 {
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) :is(.text-purple-300, .text-purple-400) {
   color: #6d28d9;
 }
 
-html[data-theme="snow"] .text-orange-400 {
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) .text-orange-400 {
   color: #c2410c;
 }
 
-html[data-theme="snow"] input::placeholder,
-html[data-theme="snow"] textarea::placeholder {
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) input::placeholder,
+:is(html[data-theme="snow"], html[data-theme="biru-putih"]) textarea::placeholder {
   color: #64748b;
+}
+
+/* Override teks navy header untuk Biru Putih agar sub-elemen slate/muted tetap terbaca */
+html[data-theme="biru-putih"] .theme-header [class*="text-[var(--theme-text-muted)]"],
+html[data-theme="biru-putih"] .theme-header [class*="text-[var(--theme-text-secondary)]"] {
+  color: #cbd5e1;
+}
+
+html[data-theme="biru-putih"] .theme-header [class*="text-[var(--theme-text-primary)]"] {
+  color: #ffffff;
+}
+
+/* Override nav bar di Biru Putih agar bersih putih dengan underline/pill biru royal */
+html[data-theme="biru-putih"] .theme-nav-bar {
+  background-color: #ffffff;
+  border-color: #dbe3ef;
+}
+html[data-theme="biru-laut"] .theme-nav-bar {
+  background-color: #0e1a2b;
+  border-color: #1e334d;
+}
+
+/* Subtle scrollbar untuk tabel & filter horizontal */
+.thin-scrollbar::-webkit-scrollbar {
+  height: 6px;
+  width: 6px;
+}
+.thin-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.thin-scrollbar::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+.thin-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(148, 163, 184, 0.55);
+}
+
+/* Aturan cetak ringkas rekap bulanan */
+@media print {
+  header,
+  nav,
+  footer,
+  .no-print {
+    display: none !important;
+  }
+  body,
+  .theme-shell {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
 }
 
