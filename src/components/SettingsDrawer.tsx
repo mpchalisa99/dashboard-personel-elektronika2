@@ -25,6 +25,8 @@ import {
   Clock,
   CheckCircle2,
   AlertTriangle,
+  FileDown,
+  Loader2,
 } from "lucide-react";
 import { DashboardTheme, THEME_OPTIONS } from "../utils/theme";
 import { formatIndonesianTimestamp } from "../utils/localHubDb";
@@ -61,6 +63,8 @@ interface SettingsDrawerProps {
   onOpenUpdateDataAndRegulasi: () => void;
   onOpenJsonTransfer: () => void;
   onExportCsv: () => void;
+  onExportPersonelPptx?: () => void;
+  isExportingPersonelPptx?: boolean;
   onPrintRekap: () => void;
 
   // Appearance & Access
@@ -108,6 +112,8 @@ export default function SettingsDrawer({
   onOpenUpdateDataAndRegulasi,
   onOpenJsonTransfer,
   onExportCsv,
+  onExportPersonelPptx,
+  isExportingPersonelPptx = false,
   onPrintRekap,
   theme,
   onChangeTheme,
@@ -393,6 +399,34 @@ export default function SettingsDrawer({
                   Ekspor &amp; Cadangan Lokal
                 </h3>
 
+                {onExportPersonelPptx && (
+                  <button
+                    id="settings-btn-export-personel-pptx"
+                    type="button"
+                    disabled={isExportingPersonelPptx}
+                    onClick={() => {
+                      onExportPersonelPptx();
+                    }}
+                    className="w-full min-h-[48px] px-4 rounded-lg border border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-60 text-[var(--theme-text-primary)] flex items-center gap-3 text-[14px] font-extrabold cursor-pointer"
+                  >
+                    {isExportingPersonelPptx ? (
+                      <Loader2 className="w-4 h-4 shrink-0 text-amber-400 animate-spin" />
+                    ) : (
+                      <FileDown className="w-4 h-4 shrink-0 text-amber-400" />
+                    )}
+                    <div className="text-left">
+                      <div className="leading-tight">
+                        {isExportingPersonelPptx
+                          ? "Menyiapkan PPT..."
+                          : "Unduh PPT Personel Elektronika"}
+                      </div>
+                      <div className="text-[11.5px] font-medium text-[var(--theme-text-muted)]">
+                        Rekap 6 slide dinamis (.pptx) dari data aktif
+                      </div>
+                    </div>
+                  </button>
+                )}
+
                 <button
                   id="settings-btn-json-package"
                   type="button"
@@ -404,9 +438,9 @@ export default function SettingsDrawer({
                 >
                   <FileJson className="w-4 h-4 shrink-0 text-[var(--theme-accent-soft-text)]" />
                   <div className="text-left">
-                    <div className="leading-tight">Paket JSON</div>
+                    <div className="leading-tight">Paket JSON Terenkripsi</div>
                     <div className="text-[11.5px] font-medium text-[var(--theme-text-muted)]">
-                      Ekspor atau pulihkan cadangan lengkap
+                      Ekspor atau pulihkan cadangan AES-GCM 256-bit
                     </div>
                   </div>
                 </button>
@@ -538,16 +572,15 @@ export default function SettingsDrawer({
                     {currentUserLabel}
                   </div>
                   <div className="text-[12.5px] text-[var(--theme-text-muted)] tabular-nums">
-                    NRP {currentUserNrp} ·{" "}
-                    <span
-                      className={
-                        isAdminUnlocked
-                          ? "text-emerald-400 font-bold"
-                          : "text-amber-400 font-semibold"
-                      }
-                    >
-                      {isAdminUnlocked ? "Administrator Aktif" : "Mode Baca"}
-                    </span>
+                    NRP {currentUserNrp}
+                    {isAdminUnlocked && (
+                      <>
+                        {" "}·{" "}
+                        <span className="text-emerald-400 font-bold">
+                          Administrator Aktif
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -572,7 +605,7 @@ export default function SettingsDrawer({
                       className="min-h-[46px] px-3 rounded-lg border border-amber-500/45 bg-amber-950/30 hover:bg-amber-900/40 text-amber-200 font-bold text-[13.5px] flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <Lock className="w-4 h-4 shrink-0" />
-                      <span>Mode Baca</span>
+                      <span>Kunci Admin</span>
                     </button>
                   </div>
                 ) : (
@@ -613,7 +646,7 @@ export default function SettingsDrawer({
                     Kosongkan Memori HP
                   </div>
                   <p className="text-[12.5px] text-[var(--theme-text-secondary)] mt-1 leading-relaxed">
-                    Menghapus cache lokal IndexedDB (personel, kaporlap, regulasi) agar perangkat kembali ringan (0 data). Berkas di Google Drive tetap aman.
+                    Menghapus seluruh cache terenkripsi lokal (personel, kaporlap, regulasi) dan mereset sesi login agar perangkat kembali bersih (0 data). Berkas di Google Drive tetap aman.
                   </p>
                 </div>
                 <button

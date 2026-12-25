@@ -279,7 +279,7 @@ export default function SmartAutoUploadPanel({
           <div className="flex items-start gap-2.5">
             <Lock className="w-5 h-5 shrink-0 mt-0.5 text-amber-400" />
             <span>
-              Saat ini <strong className="text-white">Mode Baca</strong>. Anda dapat memindai &amp; meninjau berkas terlebih dahulu; untuk menyimpan ke database, buka akses <strong className="text-amber-100">Administrator</strong>.
+              Anda dapat memindai &amp; meninjau berkas terlebih dahulu; untuk menyimpan ke database, buka akses <strong className="text-amber-100">Administrator</strong>.
             </span>
           </div>
           <button
@@ -992,7 +992,7 @@ export default function SmartAutoUploadPanel({
               title={
                 isUnlocked
                   ? "Simpan offline-first ke IndexedDB, enkripsi AES-256-CBC (.enc), lalu kirim ke Google Drive"
-                  : "Terkunci di Mode Baca — Masuk sebagai Administrator untuk menyimpan"
+                  : "Masuk sebagai Administrator untuk menyimpan"
               }
               className="flex-1 min-h-[54px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-[15px] font-extrabold flex items-center justify-center gap-2 cursor-pointer px-4"
             >
@@ -1002,7 +1002,7 @@ export default function SmartAutoUploadPanel({
                   ? "Mengenkripsi (.enc) & Mengunggah..."
                   : isUnlocked
                     ? `Simpan, Enkripsi (.enc) & Kirim Drive (${totalStagedItems} Item)`
-                    : "Terkunci (Mode Baca — Masuk Administrator)"}
+                    : "Terkunci (Masuk Administrator)"}
               </span>
             </button>
 

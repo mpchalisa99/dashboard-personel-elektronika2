@@ -215,7 +215,7 @@ export default function KasubdisAuthModal({
               <p className="text-[14px] text-zinc-300">
                 {isUnlocked
                   ? "Administrator Aktif · Akses Tulis & Sinkronisasi Terverifikasi"
-                  : "Saat ini Mode Baca · Verifikasi akun Admin untuk mengaktifkan akses tulis."}
+                  : "Verifikasi akun Administrator untuk mengaktifkan akses tulis."}
               </p>
             </div>
           </div>
@@ -236,7 +236,7 @@ export default function KasubdisAuthModal({
             <div className="space-y-4">
               <div className="rounded-xl border border-zinc-700 bg-zinc-950 p-4 text-[14.5px] text-zinc-200 leading-relaxed space-y-2">
                 <p>
-                  Pengguna umum berada pada <strong className="text-sky-300">Mode Baca (View-Only)</strong> untuk menjaga keutuhan data. Hanya akun{" "}
+                  Hanya akun{" "}
                   <strong className="text-emerald-300">Administrator</strong> terverifikasi yang dapat mengubah data personel, Kaporlap, regulasi, atau menjalankan Smart Auto-Upload.
                 </p>
                 {redirectLabel && (
@@ -264,7 +264,7 @@ export default function KasubdisAuthModal({
                       </span>
                     ) : firebaseAdmin?.isSignedIn ? (
                       <span className="px-2.5 py-0.5 rounded-lg bg-amber-950/60 border border-amber-500/40 text-amber-200 text-[12px] font-bold">
-                        Akun Mode Baca
+                        Bukan Akun Admin
                       </span>
                     ) : (
                       <span className="px-2.5 py-0.5 rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-300 text-[12px] font-bold">
@@ -290,7 +290,7 @@ export default function KasubdisAuthModal({
                             {isFirebaseAdminVerified
                               ? `Hak Admin sah (${firebaseAdmin.source === "claims" ? "Custom Claims" : firebaseAdmin.source === "allowlist" ? "Daftar Admin Resmi" : "Firestore Admin"}). Lanjutkan ke Langkah 2.`
                               : firebaseAdmin.reason ||
-                                "Akun ini hanya memiliki akses Mode Baca."}
+                                "Akun ini belum memiliki hak akses Administrator."}
                           </div>
                         </div>
                         {onSignOutFirebase && (
@@ -747,7 +747,7 @@ export default function KasubdisAuthModal({
                       className="min-h-[54px] rounded-xl border border-zinc-600 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <Lock className="w-4 h-4" />
-                      <span>Kunci Sesi ke Mode Baca</span>
+                      <span>Kunci Sesi Administrator</span>
                     </button>
                   </div>
 

@@ -497,14 +497,14 @@ export default function UpdateRegulasiModal({
                   id="btn-modal-save-regulation"
                   type="submit"
                   disabled={!isUnlocked || busy}
-                  title={isUnlocked ? "Simpan & sinkronkan regulasi" : "Terkunci di Mode Baca"}
+                  title={isUnlocked ? "Simpan & sinkronkan regulasi" : "Masuk sebagai Administrator untuk menyimpan"}
                   className="min-h-[54px] flex-1 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-[16px] font-extrabold cursor-pointer"
                 >
                   {busy
                     ? "Menyimpan..."
                     : isUnlocked
                       ? "Simpan & Sinkronkan Regulasi"
-                      : "Simpan Terkunci (Mode Baca)"}
+                      : "Terkunci (Masuk Administrator)"}
                 </button>
                 <button
                   type="button"

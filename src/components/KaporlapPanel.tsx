@@ -418,7 +418,7 @@ export default function KaporlapPanel({
               <div className="flex items-start gap-2.5">
                 <Lock className="w-5 h-5 shrink-0 mt-0.5 text-amber-400" />
                 <span>
-                  <strong>Mode Baca:</strong> Anda dapat melihat ukuran Kaporlap, namun tombol simpan &amp; hapus terkunci hingga masuk sebagai <strong>Administrator</strong>.
+                  Tombol simpan &amp; hapus terkunci hingga masuk sebagai <strong>Administrator</strong>.
                 </span>
               </div>
               {onRequestUnlock && (
@@ -751,11 +751,11 @@ export default function KaporlapPanel({
                 type="submit"
                 id="btn-save-kaporlap"
                 disabled={!isUnlocked}
-                title={isUnlocked ? "Simpan data Kaporlap" : "Terkunci di Mode Baca — Masuk sebagai Administrator untuk menyimpan"}
+                title={isUnlocked ? "Simpan data Kaporlap" : "Masuk sebagai Administrator untuk menyimpan"}
                 className="sm:col-span-2 min-h-[56px] px-5 text-[17px] font-extrabold flex items-center justify-center gap-2.5 rounded-xl btn-level-1 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
               >
                 {isUnlocked ? <Save className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
-                <span>{isUnlocked ? "Simpan Data Kaporlap" : "Simpan Terkunci (Mode Baca)"}</span>
+                <span>{isUnlocked ? "Simpan Data Kaporlap" : "Terkunci (Masuk Administrator)"}</span>
               </button>
               <button
                 type="button"
@@ -877,7 +877,7 @@ export default function KaporlapPanel({
                       disabled={!isUnlocked}
                       onClick={() => handleDeleteRecord(rec.nrp)}
                       aria-label={`Hapus data ${rec.nama}`}
-                      title={isUnlocked ? `Hapus data ${rec.nama}` : "Terkunci di Mode Baca"}
+                      title={isUnlocked ? `Hapus data ${rec.nama}` : "Masuk sebagai Administrator untuk menghapus"}
                       className="min-h-[52px] min-w-[52px] flex items-center justify-center bg-red-950/70 hover:bg-red-900 disabled:opacity-40 disabled:cursor-not-allowed text-red-200 border border-red-700/70 rounded-lg cursor-pointer"
                     >
                       <Trash2 className="w-5 h-5" />

@@ -257,8 +257,8 @@ export async function verifyFirebaseAdminUser(
     displayName,
     source: "unverified",
     reason: email
-      ? `Akun ${email} hanya memiliki hak Mode Baca (belum memiliki klaim admin / belum terdaftar di daftar admin).`
-      : "Akun Firebase ini hanya memiliki hak Mode Baca.",
+      ? `Akun ${email} tidak memiliki hak Administrator (belum memiliki klaim admin / belum terdaftar di daftar admin).`
+      : "Akun Firebase ini tidak memiliki hak Administrator.",
   };
 }
 

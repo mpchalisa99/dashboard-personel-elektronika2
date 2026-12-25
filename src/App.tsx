@@ -89,6 +89,8 @@ import {
   AlertTriangle,
   FileText,
   Target,
+  FileDown,
+  Loader2,
 } from "lucide-react";
 import BaganValidasiOrganisasi from "./components/BaganValidasiOrganisasi";
 import PejabatPatiTable from "./components/PejabatPatiTable";
@@ -99,6 +101,12 @@ import OrganisasiSatradView from "./components/OrganisasiSatradView";
 import PemenuhanSatuanBaruView from "./components/PemenuhanSatuanBaruView";
 import { classifySubKorps } from "./utils/personnelNormalizer";
 import { purgeAllLocalCollectionsData } from "./utils/localHubDb";
+import {
+  clearActiveSessionCryptoPassphrase,
+  hasActiveSessionCryptoPassphrase,
+} from "./utils/localCrypto";
+import { useIdleAutoLock, DEFAULT_IDLE_TIMEOUT_MS } from "./hooks/useIdleAutoLock";
+import { exportPersonelElektronikaPptx } from "./utils/exportPersonelPptx";
 import {
   COLLECTIONS,
   encryptWithCryptoJsAes256CbcAsync,
@@ -145,6 +153,11 @@ function formatWibClock(date: Date): { time: string; dateLabel: string } {
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(() => {
+    // Kunci dekripsi AES-GCM hanya disimpan di RAM.
+    // Saat aplikasi dimuat ulang dan RAM kosong, wajib login ulang agar cache terenkripsi aman.
+    if (!hasActiveSessionCryptoPassphrase()) {
+      return null;
+    }
     try {
       const saved = localStorage.getItem("diskomlekau_auth_user");
       return saved ? JSON.parse(saved) : null;
@@ -152,6 +165,8 @@ export default function App() {
       return null;
     }
   });
+  const [lockNotice, setLockNotice] = useState<string | null>(null);
+  const [isExportingPersonelPptx, setIsExportingPersonelPptx] = useState<boolean>(false);
 
   // Toggle Ukuran Teks Global: 100%, 115%, 130%
   const [fontScale, setFontScale] = useState<FontScale>(() => {
@@ -260,11 +275,47 @@ export default function App() {
   dataCountRef.current = data.length;
   const syncingRef = useRef(false);
 
-  const handleLogout = async () => {
-    await kasubdis.lock(false, true);
-    localStorage.removeItem("diskomlekau_auth_user");
-    setCurrentUser(null);
-  };
+  const clearSessionAndMemory = useCallback(
+    async (noticeMessage: string | null) => {
+      clearActiveSessionCryptoPassphrase();
+      await kasubdis.lock(false, true);
+      localStorage.removeItem("diskomlekau_auth_user");
+      dataRef.current = [];
+      kaporlapRef.current = [];
+      regulationsRef.current = [];
+      dataCountRef.current = 0;
+      setData([]);
+      setKaporlapList([]);
+      setRegulations([]);
+      setAuditLog([]);
+      setPendingVaultFiles([]);
+      setVaultPassInput("");
+      setVaultPassError(null);
+      setShowSettingsDrawer(false);
+      setShowKasubdisModal(false);
+      setShowUpdateChooser(false);
+      setShowUpdateDataModal(false);
+      setShowUpdateRegulasiModal(false);
+      setShowDriveReaderModal(false);
+      setShowResetConfirmModal(false);
+      setShowBaganValidasi(false);
+      setLockNotice(noticeMessage);
+      setCurrentUser(null);
+    },
+    [kasubdis]
+  );
+
+  const handleLogout = useCallback(async () => {
+    await clearSessionAndMemory(null);
+  }, [clearSessionAndMemory]);
+
+  const handleAutoLock = useCallback(() => {
+    void clearSessionAndMemory(
+      "Sesi dikunci otomatis karena tidak ada aktivitas selama 10 menit. Silakan masuk kembali."
+    );
+  }, [clearSessionAndMemory]);
+
+  useIdleAutoLock(Boolean(currentUser), handleAutoLock, DEFAULT_IDLE_TIMEOUT_MS);
 
   const handleOpenKaporlap = (nrp: string) => {
     setKaporlapTargetNrp(nrp);
@@ -1694,6 +1745,9 @@ export default function App() {
 
   const handlePurgeAllLocalData = useCallback(async () => {
     await purgeAllLocalCollectionsData();
+    clearActiveSessionCryptoPassphrase();
+    await kasubdis.lock(false, true);
+    localStorage.removeItem("diskomlekau_auth_user");
     dataRef.current = [];
     kaporlapRef.current = [];
     regulationsRef.current = [];
@@ -1710,15 +1764,21 @@ export default function App() {
     setLastSyncedAt("");
     setLastCheckedAt("");
     setActiveVersionAt("");
+    setShowSettingsDrawer(false);
+    setShowResetConfirmModal(false);
+    setShowUpdateDataModal(false);
+    setShowUpdateRegulasiModal(false);
+    setShowDriveReaderModal(false);
     const online = typeof navigator !== "undefined" ? navigator.onLine : true;
     setSyncStatus(online ? "local_fallback" : "offline");
     setSyncDetail(online ? "Cache Lokal Bersih (0 Data)" : "Offline · Cache IndexedDB");
-    setSyncNotice({
-      type: "success",
-      text: "Seluruh data lokal & manifest Drive berhasil dikosongkan. Aplikasi siap disinkronkan ulang.",
-    });
-    return { ok: true, summary: "Seluruh data lokal berhasil dikosongkan." };
-  }, []);
+    setSyncNotice(null);
+    setLockNotice(
+      "Memori HP berhasil dikosongkan dan sesi login telah direset. Silakan masuk kembali."
+    );
+    setCurrentUser(null);
+    return { ok: true, summary: "Seluruh data lokal & sesi login berhasil dikosongkan." };
+  }, [kasubdis]);
 
   const handleOpenSettings = useCallback((tab: SettingsTab = "sync") => {
     setSettingsActiveTab(tab);
@@ -1774,12 +1834,53 @@ export default function App() {
     URL.revokeObjectURL(url);
   }, []);
 
+  const handleExportPersonelPptx = useCallback(async () => {
+    const rows = dataRef.current as Personnel[];
+    if (!rows || rows.length === 0) {
+      setSyncNotice({
+        type: "info",
+        text: "Belum ada data personel aktif untuk diekspor ke PowerPoint.",
+      });
+      return;
+    }
+    if (isExportingPersonelPptx) return;
+    setIsExportingPersonelPptx(true);
+    try {
+      const result = await exportPersonelElektronikaPptx(rows);
+      setSyncNotice({
+        type: "success",
+        text: `Presentasi "${result.filename}" berhasil dibuat dari ${result.totalPersonnel.toLocaleString("id-ID")} data personel.`,
+      });
+    } catch (err) {
+      const errorName = err instanceof Error ? err.name : "";
+      if (errorName === "AbortError") {
+        return;
+      }
+      const message =
+        err instanceof Error ? err.message : "Gagal membuat file PowerPoint.";
+      setSyncNotice({
+        type: "error",
+        text: `Ekspor PPT gagal: ${message}`,
+      });
+    } finally {
+      setIsExportingPersonelPptx(false);
+    }
+  }, [isExportingPersonelPptx]);
+
   const handlePrintRekap = useCallback(() => {
     window.print();
   }, []);
 
   if (!currentUser) {
-    return <LoginScreen onLoginSuccess={(u) => setCurrentUser(u)} />;
+    return (
+      <LoginScreen
+        lockNotice={lockNotice}
+        onLoginSuccess={(u) => {
+          setLockNotice(null);
+          setCurrentUser(u);
+        }}
+      />
+    );
   }
 
   const wibClock = formatWibClock(clockNow);
@@ -1898,7 +1999,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleOpenSettings("appearance")}
-              title={`${currentUser.pangkatNama} · NRP ${currentUser.nrp} · ${kasubdis.isUnlocked ? "Admin" : "Mode Baca"}`}
+              title={`${currentUser.pangkatNama} · NRP ${currentUser.nrp}${kasubdis.isUnlocked ? " · Admin" : ""}`}
               className="theme-header-control hidden sm:flex items-center gap-2 px-2.5 min-h-[38px] rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] hover:border-[var(--theme-accent-border)] cursor-pointer max-w-[260px]"
             >
               <div className="w-6 h-6 rounded-full bg-[var(--theme-accent-soft)] flex items-center justify-center shrink-0">
@@ -1913,16 +2014,13 @@ export default function App() {
                   {currentUser.pangkatNama}
                 </div>
                 <div className="text-[10.5px] text-[var(--theme-text-muted)] truncate tabular-nums">
-                  {currentUser.nrp} ·{" "}
-                  <span
-                    className={
-                      kasubdis.isUnlocked
-                        ? "text-emerald-400 font-bold"
-                        : "text-amber-300 font-semibold"
-                    }
-                  >
-                    {kasubdis.isUnlocked ? "Admin" : "Mode Baca"}
-                  </span>
+                  {currentUser.nrp}
+                  {kasubdis.isUnlocked ? (
+                    <>
+                      {" · "}
+                      <span className="text-emerald-400 font-bold">Admin</span>
+                    </>
+                  ) : null}
                 </div>
               </div>
             </button>
@@ -2159,9 +2257,29 @@ export default function App() {
                   <span>Analisis Cerdas (UKP · BUP · Anomali)</span>
                 </button>
               </div>
-              <span className="text-[12px] text-[var(--theme-text-muted)] px-2 tabular-nums">
-                Basis data aktif: {data.length.toLocaleString("id-ID")} personel
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[12px] text-[var(--theme-text-muted)] px-2 tabular-nums">
+                  Basis data aktif: {data.length.toLocaleString("id-ID")} personel
+                </span>
+                <button
+                  id="btn-export-personel-pptx"
+                  type="button"
+                  onClick={() => void handleExportPersonelPptx()}
+                  disabled={isExportingPersonelPptx || data.length === 0}
+                  className="min-h-[40px] px-3.5 rounded-lg border border-[var(--theme-accent-border)] bg-[var(--theme-accent-soft)] hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-[var(--theme-text-primary)] text-[13px] font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap transition-all"
+                >
+                  {isExportingPersonelPptx ? (
+                    <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+                  ) : (
+                    <FileDown className="w-4 h-4 shrink-0 text-[var(--theme-brand-title)]" />
+                  )}
+                  <span>
+                    {isExportingPersonelPptx
+                      ? "Membuat PPT..."
+                      : "Unduh PPT Personel Elektronika"}
+                  </span>
+                </button>
+              </div>
             </div>
 
             {analisisSubTab === "statistik" ? (
@@ -2301,6 +2419,8 @@ export default function App() {
           setShowUpdateDataModal(true);
         }}
         onExportCsv={handleExportCsvGlobal}
+        onExportPersonelPptx={() => void handleExportPersonelPptx()}
+        isExportingPersonelPptx={isExportingPersonelPptx}
         onPrintRekap={handlePrintRekap}
         theme={theme}
         onChangeTheme={setTheme}
@@ -2604,7 +2724,7 @@ export default function App() {
                   Kosongkan Seluruh Data di HP?
                 </h3>
                 <p className="text-[13.5px] text-[var(--theme-text-secondary)] leading-relaxed">
-                  Tindakan ini akan menghapus seluruh data personel, kaporlap, dan regulasi dari penyimpanan lokal (IndexedDB) perangkat ini agar memori HP kembali super ringan (<strong>0 data</strong>).
+                  Tindakan ini akan menghapus seluruh cache terenkripsi personel, kaporlap, dan regulasi dari penyimpanan lokal (IndexedDB) perangkat ini serta <strong>mereset sesi login</strong> Anda (kembali ke halaman masuk).
                 </p>
                 <p className="text-[12.5px] text-zinc-400 pt-1">
                   Catatan: Berkas di Google Drive resmi Korps Elektronika tetap aman dan tidak akan terhapus.

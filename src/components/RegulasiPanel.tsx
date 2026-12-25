@@ -77,7 +77,7 @@ export default function RegulasiPanel({ regulations }: RegulasiPanelProps) {
 
   return (
     <div className="space-y-4 pb-keyboard-safe">
-      {/* Header Daftar Regulasi (Murni Mode Baca) */}
+      {/* Header Daftar Regulasi */}
       <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 sm:p-5">
         <h2 className="text-[19px] font-extrabold text-white flex items-center gap-2">
           <FileText className="w-5 h-5 text-sky-400 shrink-0" />

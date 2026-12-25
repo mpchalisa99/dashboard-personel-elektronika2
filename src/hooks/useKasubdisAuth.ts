@@ -318,7 +318,7 @@ export function useKasubdisAuth(): KasubdisAuthState {
         ok: false,
         error:
           res.verification.reason ||
-          "Akun Google ini hanya memiliki hak Mode Baca dan bukan Administrator.",
+          "Akun Google ini bukan Administrator.",
       };
     }
     setStoredFirebaseVerified(true);
@@ -339,7 +339,7 @@ export function useKasubdisAuth(): KasubdisAuthState {
         ok: false,
         error:
           res.verification.reason ||
-          "Akun ini hanya memiliki hak Mode Baca dan bukan Administrator.",
+          "Akun ini bukan Administrator.",
       };
     }
     setStoredFirebaseVerified(true);

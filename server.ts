@@ -2156,13 +2156,13 @@ const handlePatiSaveAll = (req: express.Request, res: express.Response) => {
 app.post("/api/pati/save-all", handlePatiSaveAll);
 app.post("/api/pati/update", handlePatiSaveAll);
 
-// Daftar 6 Akun Pejabat Resmi Korps Elektronika TNI AU
+// Akun tunggal utama Sistem Informasi Personel Korps Elektronika TNI AU
 const MILITARY_USERS = [
   {
     id: "kadiskomlekau",
     no: 1,
     username: "kadiskomlekau",
-    aliases: ["kadiskomlekau", "kadis", "517461"],
+    aliases: ["kadiskomlekau"],
     nrp: "517461",
     jabatan: "Kadiskomlekau",
     pangkat: "Marsma TNI",
@@ -2171,96 +2171,26 @@ const MILITARY_USERS = [
     spesialisasi: "Avionik",
     role: "Kepala Dinas Komunikasi & Elektronika AU",
   },
-  {
-    id: "sesdiskomlekau",
-    no: 2,
-    username: "sesdiskomlekau",
-    aliases: ["sesdiskomlekau", "sesdis", "517460"],
-    nrp: "517460",
-    jabatan: "Sesdiskomlekau",
-    pangkat: "Kolonel Lek",
-    nama: "Untung Kushermiandono",
-    pangkatNama: "Kolonel Lek Untung Kushermiandono",
-    spesialisasi: "Radar",
-    role: "Sekretaris Dinas Komunikasi & Elektronika AU",
-  },
-  {
-    id: "kasubdisbinproflek",
-    no: 3,
-    username: "kasubdisbinproflek",
-    aliases: ["kasubdisbinproflek", "binproflek", "523402"],
-    nrp: "523402",
-    jabatan: "Kasubdisbinproflek",
-    pangkat: "Kolonel Lek",
-    nama: "Irin Kurnia Aji, S.T.",
-    pangkatNama: "Kolonel Lek Irin Kurnia Aji, S.T.",
-    spesialisasi: "Radar",
-    role: "Kepala Subdinas Pembinaan Profesi Elektronika",
-  },
-  {
-    id: "kasipasubdisbinproflek",
-    no: 4,
-    username: "kasipasubdisbinproflek",
-    aliases: ["kasipasubdisbinproflek", "kasipa", "531211"],
-    nrp: "531211",
-    jabatan: "Kasipa Subdisbinproflek",
-    pangkat: "Letkol Lek",
-    nama: "Bambang Budi P.",
-    pangkatNama: "Letkol Lek Bambang Budi P.",
-    spesialisasi: "Avionik",
-    role: "Kepala Seksi Perwira Subdisbinproflek",
-  },
-  {
-    id: "kasibatasubdisbinproflek",
-    no: 5,
-    username: "kasibatasubdisbinproflek",
-    aliases: ["kasibatasubdisbinproflek", "kasibata", "533637"],
-    nrp: "533637",
-    jabatan: "Kasibata Subdisbinproflek",
-    pangkat: "Letkol Lek",
-    nama: "Rudi Ernanto, S.T., M.I.Pol.",
-    pangkatNama: "Letkol Lek Rudi Ernanto, S.T., M.I.Pol.",
-    spesialisasi: "Komunikasi",
-    role: "Kepala Seksi Bintara & Tamtama Subdisbinproflek",
-  },
-  {
-    id: "kasubdisrudal",
-    no: 6,
-    username: "kasubdisrudal",
-    aliases: ["kasubdisrudal", "rudal", "526316"],
-    nrp: "526316",
-    jabatan: "Kasubdisrudal",
-    pangkat: "Kolonel Lek",
-    nama: "Yudhi Eko Santoso",
-    pangkatNama: "Kolonel Lek Yudhi Eko Santoso",
-    spesialisasi: "Radar",
-    role: "Kepala Subdinas Peluru Kendali (Rudal)",
-  },
 ];
 
-// POST /api/auth/login - Autentikasi berdasarkan Akun Jabatan & Password NRP
+// POST /api/auth/login - Autentikasi akun tunggal utama
 app.post("/api/auth/login", (req, res) => {
   const { username, password } = req.body || {};
   if (!username || !password) {
-    return res.status(400).json({ success: false, error: "Username dan Password (NRP) wajib diisi." });
+    return res.status(400).json({ success: false, error: "Username dan Kata Sandi wajib diisi." });
   }
 
-  const cleanUser = String(username).trim().toLowerCase().replace(/[\s_\-.]/g, "");
+  const cleanUser = String(username).trim().toLowerCase();
   const cleanPass = String(password).trim();
 
-  const user = MILITARY_USERS.find((u) => {
-    const isUserMatch =
-      u.username.toLowerCase().replace(/[\s_\-.]/g, "") === cleanUser ||
-      u.nrp === cleanUser ||
-      u.aliases.some((a) => a.toLowerCase().replace(/[\s_\-.]/g, "") === cleanUser);
-    const isPassMatch = u.nrp === cleanPass;
-    return isUserMatch && isPassMatch;
-  });
+  const user = MILITARY_USERS.find(
+    (u) => u.username.toLowerCase() === cleanUser && u.nrp === cleanPass
+  );
 
   if (!user) {
     return res.status(401).json({
       success: false,
-      error: "Kombinasi Akun Jabatan dan Sandi (NRP) tidak cocok. Pastikan Password berupa 6 digit NRP yang sesuai.",
+      error: "Username atau Kata Sandi tidak cocok.",
     });
   }
 

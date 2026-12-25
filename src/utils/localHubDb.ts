@@ -7,6 +7,86 @@ import {
   normalizePersonnelRecord,
   type PersonnelSourceMeta,
 } from "./personnelNormalizer";
+import {
+  clearActiveSessionCryptoPassphrase,
+  encryptJsonWithAesGcm,
+  decryptJsonWithAesGcm,
+  getActiveSessionCryptoPassphrase,
+  isAesGcmEnvelope,
+  type AesGcmEnvelope,
+} from "./localCrypto";
+
+const ENCRYPTED_SNAPSHOT_META_KEY = "encrypted_snapshot_v1";
+
+interface DecryptedLocalSnapshot {
+  personnel: LocalPersonnelRecord[];
+  kaporlap: LocalKaporlapRecord[];
+  regulations: LocalRegulationDoc[];
+  auditLog: LocalAuditEntry[];
+}
+
+async function readEncryptedSnapshotFromDb(db: IDBDatabase): Promise<AesGcmEnvelope | null> {
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction("meta", "readonly");
+      const req = tx.objectStore("meta").get(ENCRYPTED_SNAPSHOT_META_KEY);
+      req.onsuccess = () => {
+        const res = req.result;
+        resolve(isAesGcmEnvelope(res) ? res : null);
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function writeEncryptedSnapshotToDb(
+  db: IDBDatabase,
+  snapshot: DecryptedLocalSnapshot,
+  passphrase: string
+): Promise<boolean> {
+  try {
+    const envelope = await encryptJsonWithAesGcm(snapshot, passphrase);
+    const tx = db.transaction(["personnel", "kaporlap", "regulations", "audit_log", "meta"], "readwrite");
+    tx.objectStore("meta").put(envelope, ENCRYPTED_SNAPSHOT_META_KEY);
+    // Hapus salinan plaintext di object store agar memori lokal HP benar-benar terenkripsi
+    tx.objectStore("personnel").clear();
+    tx.objectStore("kaporlap").clear();
+    tx.objectStore("regulations").clear();
+    tx.objectStore("audit_log").clear();
+    await txDone(tx);
+    return true;
+  } catch (err) {
+    console.warn("[LocalHubDB] Gagal mengenkripsi snapshot lokal:", err);
+    return false;
+  }
+}
+
+async function readCurrentDecryptedSnapshot(db: IDBDatabase): Promise<DecryptedLocalSnapshot> {
+  const passphrase = getActiveSessionCryptoPassphrase();
+  const envelope = await readEncryptedSnapshotFromDb(db);
+  if (envelope && passphrase) {
+    try {
+      const decoded = await decryptJsonWithAesGcm<Partial<DecryptedLocalSnapshot>>(envelope, passphrase);
+      return {
+        personnel: Array.isArray(decoded.personnel) ? decoded.personnel : [],
+        kaporlap: Array.isArray(decoded.kaporlap) ? decoded.kaporlap : [],
+        regulations: Array.isArray(decoded.regulations) ? decoded.regulations : [],
+        auditLog: Array.isArray(decoded.auditLog) ? decoded.auditLog : [],
+      };
+    } catch {
+      // Fallback kosong jika kunci tidak cocok
+    }
+  }
+  const [personnel, kaporlap, regulations, auditLog] = await Promise.all([
+    readAllFromStore<LocalPersonnelRecord>(db, "personnel"),
+    readAllFromStore<LocalKaporlapRecord>(db, "kaporlap"),
+    readAllFromStore<LocalRegulationDoc>(db, "regulations"),
+    readAllFromStore<LocalAuditEntry>(db, "audit_log"),
+  ]);
+  return { personnel, kaporlap, regulations, auditLog };
+}
 
 export type PersonnelCategory = "perwira" | "bintara" | "tamtama";
 export type RegulationType =
@@ -257,34 +337,16 @@ export async function saveSnapshotToLocalDB(params: {
       req.onsuccess = () => resolve((req.result as LocalHubMeta) || null);
       req.onerror = () => resolve(null);
     });
-    const tx = db.transaction(["personnel", "kaporlap", "regulations", "audit_log", "meta"], "readwrite");
-    const pStore = tx.objectStore("personnel");
-    const kStore = tx.objectStore("kaporlap");
-    const rStore = tx.objectStore("regulations");
-    const aStore = tx.objectStore("audit_log");
-    const mStore = tx.objectStore("meta");
-
-    pStore.clear();
-    for (const p of params.personnel) {
-      if (p?.NRP) pStore.put({ ...p, NRP: String(p.NRP).trim() });
-    }
-
-    kStore.clear();
-    for (const k of params.kaporlap) {
-      if (k?.nrp) kStore.put({ ...k, nrp: String(k.nrp).trim() });
-    }
-
-    rStore.clear();
-    for (const r of params.regulations) {
-      if (r?.id && !isLegacyOrSeedRegulation(r)) rStore.put(r);
-    }
-
-    if (Array.isArray(params.auditLog)) {
-      aStore.clear();
-      for (const a of params.auditLog.slice(0, 200)) {
-        if (a?.id) aStore.put(a);
-      }
-    }
+    const activePass = getActiveSessionCryptoPassphrase();
+    const prevSnapshot = activePass ? await readCurrentDecryptedSnapshot(db) : null;
+    const nextSnapshot: DecryptedLocalSnapshot = {
+      personnel: params.personnel.map((p) => ({ ...p, NRP: String(p.NRP || "").trim() })).filter((p) => p.NRP),
+      kaporlap: params.kaporlap.map((k) => ({ ...k, nrp: String(k.nrp || "").trim() })).filter((k) => k.nrp),
+      regulations: params.regulations.filter((r) => r?.id && !isLegacyOrSeedRegulation(r)),
+      auditLog: Array.isArray(params.auditLog)
+        ? params.auditLog.slice(0, 200).filter((a) => a?.id)
+        : prevSnapshot?.auditLog || [],
+    };
 
     const effectiveUploadedAt = params.uploadedAt || prevMeta?.uploadedAt || params.syncedAt;
     const meta: LocalHubMeta = {
@@ -300,13 +362,37 @@ export async function saveSnapshotToLocalDB(params: {
       lastUpdatedBy: params.lastUpdatedBy || "Pos Pusat",
       totalPersonnel: params.personnel.length,
     };
-    mStore.put(meta, "hub_meta");
-    await txDone(tx);
+
+    if (activePass) {
+      await writeEncryptedSnapshotToDb(db, nextSnapshot, activePass);
+      const metaTx = db.transaction("meta", "readwrite");
+      metaTx.objectStore("meta").put(meta, "hub_meta");
+      await txDone(metaTx);
+    } else {
+      const tx = db.transaction(["personnel", "kaporlap", "regulations", "audit_log", "meta"], "readwrite");
+      const pStore = tx.objectStore("personnel");
+      const kStore = tx.objectStore("kaporlap");
+      const rStore = tx.objectStore("regulations");
+      const aStore = tx.objectStore("audit_log");
+      const mStore = tx.objectStore("meta");
+      pStore.clear();
+      for (const p of nextSnapshot.personnel) pStore.put(p);
+      kStore.clear();
+      for (const k of nextSnapshot.kaporlap) kStore.put(k);
+      rStore.clear();
+      for (const r of nextSnapshot.regulations) rStore.put(r);
+      if (Array.isArray(params.auditLog)) {
+        aStore.clear();
+        for (const a of nextSnapshot.auditLog) aStore.put(a);
+      }
+      mStore.put(meta, "hub_meta");
+      await txDone(tx);
+    }
   } catch (err) {
     console.warn("[LocalHubDB] Gagal menyimpan snapshot ke IndexedDB:", err);
   }
 
-  // Simpan metadata ringan di localStorage sebagai fallback cepat
+  // Simpan hanya metadata ringan (tanpa data personel/kaporlap plaintext) di localStorage
   try {
     const effectiveUploadedAt = params.uploadedAt || prevMeta?.uploadedAt || params.syncedAt;
     localStorage.setItem(
@@ -325,7 +411,7 @@ export async function saveSnapshotToLocalDB(params: {
         totalPersonnel: params.personnel.length,
       })
     );
-    localStorage.setItem("diskomlekau_kaporlap_records", JSON.stringify(params.kaporlap));
+    localStorage.removeItem("diskomlekau_kaporlap_records");
   } catch {
     // abaikan jika kuota localStorage penuh
   }
@@ -446,20 +532,63 @@ export async function loadLocalHubState(): Promise<{
 }> {
   try {
     const db = await openDB();
-    const [personnel, kaporlap, regulations, auditLog, outbox] = await Promise.all([
-      readAllFromStore<LocalPersonnelRecord>(db, "personnel"),
-      readAllFromStore<LocalKaporlapRecord>(db, "kaporlap"),
-      readAllFromStore<LocalRegulationDoc>(db, "regulations"),
-      readAllFromStore<LocalAuditEntry>(db, "audit_log"),
+    const activePass = getActiveSessionCryptoPassphrase();
+    const [outbox, encryptedEnvelope, meta] = await Promise.all([
       readAllFromStore<OutboxMutation>(db, "outbox"),
+      readEncryptedSnapshotFromDb(db),
+      new Promise<LocalHubMeta | null>((resolve) => {
+        const tx = db.transaction("meta", "readonly");
+        const req = tx.objectStore("meta").get("hub_meta");
+        req.onsuccess = () => resolve((req.result as LocalHubMeta) || null);
+        req.onerror = () => resolve(null);
+      }),
     ]);
 
-    const meta = await new Promise<LocalHubMeta | null>((resolve) => {
-      const tx = db.transaction("meta", "readonly");
-      const req = tx.objectStore("meta").get("hub_meta");
-      req.onsuccess = () => resolve((req.result as LocalHubMeta) || null);
-      req.onerror = () => resolve(null);
-    });
+    let personnel: LocalPersonnelRecord[] = [];
+    let kaporlap: LocalKaporlapRecord[] = [];
+    let regulations: LocalRegulationDoc[] = [];
+    let auditLog: LocalAuditEntry[] = [];
+
+    if (encryptedEnvelope) {
+      if (activePass) {
+        try {
+          const decoded = await decryptJsonWithAesGcm<Partial<DecryptedLocalSnapshot>>(
+            encryptedEnvelope,
+            activePass
+          );
+          personnel = Array.isArray(decoded.personnel) ? decoded.personnel : [];
+          kaporlap = Array.isArray(decoded.kaporlap) ? decoded.kaporlap : [];
+          regulations = Array.isArray(decoded.regulations) ? decoded.regulations : [];
+          auditLog = Array.isArray(decoded.auditLog) ? decoded.auditLog : [];
+        } catch (err) {
+          console.warn("[LocalHubDB] Gagal mendekripsi cache lokal:", err);
+        }
+      }
+    } else {
+      // Baca cache legacy plaintext lalu migrasikan otomatis ke AES-GCM jika kunci sesi tersedia
+      const [legP, legK, legR, legA] = await Promise.all([
+        readAllFromStore<LocalPersonnelRecord>(db, "personnel"),
+        readAllFromStore<LocalKaporlapRecord>(db, "kaporlap"),
+        readAllFromStore<LocalRegulationDoc>(db, "regulations"),
+        readAllFromStore<LocalAuditEntry>(db, "audit_log"),
+      ]);
+      personnel = legP;
+      kaporlap = legK;
+      regulations = legR;
+      auditLog = legA;
+      if (activePass && (legP.length > 0 || legK.length > 0 || legR.length > 0 || legA.length > 0)) {
+        await writeEncryptedSnapshotToDb(
+          db,
+          { personnel: legP, kaporlap: legK, regulations: legR, auditLog: legA },
+          activePass
+        );
+        try {
+          localStorage.removeItem("diskomlekau_kaporlap_records");
+        } catch {
+          // ignore
+        }
+      }
+    }
 
     auditLog.sort((a, b) => String(b.timestamp || "").localeCompare(String(a.timestamp || "")));
     const cleanRegulations = regulations
@@ -471,7 +600,7 @@ export async function loadLocalHubState(): Promise<{
       );
 
     const normalizedPersonnel = normalizePersonnelList(personnel, {
-      sourceLabel: "IndexedDB Lokal",
+      sourceLabel: "IndexedDB Terenkripsi AES-GCM",
     }) as LocalPersonnelRecord[];
 
     return {
@@ -502,9 +631,18 @@ export async function loadLocalHubState(): Promise<{
 }
 
 export async function saveLocalPersonnel(records: LocalPersonnelRecord[]): Promise<void> {
-  const normalized = normalizePersonnelList(records);
+  const normalized = normalizePersonnelList(records) as LocalPersonnelRecord[];
   try {
     const db = await openDB();
+    const activePass = getActiveSessionCryptoPassphrase();
+    if (activePass) {
+      const current = await readCurrentDecryptedSnapshot(db);
+      current.personnel = normalized
+        .map((p) => ({ ...p, NRP: String(p.NRP || "").trim() }))
+        .filter((p) => p.NRP);
+      await writeEncryptedSnapshotToDb(db, current, activePass);
+      return;
+    }
     const tx = db.transaction("personnel", "readwrite");
     const store = tx.objectStore("personnel");
     store.clear();
@@ -531,6 +669,13 @@ export async function appendLocalAuditEntry(
   };
   try {
     const db = await openDB();
+    const activePass = getActiveSessionCryptoPassphrase();
+    if (activePass) {
+      const current = await readCurrentDecryptedSnapshot(db);
+      current.auditLog = [fullEntry, ...current.auditLog.filter((a) => a.id !== fullEntry.id)].slice(0, 200);
+      await writeEncryptedSnapshotToDb(db, current, activePass);
+      return fullEntry;
+    }
     const tx = db.transaction("audit_log", "readwrite");
     tx.objectStore("audit_log").put(fullEntry);
     await txDone(tx);
@@ -543,6 +688,16 @@ export async function appendLocalAuditEntry(
 export async function saveLocalKaporlap(records: LocalKaporlapRecord[]): Promise<void> {
   try {
     const db = await openDB();
+    const activePass = getActiveSessionCryptoPassphrase();
+    if (activePass) {
+      const current = await readCurrentDecryptedSnapshot(db);
+      current.kaporlap = records
+        .map((k) => ({ ...k, nrp: String(k.nrp || "").trim() }))
+        .filter((k) => k.nrp);
+      await writeEncryptedSnapshotToDb(db, current, activePass);
+      localStorage.removeItem("diskomlekau_kaporlap_records");
+      return;
+    }
     const tx = db.transaction("kaporlap", "readwrite");
     const store = tx.objectStore("kaporlap");
     store.clear();
@@ -553,21 +708,24 @@ export async function saveLocalKaporlap(records: LocalKaporlapRecord[]): Promise
   } catch {
     // ignore
   }
-  try {
-    localStorage.setItem("diskomlekau_kaporlap_records", JSON.stringify(records));
-  } catch {
-    // ignore
-  }
 }
 
 export async function saveLocalRegulations(records: LocalRegulationDoc[]): Promise<void> {
   try {
     const db = await openDB();
+    const clean = records.filter((r) => r?.id && !isLegacyOrSeedRegulation(r));
+    const activePass = getActiveSessionCryptoPassphrase();
+    if (activePass) {
+      const current = await readCurrentDecryptedSnapshot(db);
+      current.regulations = clean;
+      await writeEncryptedSnapshotToDb(db, current, activePass);
+      return;
+    }
     const tx = db.transaction("regulations", "readwrite");
     const store = tx.objectStore("regulations");
     store.clear();
-    for (const r of records) {
-      if (r?.id && !isLegacyOrSeedRegulation(r)) store.put(r);
+    for (const r of clean) {
+      store.put(r);
     }
     await txDone(tx);
   } catch {
@@ -578,6 +736,13 @@ export async function saveLocalRegulations(records: LocalRegulationDoc[]): Promi
 export async function clearLocalRegulationsDB(): Promise<void> {
   try {
     const db = await openDB();
+    const activePass = getActiveSessionCryptoPassphrase();
+    if (activePass) {
+      const current = await readCurrentDecryptedSnapshot(db);
+      current.regulations = [];
+      await writeEncryptedSnapshotToDb(db, current, activePass);
+      return;
+    }
     const tx = db.transaction("regulations", "readwrite");
     tx.objectStore("regulations").clear();
     await txDone(tx);
@@ -655,14 +820,14 @@ export async function purgeAllLocalCollectionsData(): Promise<void> {
     console.warn("Gagal membersihkan IndexedDB:", err);
   }
 
-  // Bersihkan data cache di localStorage (pertahankan tema, font scale, Google Drive Folder ID, URL Apps Script, dan info login)
+  // Bersihkan seluruh kunci RAM & data cache di localStorage + reset sesi login
+  clearActiveSessionCryptoPassphrase();
   try {
     const PRESERVED_KEYS = new Set([
       "diskomlekau_theme",
       "diskomlekau_font_scale",
       "diskomlekau_drive_folder_id_v1",
       "diskomlekau_apps_script_url_v1",
-      "diskomlekau_auth_user",
     ]);
 
     const toRemove: string[] = [];
@@ -946,17 +1111,37 @@ export async function parsePersonnelUploadFile(
   }) as LocalPersonnelRecord[];
 }
 
-export function downloadBackupJson(pkg: BackupPackageV1) {
-  const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: "application/json;charset=utf-8" });
+export async function downloadBackupJson(
+  pkg: BackupPackageV1,
+  passphraseOverride?: string
+): Promise<{ filename: string; encrypted: boolean }> {
+  const passphrase = (
+    passphraseOverride ??
+    getActiveSessionCryptoPassphrase() ??
+    ""
+  ).trim();
+  if (!passphrase) {
+    throw new Error("Masukkan NRP (6 digit) atau passphrase untuk mengenkripsi Paket JSON.");
+  }
+
+  const envelope = await encryptJsonWithAesGcm(pkg, passphrase);
+  const blob = new Blob([JSON.stringify(envelope, null, 2)], {
+    type: "application/json;charset=utf-8",
+  });
   const url = URL.createObjectURL(blob);
   const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
+  const filename = `backup-diskomlekau-aesgcm-${stamp}.json`;
   const a = document.createElement("a");
   a.href = url;
-  a.download = `backup-diskomlekau-${stamp}.json`;
+  a.download = filename;
+  a.style.display = "none";
   document.body.appendChild(a);
   a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => {
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, 1500);
+  return { filename, encrypted: true };
 }
 
 export function formatIndonesianTimestamp(iso?: string): string {

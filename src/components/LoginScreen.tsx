@@ -1,6 +1,6 @@
 import React, { useState } from "react";
-import { MILITARY_USERS, UserProfile, authenticateUser } from "../data/users";
-import { LogoElektronika } from "./LogoElektronika";
+import { UserProfile, authenticateUser } from "../data/users";
+import { setActiveSessionCryptoPassphrase } from "../utils/localCrypto";
 import { scrollInputIntoView } from "../utils/scrollIntoView";
 import {
   Shield,
@@ -12,87 +12,79 @@ import {
   AlertTriangle,
   ArrowRight,
   ShieldCheck,
-  Radio,
-  Cpu,
-  Server,
-  Zap,
+  Clock,
 } from "lucide-react";
 
 interface LoginScreenProps {
-  onLoginSuccess: (user: UserProfile) => void;
+  onLoginSuccess: (user: UserProfile, passphrase: string) => void;
+  lockNotice?: string | null;
 }
 
-export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
+export default function LoginScreen({ onLoginSuccess, lockNotice }: LoginScreenProps) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
+  const finalizeLogin = (user: UserProfile, enteredPassword: string) => {
+    const keyPass = enteredPassword.trim() || user.nrp;
+    // Simpan passphrase kunci AES-GCM HANYA di RAM (tidak pernah ke localStorage)
+    setActiveSessionCryptoPassphrase(keyPass);
+    try {
+      localStorage.setItem("diskomlekau_auth_user", JSON.stringify(user));
+    } catch {
+      // ignore
+    }
+    onLoginSuccess(user, keyPass);
+  };
+
   const handleLogin = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setError(null);
 
-    if (!username.trim() || !password.trim()) {
-      setError("Mohon masukkan Akun Jabatan dan Password (NRP).");
+    const cleanUser = username.trim();
+    const cleanPass = password.trim();
+
+    if (!cleanUser || !cleanPass) {
+      setError("Mohon masukkan Username dan Kata Sandi.");
       return;
     }
 
     setIsLoading(true);
 
     try {
-      // 1. Try server verification first
+      // 1. Verifikasi server terlebih dahulu
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: username.trim(), password: password.trim() }),
+        body: JSON.stringify({ username: cleanUser, password: cleanPass }),
       });
 
       const json = await res.json();
       if (res.ok && json.success && json.user) {
-        localStorage.setItem("diskomlekau_auth_user", JSON.stringify(json.user));
-        onLoginSuccess(json.user);
+        finalizeLogin(json.user, cleanPass);
         return;
       }
 
-      // 2. Client-side fallback authentication
-      const localUser = authenticateUser(username, password);
+      // 2. Fallback autentikasi offline lokal
+      const localUser = authenticateUser(cleanUser, cleanPass);
       if (localUser) {
-        localStorage.setItem("diskomlekau_auth_user", JSON.stringify(localUser));
-        onLoginSuccess(localUser);
+        finalizeLogin(localUser, cleanPass);
         return;
       }
 
-      setError(json.error || "Akun Jabatan atau Password (NRP) tidak cocok. Pastikan NRP 6-digit sesuai.");
+      setError(json.error || "Username atau Kata Sandi tidak cocok.");
     } catch {
-      // Offline / fallback verification
-      const localUser = authenticateUser(username, password);
+      // Offline / tanpa server backend
+      const localUser = authenticateUser(cleanUser, cleanPass);
       if (localUser) {
-        localStorage.setItem("diskomlekau_auth_user", JSON.stringify(localUser));
-        onLoginSuccess(localUser);
+        finalizeLogin(localUser, cleanPass);
       } else {
-        setError("Kombinasi Akun Jabatan dan Sandi (NRP) tidak cocok.");
+        setError("Username atau Kata Sandi tidak cocok.");
       }
     } finally {
       setIsLoading(false);
-    }
-  };
-
-  const handleSelectUser = (u: UserProfile, autoSubmit = false) => {
-    setUsername(u.username);
-    setError(null);
-
-    if (autoSubmit) {
-      setPassword(u.nrp);
-      setIsLoading(true);
-      setTimeout(() => {
-        localStorage.setItem("diskomlekau_auth_user", JSON.stringify(u));
-        onLoginSuccess(u);
-      }, 250);
-    } else {
-      setPassword("");
-      const passEl = document.getElementById("input-login-password");
-      if (passEl) passEl.focus();
     }
   };
 
@@ -114,7 +106,7 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
                   TNI ANGKATAN UDARA · SWA BHUWANA PAKSA
                 </div>
                 <h1 className="text-[15px] sm:text-lg font-extrabold text-[var(--theme-text-primary)] leading-tight truncate">
-                  Dinas Komunikasi dan Elektronika
+                  SIP Korps Elektronika (Lek) TNI AU
                 </h1>
               </div>
 
@@ -132,213 +124,149 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            <div className="hidden sm:flex items-center gap-1.5 text-[14px] text-[var(--theme-text-secondary)]">
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              <span>Akses Dinas</span>
-            </div>
+          <div className="hidden sm:flex items-center gap-1.5 text-[13.5px] font-semibold text-[var(--theme-text-secondary)] shrink-0">
+            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            <span>Akses Terenkripsi AES-256</span>
           </div>
         </div>
       </header>
 
-      {/* Main Container */}
-      <main className="relative z-10 flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 flex flex-col justify-center">
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-6 lg:gap-10 items-start">
-          {/* Left Column: Login Card */}
-          <div className="md:col-span-5 flex flex-col justify-center">
-            <div className="bg-zinc-900 border border-zinc-800 rounded-2xl shadow-2xl p-5 sm:p-7">
-              <div className="pb-4 border-b border-zinc-800">
-                <h2 className="text-xl sm:text-2xl font-extrabold text-white flex items-center gap-2.5">
-                  <Lock className="w-6 h-6 text-sky-400" />
-                  <span>Masuk Sistem Personel</span>
-                </h2>
-                <p className="text-[15px] text-zinc-300 mt-1.5 leading-snug">
-                  Gunakan Akun Jabatan &amp; Kata Sandi NRP yang terdaftar.
-                </p>
-              </div>
-
-              {error && (
-                <div className="mt-4 p-4 bg-red-950/60 border border-red-700/70 rounded-xl text-red-100 text-[15px] flex items-start gap-2.5">
-                  <AlertTriangle className="w-5 h-5 text-red-300 shrink-0 mt-0.5" />
-                  <div className="flex-1">
-                    <strong>Akses Ditolak:</strong> {error}
-                  </div>
-                </div>
-              )}
-
-              <form onSubmit={handleLogin} className="mt-5 space-y-5">
-                <div>
-                  <label htmlFor="input-login-username" className="block text-[16px] font-bold text-white mb-2">
-                    Akun Jabatan / Username
-                  </label>
-                  <div className="relative">
-                    <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-zinc-400">
-                      <User className="w-5 h-5" />
-                    </div>
-                    <input
-                      id="input-login-username"
-                      type="text"
-                      enterKeyHint="next"
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      value={username}
-                      onFocus={(e) => scrollInputIntoView(e.currentTarget)}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="Contoh: kadiskomlekau"
-                      className="w-full min-h-[56px] pl-12 pr-4 bg-zinc-950 border-2 border-zinc-700 focus:border-sky-400 rounded-xl text-[18px] text-white placeholder-zinc-400 font-medium"
-                      required
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor="input-login-password" className="block text-[16px] font-bold text-white mb-2">
-                    Kata Sandi (NRP 6 Digit)
-                  </label>
-                  <div className="relative">
-                    <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-zinc-400">
-                      <KeyRound className="w-5 h-5" />
-                    </div>
-                    <input
-                      id="input-login-password"
-                      type={showPassword ? "text" : "password"}
-                      inputMode="numeric"
-                      pattern="[0-9]*"
-                      enterKeyHint="done"
-                      value={password}
-                      onFocus={(e) => scrollInputIntoView(e.currentTarget)}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Masukkan 6 digit NRP"
-                      className="w-full min-h-[56px] pl-12 pr-14 bg-zinc-950 border-2 border-zinc-700 focus:border-sky-400 rounded-xl text-[18px] text-white placeholder-zinc-400 font-mono tabular-nums"
-                      required
-                    />
-                    <button
-                      type="button"
-                      id="btn-toggle-password-visibility"
-                      onClick={() => setShowPassword(!showPassword)}
-                      aria-label={showPassword ? "Sembunyikan sandi" : "Tampilkan sandi"}
-                      className="absolute inset-y-0 right-0 min-w-[52px] flex items-center justify-center text-zinc-300 hover:text-white cursor-pointer"
-                    >
-                      {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-                    </button>
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  id="btn-submit-login"
-                  disabled={isLoading}
-                  className="w-full min-h-[56px] px-5 btn-level-1 text-[17px] font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                >
-                  {isLoading ? (
-                    <div className="flex items-center gap-2 text-white">
-                      <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      <span>Memverifikasi...</span>
-                    </div>
-                  ) : (
-                    <>
-                      <span>Masuk ke Dashboard</span>
-                      <ArrowRight className="w-5 h-5 text-blue-200" />
-                    </>
-                  )}
-                </button>
-              </form>
-
-              <div className="mt-5 pt-4 border-t border-zinc-800 text-[14px] text-zinc-300 flex items-center gap-2.5">
-                <Shield className="w-5 h-5 text-sky-400 shrink-0" />
-                <span>Otorisasi internal Diskomlekau TNI AU.</span>
-              </div>
+      {/* Main Centered Single-Account Login Card */}
+      <main className="relative z-10 flex-1 max-w-lg w-full mx-auto px-4 sm:px-6 py-8 sm:py-12 flex flex-col justify-center">
+        <div className="bg-[var(--theme-card-bg)] border border-[var(--theme-card-border)] rounded-2xl shadow-2xl p-6 sm:p-8 space-y-5">
+          <div className="pb-4 border-b border-[var(--theme-card-border)] text-center space-y-2">
+            <div className="w-14 h-14 mx-auto rounded-2xl border border-[var(--theme-accent-border)]/60 bg-[var(--theme-accent-soft)] flex items-center justify-center">
+              <Lock className="w-7 h-7 text-[var(--theme-accent-soft-text)]" />
             </div>
+            <h2 className="text-xl sm:text-2xl font-extrabold text-[var(--theme-text-primary)]">
+              Masuk Sistem Personel
+            </h2>
+            <p className="text-[14px] text-[var(--theme-text-muted)] leading-snug">
+              Gunakan akun resmi tunggal untuk membuka data terenkripsi lokal (AES-GCM).
+            </p>
           </div>
 
-          {/* Right Column: 6 Registered Military Accounts Roster */}
-          <div className="md:col-span-7 flex flex-col justify-center space-y-4">
+          {lockNotice && (
+            <div
+              role="status"
+              className="p-3.5 bg-amber-950/45 border border-amber-500/45 rounded-xl text-amber-100 text-[13.5px] flex items-start gap-2.5"
+            >
+              <Clock className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+              <span>{lockNotice}</span>
+            </div>
+          )}
+
+          {error && (
+            <div
+              role="alert"
+              className="p-3.5 bg-red-950/60 border border-red-700/70 rounded-xl text-red-100 text-[14px] flex items-start gap-2.5"
+            >
+              <AlertTriangle className="w-5 h-5 text-red-300 shrink-0 mt-0.5" />
+              <div className="flex-1">
+                <strong>Akses Ditolak:</strong> {error}
+              </div>
+            </div>
+          )}
+
+          <form onSubmit={handleLogin} className="space-y-4">
             <div>
-              <h3 className="text-xl sm:text-2xl font-extrabold text-white">
-                6 Akun Pejabat Resmi
-              </h3>
-              <p className="text-[15px] text-zinc-300 mt-1">
-                Ketuk pejabat untuk mengisi akun otomatis pada formulir masuk.
-              </p>
+              <label
+                htmlFor="input-login-username"
+                className="block text-[14.5px] font-bold text-[var(--theme-text-primary)] mb-1.5"
+              >
+                Username
+              </label>
+              <div className="relative">
+                <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-[var(--theme-text-muted)]">
+                  <User className="w-5 h-5" />
+                </div>
+                <input
+                  id="input-login-username"
+                  type="text"
+                  autoComplete="username"
+                  enterKeyHint="next"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  value={username}
+                  onFocus={(e) => scrollInputIntoView(e.currentTarget)}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="Masukkan username"
+                  className="w-full min-h-[54px] pl-12 pr-4 bg-[var(--theme-inset-bg)] border-2 border-[var(--theme-card-border)] focus:border-[var(--theme-accent-border)] rounded-xl text-[17px] text-[var(--theme-text-primary)] placeholder:text-[var(--theme-text-muted)] font-medium focus:outline-none"
+                  required
+                />
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              {MILITARY_USERS.map((user) => {
-                const isAvionik = user.spesialisasi === "Avionik";
-                const isRadar = user.spesialisasi === "Radar";
-
-                const textColor = isAvionik
-                  ? "text-sky-300"
-                  : isRadar
-                  ? "text-amber-300"
-                  : "text-emerald-300";
-
-                const IconComponent = isAvionik ? Cpu : isRadar ? Radio : Server;
-
-                return (
-                  <div
-                    key={user.id}
-                    className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 flex flex-col justify-between gap-3 shadow-lg"
-                  >
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2 text-[14px] font-semibold">
-                        <span className="text-zinc-300 font-mono tabular-nums">
-                          {user.no}. {user.jabatan}
-                        </span>
-                        <span className={`flex items-center gap-1 shrink-0 ${textColor}`}>
-                          <IconComponent className="w-4 h-4" />
-                          {user.spesialisasi}
-                        </span>
-                      </div>
-
-                      <div className="text-[17px] font-extrabold text-white leading-snug">
-                        {user.pangkatNama}
-                      </div>
-
-                      <div className="text-[14px] font-mono text-zinc-300 tabular-nums">
-                        Akun: <span className="text-sky-300 font-semibold">{user.username}</span>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2.5 pt-3 border-t border-zinc-800">
-                      <button
-                        type="button"
-                        id={`btn-select-user-${user.id}`}
-                        onClick={() => handleSelectUser(user, false)}
-                        className="min-h-[52px] px-3 btn-level-3-inactive text-[15px] font-bold cursor-pointer"
-                      >
-                        Pilih Akun
-                      </button>
-                      <button
-                        type="button"
-                        id={`btn-login-instant-${user.id}`}
-                        onClick={() => handleSelectUser(user, true)}
-                        className="min-h-[52px] px-3 btn-level-2-active text-[15px] font-bold cursor-pointer flex items-center justify-center gap-1.5"
-                      >
-                        <span>Masuk</span>
-                        <ArrowRight className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+            <div>
+              <label
+                htmlFor="input-login-password"
+                className="block text-[14.5px] font-bold text-[var(--theme-text-primary)] mb-1.5"
+              >
+                Kata Sandi
+              </label>
+              <div className="relative">
+                <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-[var(--theme-text-muted)]">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <input
+                  id="input-login-password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
+                  inputMode="numeric"
+                  enterKeyHint="done"
+                  value={password}
+                  onFocus={(e) => scrollInputIntoView(e.currentTarget)}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Masukkan kata sandi"
+                  className="w-full min-h-[54px] pl-12 pr-14 bg-[var(--theme-inset-bg)] border-2 border-[var(--theme-card-border)] focus:border-[var(--theme-accent-border)] rounded-xl text-[17px] text-[var(--theme-text-primary)] placeholder:text-[var(--theme-text-muted)] font-mono tabular-nums focus:outline-none"
+                  required
+                />
+                <button
+                  type="button"
+                  id="btn-toggle-password-visibility"
+                  onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? "Sembunyikan sandi" : "Tampilkan sandi"}
+                  className="absolute inset-y-0 right-0 min-w-[52px] flex items-center justify-center text-[var(--theme-text-secondary)] hover:text-[var(--theme-text-primary)] cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                </button>
+              </div>
             </div>
 
-            <div className="p-4 bg-zinc-900 border border-zinc-800 rounded-xl text-[15px] text-zinc-200 flex items-start gap-2.5">
-              <Zap className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-              <span>
-                <strong>Panduan:</strong> Masukkan Akun Jabatan (contoh: <code className="text-sky-300 font-mono">kadiskomlekau</code>) dan Kata Sandi berupa 6 digit NRP pejabat.
-              </span>
-            </div>
+            <button
+              type="submit"
+              id="btn-submit-login"
+              disabled={isLoading}
+              className="w-full min-h-[54px] px-5 btn-level-1 text-[16px] font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              {isLoading ? (
+                <div className="flex items-center gap-2">
+                  <div className="w-5 h-5 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                  <span>Memverifikasi...</span>
+                </div>
+              ) : (
+                <>
+                  <span>Masuk ke Sistem</span>
+                  <ArrowRight className="w-5 h-5" />
+                </>
+              )}
+            </button>
+          </form>
+
+          <div className="pt-4 border-t border-[var(--theme-card-border)] text-[12.5px] text-[var(--theme-text-muted)] flex items-start gap-2.5">
+            <Shield className="w-4 h-4 text-[var(--theme-accent-soft-text)] shrink-0 mt-0.5" />
+            <span>
+              Kunci dekripsi lokal hanya disimpan sementara di memori (RAM) dan otomatis terkunci setelah 10 menit tanpa aktivitas.
+            </span>
           </div>
         </div>
       </main>
 
       {/* Footer */}
-      <footer className="relative z-10 border-t border-zinc-800 bg-zinc-950 py-5 text-center text-[14px] text-zinc-400">
+      <footer className="relative z-10 border-t border-[var(--theme-card-border)] theme-header py-4 text-center text-[13px] text-[var(--theme-text-secondary)]">
         <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
           <span>&copy; {new Date().getFullYear()} Diskomlekau · Korps Elektronika TNI AU</span>
-          <span className="text-zinc-400">Dokumen Internal Terbatas</span>
+          <span className="opacity-80">Dokumen Internal Terbatas</span>
         </div>
       </footer>
     </div>

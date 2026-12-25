@@ -39,6 +39,12 @@ import {
   COLLECTIONS,
 } from "../utils/googleDriveVault";
 import SmartAutoUploadPanel, { type SmartBatchCommitPayload } from "./SmartAutoUploadPanel";
+import {
+  decryptJsonWithAesGcm,
+  getActiveSessionCryptoPassphrase,
+  isAesGcmEnvelope,
+  type AesGcmEnvelope,
+} from "../utils/localCrypto";
 
 interface UpdateSumberDataModalProps {
   isOpen: boolean;
@@ -110,6 +116,12 @@ export default function UpdateSumberDataModal({
   const [vaultDriveFolderId, setVaultDriveFolderId] = useState(getStoredDriveFolderId());
   const [decryptFile, setDecryptFile] = useState<File | null>(null);
   const [decryptPassphrase, setDecryptPassphrase] = useState("");
+  const [backupExportPassphrase, setBackupExportPassphrase] = useState(
+    () => getActiveSessionCryptoPassphrase() || ""
+  );
+  const [pendingEncryptedBackup, setPendingEncryptedBackup] =
+    useState<AesGcmEnvelope | null>(null);
+  const [restorePassphrase, setRestorePassphrase] = useState("");
 
   const handleEncryptAndSaveVault = async () => {
     if (!isUnlocked) {
@@ -347,14 +359,47 @@ export default function UpdateSumberDataModal({
     }
   };
 
+  const handleExportEncryptedBackup = async () => {
+    setResultMsg(null);
+    setParseError(null);
+    const pass = (backupExportPassphrase || getActiveSessionCryptoPassphrase() || "").trim();
+    if (!pass) {
+      setParseError("Masukkan NRP (6 digit) atau passphrase untuk mengenkripsi Paket JSON.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await downloadBackupJson(onBuildBackup(), pass);
+      setResultMsg({
+        ok: true,
+        text: `Paket JSON terenkripsi (AES-GCM 256-bit) berhasil diunduh: ${res.filename}. Simpan NRP/passphrase untuk membuka file ini.`,
+      });
+    } catch (err) {
+      setParseError(formatSyncError(err, "Gagal mengenkripsi Paket JSON."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     setResultMsg(null);
     setParseError(null);
+    setPendingEncryptedBackup(null);
+    setRestorePkg(null);
+    setRestorePassphrase("");
     if (!file) return;
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
+
+      // Paket JSON terenkripsi (PBKDF2 + AES-GCM 256-bit)
+      if (isAesGcmEnvelope(parsed)) {
+        setRestoreFileName(file.name);
+        setPendingEncryptedBackup(parsed);
+        return;
+      }
+
       if (!parsed || (!Array.isArray(parsed.personnel) && !Array.isArray(parsed.regulations))) {
         throw new Error("Format file backup JSON tidak dikenali.");
       }
@@ -370,7 +415,53 @@ export default function UpdateSumberDataModal({
       });
     } catch (err) {
       setRestorePkg(null);
+      setPendingEncryptedBackup(null);
       setParseError(formatSyncError(err, "File backup JSON tidak valid."));
+    }
+  };
+
+  const handleDecryptBackupPackage = async () => {
+    if (!pendingEncryptedBackup) return;
+    setParseError(null);
+    setResultMsg(null);
+    const pass = restorePassphrase.trim();
+    if (!pass) {
+      setParseError("Masukkan NRP (6 digit) atau passphrase untuk mendekripsi Paket JSON.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const decoded = await decryptJsonWithAesGcm<Partial<BackupPackageV1>>(
+        pendingEncryptedBackup,
+        pass
+      );
+      if (!decoded || (!Array.isArray(decoded.personnel) && !Array.isArray(decoded.regulations))) {
+        throw new Error("Isi Paket JSON hasil dekripsi tidak sesuai format.");
+      }
+      setRestorePkg({
+        format: "diskomlekau_backup_v1",
+        exportedAt: decoded.exportedAt || new Date().toISOString(),
+        revision: Number(decoded.revision || 1),
+        personnel: Array.isArray(decoded.personnel) ? decoded.personnel : [],
+        kaporlap: Array.isArray(decoded.kaporlap) ? decoded.kaporlap : [],
+        regulations: Array.isArray(decoded.regulations) ? decoded.regulations : [],
+        auditLog: Array.isArray(decoded.auditLog) ? decoded.auditLog : [],
+      });
+      setPendingEncryptedBackup(null);
+      setRestorePassphrase("");
+      setResultMsg({
+        ok: true,
+        text: "Paket JSON berhasil didekripsi. Silakan tinjau lalu klik Terapkan Restore Backup.",
+      });
+    } catch (err) {
+      setParseError(
+        formatSyncError(
+          err,
+          "NRP / passphrase salah atau Paket JSON tidak dapat didekripsi."
+        )
+      );
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -842,7 +933,7 @@ export default function UpdateSumberDataModal({
                         ? "Menerapkan Update..."
                         : isUnlocked
                           ? `Terapkan Update (${parsedRows.length} Baris)`
-                          : "Terapkan Terkunci (Mode Baca)"}
+                          : "Terkunci (Masuk Administrator)"}
                     </span>
                   </button>
                 </div>
@@ -1079,34 +1170,56 @@ export default function UpdateSumberDataModal({
                   ? "Menyimpan..."
                   : isUnlocked
                     ? "Simpan Data Personel"
-                    : "Simpan Terkunci (Mode Baca)"}
+                    : "Terkunci (Masuk Administrator)"}
               </button>
             </form>
           ) : (
             <div className="space-y-5">
-              {/* Export Backup */}
+              {/* Export Backup Terenkripsi AES-GCM */}
               <div className="rounded-xl border border-zinc-700 bg-zinc-950 p-4 space-y-3">
-                <h3 className="text-[17px] font-extrabold text-white">Backup Data (JSON)</h3>
-                <p className="text-[15px] text-zinc-300 leading-relaxed">
-                  Unduh seluruh paket data lokal saat ini — mencakup{" "}
+                <h3 className="text-[17px] font-extrabold text-white flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
+                  <span>Ekspor Paket JSON Terenkripsi (AES-GCM 256-bit)</span>
+                </h3>
+                <p className="text-[14.5px] text-zinc-300 leading-relaxed">
+                  Unduh paket cadangan terenkripsi (<code className="text-sky-300">salt</code>,{" "}
+                  <code className="text-sky-300">iv</code>,{" "}
+                  <code className="text-sky-300">ciphertext</code>) berisi{" "}
                   <strong className="text-white">{currentPersonnel.length} personel</strong>,{" "}
-                  <strong className="text-white">{currentKaporlap.length} catatan Kaporlap</strong>, dan seluruh dokumen{" "}
-                  <strong className="text-white">Regulasi</strong> — untuk cadangan atau dipindahkan ke HP/tablet lain.
+                  <strong className="text-white">{currentKaporlap.length} catatan Kaporlap</strong>, dan{" "}
+                  <strong className="text-white">Regulasi</strong>.
                 </p>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="input-backup-export-passphrase"
+                    className="block text-[13px] font-bold text-zinc-200"
+                  >
+                    NRP (6 Digit) / Passphrase Enkripsi
+                  </label>
+                  <input
+                    id="input-backup-export-passphrase"
+                    type="password"
+                    value={backupExportPassphrase}
+                    onChange={(e) => setBackupExportPassphrase(e.target.value)}
+                    placeholder="Kosongkan untuk pakai NRP sesi aktif"
+                    className="w-full min-h-[46px] px-3.5 rounded-xl border border-zinc-600 bg-zinc-900 text-[15px] text-white placeholder:text-zinc-400 focus:outline-none focus:border-sky-400"
+                  />
+                </div>
                 <button
                   id="btn-download-backup-json"
                   type="button"
-                  onClick={() => downloadBackupJson(onBuildBackup())}
-                  className="min-h-[54px] w-full sm:w-auto px-6 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-[16px] font-bold flex items-center justify-center gap-2 cursor-pointer"
+                  disabled={busy}
+                  onClick={() => void handleExportEncryptedBackup()}
+                  className="min-h-[54px] w-full sm:w-auto px-6 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-[16px] font-bold flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Download className="w-5 h-5" />
-                  <span>Unduh Backup Data (JSON)</span>
+                  <span>{busy ? "Mengenkripsi..." : "Unduh Paket JSON Terenkripsi"}</span>
                 </button>
               </div>
 
-              {/* Restore Backup */}
+              {/* Restore Backup Terenkripsi */}
               <div className="rounded-xl border border-zinc-700 bg-zinc-950 p-4 space-y-3">
-                <h3 className="text-[17px] font-extrabold text-white">Restore Backup (JSON)</h3>
+                <h3 className="text-[17px] font-extrabold text-white">Impor / Restore Paket JSON</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -1140,6 +1253,42 @@ export default function UpdateSumberDataModal({
                   className="block w-full rounded-xl border-2 border-dashed border-zinc-600 bg-zinc-900 p-4 text-[15px] text-zinc-200 file:mr-4 file:min-h-[44px] file:rounded-lg file:border-0 file:bg-zinc-700 file:px-4 file:py-2 file:text-[15px] file:font-bold file:text-white cursor-pointer"
                 />
 
+                {pendingEncryptedBackup && (
+                  <div className="rounded-xl border border-amber-500/45 bg-zinc-900 p-4 space-y-3 text-[14.5px]">
+                    <div className="font-extrabold text-amber-200 flex items-center gap-2">
+                      <Lock className="w-4 h-4 shrink-0" />
+                      <span>Paket JSON Terenkripsi: {restoreFileName}</span>
+                    </div>
+                    <p className="text-zinc-300 text-[13.5px]">
+                      Masukkan NRP (6 digit) atau passphrase yang digunakan saat mengekspor file ini untuk mendekripsi.
+                    </p>
+                    <input
+                      id="input-restore-decrypt-passphrase"
+                      type="password"
+                      value={restorePassphrase}
+                      onChange={(e) => setRestorePassphrase(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void handleDecryptBackupPackage();
+                        }
+                      }}
+                      placeholder="Masukkan NRP (6 digit) / passphrase"
+                      className="w-full min-h-[48px] px-3.5 rounded-xl border border-zinc-600 bg-zinc-950 text-[16px] text-white placeholder:text-zinc-400 focus:outline-none focus:border-amber-400"
+                    />
+                    <button
+                      id="btn-decrypt-backup-json"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDecryptBackupPackage()}
+                      className="w-full min-h-[50px] rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Unlock className="w-5 h-5" />
+                      <span>{busy ? "Mendekripsi..." : "Dekripsi & Muat Paket JSON"}</span>
+                    </button>
+                  </div>
+                )}
+
                 {restorePkg && (
                   <div className="rounded-xl border border-sky-500/40 bg-zinc-900 p-4 space-y-3 text-[15px]">
                     <div className="font-bold text-white">Siap Dipulihkan: {restoreFileName}</div>
@@ -1159,7 +1308,7 @@ export default function UpdateSumberDataModal({
                           ? "Memulihkan..."
                           : isUnlocked
                             ? "Terapkan Restore Backup"
-                            : "Restore Terkunci (Mode Baca)"}
+                            : "Terkunci (Masuk Administrator)"}
                       </span>
                     </button>
                   </div>
