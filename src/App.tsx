@@ -88,6 +88,7 @@ import {
   Info,
   AlertTriangle,
   FileText,
+  Target,
 } from "lucide-react";
 import BaganValidasiOrganisasi from "./components/BaganValidasiOrganisasi";
 import PejabatPatiTable from "./components/PejabatPatiTable";
@@ -95,6 +96,7 @@ import DriveReaderModal from "./components/DriveReaderModal";
 import SmartAnalyzerPanel from "./components/SmartAnalyzerPanel";
 import SettingsDrawer, { SettingsTab } from "./components/SettingsDrawer";
 import OrganisasiSatradView from "./components/OrganisasiSatradView";
+import PemenuhanSatuanBaruView from "./components/PemenuhanSatuanBaruView";
 import { classifySubKorps } from "./utils/personnelNormalizer";
 import { purgeAllLocalCollectionsData } from "./utils/localHubDb";
 import {
@@ -207,7 +209,13 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [activeTab, setActiveTab] = useState<
-    "eksisting" | "analisis" | "organisasi" | "pejabat_pati" | "kaporlap" | "regulasi"
+    | "eksisting"
+    | "analisis"
+    | "organisasi"
+    | "pemenuhan_satuan_baru"
+    | "pejabat_pati"
+    | "kaporlap"
+    | "regulasi"
   >("eksisting");
   const [analisisSubTab, setAnalisisSubTab] = useState<"statistik" | "cerdas">("statistik");
   const [orgInitialSubView, setOrgInitialSubView] = useState<"satrad" | "satuan_baru">("satrad");
@@ -1961,6 +1969,12 @@ export default function App() {
                 htmlId: "tab-organisasi-satrad",
               },
               {
+                id: "pemenuhan_satuan_baru",
+                label: "Pemenuhan Satuan Baru",
+                icon: <Target className="w-4 h-4 shrink-0 text-amber-400" />,
+                htmlId: "tab-pemenuhan-satuan-baru",
+              },
+              {
                 id: "pejabat_pati",
                 label: "Pejabat PATI",
                 icon: <Star className="w-4 h-4 shrink-0 text-amber-400" />,
@@ -2211,6 +2225,8 @@ export default function App() {
             onSaveKaporlap={handleSaveKaporlap}
             onDeleteKaporlap={handleDeleteKaporlap}
           />
+        ) : activeTab === "pemenuhan_satuan_baru" ? (
+          <PemenuhanSatuanBaruView />
         ) : (
           <RegulasiPanel regulations={regulations} />
         )}
