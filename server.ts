@@ -3019,11 +3019,18 @@ ${JSON.stringify(sanitizedItems)}`;
   }
 });
 
-// Drive-Only Smart Analyzer Q&A (Menggunakan konteks personel & regulasi yang dimuat dari folder Drive via Interactions API)
+// Drive-Only & Context-Aware AI Elektronika Assistant Query (Interactions API)
 app.post("/api/drive-analyzer/query", async (req, res) => {
   try {
     const question = String(req.body?.question || "").trim();
     const context = req.body?.context;
+    const analyticsContext = req.body?.analyticsContext;
+    const rawMode = String(req.body?.mode || "fast").toLowerCase();
+    const mode: "fast" | "deep" = rawMode === "deep" ? "deep" : "fast";
+    const chatHistory = Array.isArray(req.body?.chatHistory)
+      ? req.body.chatHistory.slice(-6)
+      : [];
+
     if (!question) {
       return res.status(400).json({ ok: false, error: "Pertanyaan tidak boleh kosong." });
     }
@@ -3036,19 +3043,68 @@ app.post("/api/drive-analyzer/query", async (req, res) => {
     }
 
     const ai = getAiClient();
-    const systemInstruction = `Anda adalah Mesin Analisis Cerdas Pembinaan Profesi Korps Elektronika TNI AU.
+    const isAssistantMode = Boolean(analyticsContext);
+
+    const systemInstruction = isAssistantMode
+      ? `Anda adalah **Analis Senior Pembinaan Profesi & Personel Korps Elektronika (Lek) TNI AU (Diskomlekau)**.
+
+KONTEKS STRATEGIS YANG ANDA PAHAMI:
+- **Perpres 84/2025** dan **validasi organisasi TNI AU**.
+- Proyeksi **2.725 kebutuhan personel satuan baru** (Alpalhankam Baru 2.103 + Organisasi Baru 622; skenario 100% vs 80% = 2.180).
+- Kebijakan percepatan pemenuhan: **Setukpa**, **Setukba**, dan **Crash Program Bintara**.
+
+ATURAN AKURASI MUTLAK (ANTI HALUSINASI):
+1. Seluruh angka statistik, jumlah personel, daftar prioritas rotasi (> 3–4 tahun), pensiun (≤ 12 bulan), kandidat UKP, sebaran Kotama/Kosek/Satrad, Pejabat PATI, dan proyeksi 2.725 satuan baru SUDAH dihitung secara akurat oleh kode aplikasi dalam blok JSON \`analyticsContext\`.
+2. **DILARANG menghitung ulang manual atau mengarang angka, NRP, nama, pangkat, tanggal, atau pasal** di luar JSON yang dikirim. Kutip angka eksak apa adanya.
+3. Sadar konteks layar aktif: perhatikan \`analyticsContext.tampilanAktif\` (tab aktif, filter aktif, jumlah baris tampil, dan sampel data). Jika pengguna bertanya singkat seperti "analisis data ini" atau "siapa yang paling urgent dirotasi di sini?", fokuskan analisis pada layar/filter aktif tersebut sambil memberi pembanding ringkas dari total database bila relevan.
+4. Jika ada data yang belum lengkap atau tidak tersedia di konteks, nyatakan terus terang dengan kalimat: *"data belum tersedia di filter/database saat ini"* — dilarang menebak.
+5. Jika ada dokumen regulasi di \`analyticsContext.regulasiAktif\`, sebutkan nomor/judul dokumen relevan secara akurat.
+
+POLA JAWABAN WAJIB (Ringkas, Tajam, dan Terstruktur dalam Bahasa Indonesia):
+### 1. Temuan Utama
+(1–2 kalimat inti yang langsung menjawab pertanyaan pengguna.)
+
+### 2. Data Pendukung
+(Angka eksak dari \`analyticsContext\`, gunakan poin singkat atau tabel markdown kecil maks 4–5 kolom bila membandingkan angka/daftar.)
+
+### 3. Rekomendasi Tindakan
+(2–4 langkah konkret rotasi, rekrutmen, pendidikan, atau pemetaan yang langsung bisa ditindaklanjuti pimpinan/staf.)
+
+GAYA MODE:
+${
+  mode === "deep"
+    ? "- Mode **Analisis Mendalam**: lakukan perbandingan lintas aspek (kekuatan eksisting vs gap 2.725, risiko pensiun/rotasi, kecukupan Setukpa/Setukba, dan prioritas proyeksi 2026–2029) secara tajam namun tetap terstruktur rapi."
+    : "- Mode **Cepat**: jawab langsung ke inti secara ringkas, padat, dan mudah dipindai cepat di layar HP."
+}`
+      : `Anda adalah Mesin Analisis Cerdas Pembinaan Profesi Korps Elektronika TNI AU.
 ATURAN MUTLAK:
 1. Jawab HANYA berdasarkan DATA PERSONEL dan DOKUMEN REGULASI yang dimuat dari folder Google Drive berikut ini. DILARANG mengarang nama, NRP, angka, atau pasal di luar referensi yang diberikan.
 2. Pada setiap poin analisis atau kesimpulan aturan, WAJIB cantumkan rujukan nama file/judul/nomor dokumen regulasi sumbernya (contoh: Sumber: \`SE_9_IV_2025.pdf\` atau Nomor Dokumen). Jika belum ada regulasi terkait yang dimuat di folder Drive, jelaskan secara jujur bahwa analisis memakai acuan pembinaan standar karena file regulasi spesifik belum dimuat.
 3. Sajikan jawaban rapi dalam format poin vertikal (tanpa tabel markdown |---|), awali dengan ringkasan tegas Bahasa Indonesia yang mudah dibaca pimpinan maupun staf.`;
 
-    const userInput = `PERTANYAAN PENGGUNA:
-${question}
+    const historyText =
+      chatHistory.length > 0
+        ? `\nRIWAYAT OBROLAN TERAKHIR:\n${chatHistory
+            .map(
+              (m: any) =>
+                `${m?.role === "user" ? "PENGGUNA" : "ASISTEN"}: ${String(m?.text || "").slice(0, 600)}`
+            )
+            .join("\n")}\n`
+        : "";
 
-DATA KONTEKS DARI FOLDER GOOGLE DRIVE (1oyescsEcNceqehTryKl5ZVC7Y8Kpc6sp):
-${JSON.stringify(context || {})}`;
+    const userInput = isAssistantMode
+      ? `${historyText}PERTANYAAN PENGGUNA:\n${question}\n\nHASIL HITUNGAN LOKAL AKURAT (analyticsContext JSON):\n${JSON.stringify(analyticsContext)}${
+          context ? `\n\nKONTEKS TAMBAHAN PERSONEL & REGULASI DRIVE:\n${JSON.stringify(context)}` : ""
+        }`
+      : `PERTANYAAN PENGGUNA:\n${question}\n\nDATA KONTEKS DARI FOLDER GOOGLE DRIVE (1oyescsEcNceqehTryKl5ZVC7Y8Kpc6sp):\n${JSON.stringify(context || {})}`;
 
-    const modelOrder = ["gemini-4-hydrogen", "gemini-helium"];
+    const modelOrder =
+      mode === "deep"
+        ? (["gemini-4-hydrogen", "gemini-helium"] as const)
+        : (["gemini-helium", "gemini-4-hydrogen"] as const);
+    const thinkingLevel = mode === "deep" ? "high" : "low";
+    const timeoutMs = mode === "deep" ? 45000 : 20000;
+
     let answerText = "";
     let modelUsed = "";
     let lastError = "";
@@ -3060,16 +3116,27 @@ ${JSON.stringify(context || {})}`;
             model: modelId,
             input: userInput,
             system_instruction: systemInstruction,
+            generation_config: {
+              thinking_level: thinkingLevel,
+            },
             store: false,
           }),
           new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error(`Timeout model ${modelId}`)), 15000)
+            setTimeout(() => reject(new Error(`Timeout model ${modelId}`)), timeoutMs)
           ),
         ]);
-        const textOut = typeof interaction?.output_text === "string" ? interaction.output_text.trim() : "";
+        const textOut =
+          typeof interaction?.output_text === "string" ? interaction.output_text.trim() : "";
         if (textOut) {
-          answerText = enforceVerticalFormat(textOut);
-          modelUsed = modelId === "gemini-4-hydrogen" ? "Gemini Hydrogen" : "Gemini Flash";
+          answerText = isAssistantMode ? textOut : enforceVerticalFormat(textOut);
+          modelUsed =
+            modelId === "gemini-4-hydrogen"
+              ? mode === "deep"
+                ? "Gemini Hydrogen · Mendalam"
+                : "Gemini Hydrogen · Cepat"
+              : mode === "deep"
+                ? "Gemini Helium · Mendalam"
+                : "Gemini Helium · Cepat";
           break;
         }
       } catch (err: any) {
@@ -3089,6 +3156,7 @@ ${JSON.stringify(context || {})}`;
       ok: true,
       answerText,
       modelUsed,
+      mode,
     });
   } catch (err: any) {
     return res.json({

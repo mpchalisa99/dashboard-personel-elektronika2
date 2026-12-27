@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import DashboardStats from "./components/DashboardStats";
-import PersonnelTable from "./components/PersonnelTable";
+import PersonnelTable, { type PersonnelViewSnapshot } from "./components/PersonnelTable";
 import {
   SearchMode,
   SyncConnectionStatus,
@@ -107,6 +107,7 @@ import {
 } from "./utils/localCrypto";
 import { useIdleAutoLock, DEFAULT_IDLE_TIMEOUT_MS } from "./hooks/useIdleAutoLock";
 import { exportPersonelElektronikaPptx } from "./utils/exportPersonelPptx";
+import type { ActiveScreenContext } from "./utils/aiAnalyticsEngine";
 import {
   COLLECTIONS,
   encryptWithCryptoJsAes256CbcAsync,
@@ -262,6 +263,8 @@ export default function App() {
     "smart" | "data" | "regulasi" | null
   >(null);
   const [searchScrollNonce, setSearchScrollNonce] = useState<number>(0);
+  const [personnelViewSnapshot, setPersonnelViewSnapshot] =
+    useState<PersonnelViewSnapshot | null>(null);
 
   const revisionRef = useRef<number>(0);
   revisionRef.current = hubRevision;
@@ -1871,6 +1874,90 @@ export default function App() {
     window.print();
   }, []);
 
+  const activeScreenContext: ActiveScreenContext = useMemo(() => {
+    const TAB_LABEL_MAP: Record<typeof activeTab, string> = {
+      eksisting: "Personel",
+      analisis:
+        analisisSubTab === "cerdas"
+          ? "Analisis & Statistik (Analisis Cerdas)"
+          : "Analisis & Statistik",
+      organisasi: "Organisasi & Satrad",
+      pemenuhan_satuan_baru: "Pemenuhan Satuan Baru",
+      pejabat_pati: "Pejabat PATI",
+      kaporlap: "Kaporlap",
+      regulasi: "Regulasi",
+    };
+
+    if (activeTab === "eksisting" && personnelViewSnapshot) {
+      return {
+        tabId: activeTab,
+        tabLabel: TAB_LABEL_MAP[activeTab],
+        filterAktif: personnelViewSnapshot.filterAktif,
+        jumlahBarisTampil: personnelViewSnapshot.jumlahBarisTampil,
+        sampelBarisTampil: personnelViewSnapshot.sampelBarisTampil,
+      };
+    }
+
+    const extraFilters: Record<string, string | string[] | boolean> = {};
+    if (selectedSatrad) extraFilters["Satrad"] = selectedSatrad;
+    if (selectedKotamaFilter) extraFilters["Kotama"] = selectedKotamaFilter;
+    if (selectedKosekUnitFilter) extraFilters["Kosek"] = selectedKosekUnitFilter;
+    if (globalSearchQuery.trim()) extraFilters["Pencarian"] = globalSearchQuery.trim();
+
+    if (activeTab === "pemenuhan_satuan_baru") {
+      return {
+        tabId: activeTab,
+        tabLabel: TAB_LABEL_MAP[activeTab],
+        filterAktif: { Sumber: "Binproflek (Diskomlekau)" },
+        jumlahBarisTampil: 41,
+        sampelBarisTampil: [],
+        catatanLayar:
+          "Pengguna sedang melihat menu Pemenuhan Personel Satuan Baru (2.725 kebutuhan: Alpalhankam 2.103 + Organisasi 622; 16 baris Alpalhan Baru + 25 unit Radar GCI; skenario 100% vs 80%; proyeksi 2026–2029).",
+      };
+    }
+
+    if (activeTab === "regulasi") {
+      return {
+        tabId: activeTab,
+        tabLabel: TAB_LABEL_MAP[activeTab],
+        filterAktif: extraFilters,
+        jumlahBarisTampil: regulations.length,
+        sampelBarisTampil: [],
+        catatanLayar: `Pengguna sedang melihat ${regulations.length} dokumen regulasi aktif.`,
+      };
+    }
+
+    if (activeTab === "kaporlap") {
+      return {
+        tabId: activeTab,
+        tabLabel: TAB_LABEL_MAP[activeTab],
+        filterAktif: extraFilters,
+        jumlahBarisTampil: kaporlapList.length,
+        sampelBarisTampil: [],
+        catatanLayar: `Pengguna sedang melihat ${kaporlapList.length} catatan Kaporlap.`,
+      };
+    }
+
+    return {
+      tabId: activeTab,
+      tabLabel: TAB_LABEL_MAP[activeTab],
+      filterAktif: extraFilters,
+      jumlahBarisTampil: data.length,
+      sampelBarisTampil: (personnelViewSnapshot?.sampelBarisTampil || []).slice(0, 12),
+    };
+  }, [
+    activeTab,
+    analisisSubTab,
+    personnelViewSnapshot,
+    selectedSatrad,
+    selectedKotamaFilter,
+    selectedKosekUnitFilter,
+    globalSearchQuery,
+    regulations.length,
+    kaporlapList.length,
+    data.length,
+  ]);
+
   if (!currentUser) {
     return (
       <LoginScreen
@@ -2228,6 +2315,7 @@ export default function App() {
               hideSearchBar={false}
               resultsScrollNonce={searchScrollNonce}
               isAdminUnlocked={kasubdis.isUnlocked}
+              onViewSnapshotChange={setPersonnelViewSnapshot}
             />
           </div>
         ) : activeTab === "analisis" ? (
@@ -2439,6 +2527,7 @@ export default function App() {
         personnel={data as Personnel[]}
         kaporlapList={kaporlapList}
         regulations={regulations}
+        activeScreenContext={activeScreenContext}
       />
 
       <UpdateHubChooserModal

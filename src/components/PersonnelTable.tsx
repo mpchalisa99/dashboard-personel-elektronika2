@@ -85,6 +85,22 @@ import {
   type PersonnelAnomalySummary,
 } from "../utils/anomalyDetector";
 
+export interface PersonnelViewSnapshot {
+  filterAktif: Record<string, string | string[] | boolean>;
+  jumlahBarisTampil: number;
+  sampelBarisTampil: Array<{
+    nrp: string;
+    nama: string;
+    pangkat: string;
+    subKorps: string;
+    jabatan: string;
+    kotama: string;
+    satuan: string;
+    lamaJabatanTahun: number;
+    tglPensiun?: string;
+  }>;
+}
+
 interface PersonnelTableProps {
   data: Personnel[];
   kaporlapList?: LocalKaporlapRecord[];
@@ -103,6 +119,7 @@ interface PersonnelTableProps {
   hideSearchBar?: boolean;
   resultsScrollNonce?: number;
   isAdminUnlocked?: boolean;
+  onViewSnapshotChange?: (snapshot: PersonnelViewSnapshot) => void;
 }
 
 type FilterType = 
@@ -155,6 +172,7 @@ export default function PersonnelTable({
   hideSearchBar = false,
   resultsScrollNonce = 0,
   isAdminUnlocked = false,
+  onViewSnapshotChange,
 }: PersonnelTableProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchInputMode, setSearchInputMode] = useState<"nama" | "nrp">("nama");
@@ -1154,6 +1172,69 @@ export default function PersonnelTable({
   }, [sortedData, currentPage, itemsPerPage]);
 
   const totalPages = Math.ceil(sortedData.length / itemsPerPage) || 1;
+
+  // Laporkan snapshot filter & sampel baris aktif ke AI Elektronika Assistant (Context-Aware)
+  useEffect(() => {
+    if (!onViewSnapshotChange) return;
+    const filterAktif: Record<string, string | string[] | boolean> = {};
+    if (activeFilter !== "Semua") filterAktif["Filter Cepat"] = activeFilter.replace(/_/g, " ");
+    if (golonganFilter !== "Semua") filterAktif["Golongan"] = golonganFilter;
+    if (profesiFilter !== "Semua") filterAktif["Sub-Korps"] = profesiFilter;
+    if (pangkatFilter.length > 0) filterAktif["Pangkat"] = pangkatFilter;
+    if (kotamaFilter.length > 0) filterAktif["Kotama"] = kotamaFilter;
+    if (kotasFilter.length > 0) filterAktif["Kotas"] = kotasFilter;
+    if (satuanFilter.length > 0) filterAktif["Satuan"] = satuanFilter;
+    if (pendidikanFilter.length > 0) filterAktif["Pendidikan"] = pendidikanFilter;
+    if (sumberMasukFilter !== "Semua") filterAktif["Sumber Masuk"] = sumberMasukFilter;
+    if (tahunLulusFilter !== "Semua") filterAktif["Tahun Lulus"] = tahunLulusFilter;
+    if (selectedKosekUnit) filterAktif["Kosek"] = selectedKosekUnit;
+    if (filterLulusanSeskoTNI) filterAktif["Lulusan Sesko TNI"] = true;
+    if (filterLulusanLemhannas) filterAktif["Lulusan Lemhannas"] = true;
+    if (effectiveSearchQuery.trim()) {
+      filterAktif[effectiveSearchMode === "nrp" ? "Cari NRP" : "Pencarian"] =
+        effectiveSearchQuery.trim();
+    }
+
+    const sampleSource = paginatedData.length > 0 ? paginatedData : sortedData;
+    const sampelBarisTampil = sampleSource.slice(0, 15).map((p) => ({
+      nrp: String(p.NRP || "-"),
+      nama: String(p.NAMA || "-"),
+      pangkat: String(p.PANGKAT || "-"),
+      subKorps: classifySubKorps(p),
+      jabatan: String(p.JABATAN || "-"),
+      kotama: String(p.KOTAMA || "-"),
+      satuan: String(p.SATUAN || "-"),
+      lamaJabatanTahun: Number(
+        calculateMasaJabatan(p.TMT_JABATAN, p.TMT_PANGKAT).toFixed(1)
+      ),
+      tglPensiun: p.TGL_PENSIUN || undefined,
+    }));
+
+    onViewSnapshotChange({
+      filterAktif,
+      jumlahBarisTampil: sortedData.length,
+      sampelBarisTampil,
+    });
+  }, [
+    onViewSnapshotChange,
+    activeFilter,
+    golonganFilter,
+    profesiFilter,
+    pangkatFilter,
+    kotamaFilter,
+    kotasFilter,
+    satuanFilter,
+    pendidikanFilter,
+    sumberMasukFilter,
+    tahunLulusFilter,
+    selectedKosekUnit,
+    filterLulusanSeskoTNI,
+    filterLulusanLemhannas,
+    effectiveSearchQuery,
+    effectiveSearchMode,
+    paginatedData,
+    sortedData,
+  ]);
 
   // 5. Handle CSV download
   const handleCSVDownload = () => {
