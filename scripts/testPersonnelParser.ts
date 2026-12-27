@@ -6,12 +6,17 @@ import {
   normalizeDikumti,
   normalizeRankAndStrata,
   normalizeSumberMasuk,
+  mergeNormalizedPersonnel,
   parseDateDetailed,
   parseFlexibleDate,
   getSafeBirthAge,
 } from "../src/utils/personnelNormalizer";
 import { detectPersonnelAnomalies } from "../src/utils/anomalyDetector";
-import { inferSemanticColumnMappings, applySemanticRowMapping } from "../src/utils/semanticColumnProfiler";
+import {
+  detectPersonnelSchema,
+  inferSemanticColumnMappings,
+  applySemanticRowMapping,
+} from "../src/utils/semanticColumnProfiler";
 import { extractAutonomousRegulationDate, resolveActiveRegulationsFromDrive } from "../src/utils/regulationResolver";
 import { calculateBUPAndPensionDate } from "../src/utils/pensionRules";
 
@@ -249,7 +254,151 @@ function run() {
   assertEq("Newer Roman-month regulation wins", resolvedRegs.activeRegulations[0].id, "reg-new");
   assertEq("Extracted BUP Bintara/Tamtama = 55", resolvedRegs.aggregatedRuleSet.parameters.bupAges?.bintaraTamtamaMax, 55);
 
-  console.log("\nALL DEFENSIVE & SELF-HEALING PARSER TESTS PASSED!");
+  // --- WIDE TABLE (52 COLS THROUGH AZ), STALE !ref, MERGED MULTI-ROW HEADER & EXTRA FIELDS ---
+  const wideHeaderTop = new Array(52).fill("");
+  const wideHeaderSub = new Array(52).fill("");
+  wideHeaderTop[0] = "ID Personel";
+  wideHeaderTop[1] = "NM";
+  wideHeaderTop[2] = "Pangkat/Korps";
+  wideHeaderTop[3] = "TMP/TGL LAHIR";
+  wideHeaderTop[4] = "TMT"; // merged across col 4 & 5
+  wideHeaderSub[4] = "PKT";
+  wideHeaderSub[5] = "JAB";
+  wideHeaderTop[6] = "Kecabangan";
+  wideHeaderTop[7] = "Gol";
+  wideHeaderTop[8] = "PENDIDIKAN"; // merged across col 8 & 9
+  wideHeaderSub[8] = "UMUM";
+  wideHeaderSub[9] = "MILITER";
+  wideHeaderTop[10] = "TMT BA";
+  wideHeaderTop[11] = "Sumber BA";
+  wideHeaderTop[12] = "Brewet";
+  for (let c = 13; c < 51; c++) {
+    wideHeaderTop[c] = `KOLOM_EKSTRA_${c + 1}`;
+  }
+  wideHeaderTop[51] = "CATATAN_KHUSUS_AZ";
+
+  const wideDataRow = new Array(52).fill("");
+  wideDataRow[0] = "539001";
+  wideDataRow[1] = "Prasetyo Wibowo";
+  wideDataRow[2] = "Serka";
+  wideDataRow[3] = "Solo 10/08/1988";
+  wideDataRow[4] = "01-04-2023";
+  wideDataRow[5] = "15-01-2024";
+  wideDataRow[6] = "Komunikasi";
+  wideDataRow[7] = "VI";
+  wideDataRow[8] = "S1 Teknik Elektro";
+  wideDataRow[9] = "Secaba, Sejurba";
+  wideDataRow[10] = "01-03-2009";
+  wideDataRow[11] = "Seba PK";
+  wideDataRow[12] = "Radar Operator";
+  for (let c = 13; c < 51; c++) {
+    wideDataRow[c] = `VAL_${c + 1}`;
+  }
+  wideDataRow[51] = "Kualifikasi Satrad Khusus AZ";
+
+  const wideSheet = XLSX.utils.aoa_to_sheet([
+    ["DATA MASTER BINTARA WIDE 52 KOLOM"],
+    wideHeaderTop,
+    wideHeaderSub,
+    wideDataRow,
+  ]);
+  // Simulasikan !ref terpotong (hanya A1:M4) dan sel merge horizontal/vertikal pada area header
+  wideSheet["!ref"] = "A1:M4";
+  wideSheet["!merges"] = [
+    { s: { r: 1, c: 0 }, e: { r: 2, c: 0 } }, // ID Personel vertical merge
+    { s: { r: 1, c: 4 }, e: { r: 1, c: 5 } }, // TMT horizontal merge
+    { s: { r: 1, c: 8 }, e: { r: 1, c: 9 } }, // PENDIDIKAN horizontal merge
+  ];
+
+  const wideParsed = parseExcelMatrixWithSubheaders(wideSheet);
+  assertEq("Wide table reads all 52 columns past truncated !ref", wideParsed.headers.length, 52);
+  assertEq("Last column header AZ preserved", wideParsed.headers[51], "CATATAN_KHUSUS_AZ");
+  assertEq("Merged TMT - PKT header combined", wideParsed.headers[4], "TMT - PKT");
+  assertEq("Merged TMT - JAB header combined", wideParsed.headers[5], "TMT - JAB");
+  assertEq("Merged PENDIDIKAN - UMUM header combined", wideParsed.headers[8], "PENDIDIKAN - UMUM");
+  assertEq("Merged PENDIDIKAN - MILITER header combined", wideParsed.headers[9], "PENDIDIKAN - MILITER");
+  assertEq("Vertically merged ID Personel not duplicated", wideParsed.headers[0], "ID Personel");
+
+  const wideSemantic = inferSemanticColumnMappings(wideParsed.headers, wideParsed.rows);
+  const wideMappedRow = applySemanticRowMapping(wideParsed.rows[0], wideSemantic.columnMappings);
+  const wideRec = normalizePersonnelRecord(wideMappedRow, { strictNrp: true })!;
+  assertEq("Synonym ID Personel -> NRP 539001", wideRec.NRP, "539001");
+  assertEq("Synonym NM -> NAMA", wideRec.NAMA, "Prasetyo Wibowo");
+  assertEq("Synonym Pangkat/Korps -> Serka", wideRec.PANGKAT, "Serka");
+  assertEq("Combined TMP/TGL LAHIR Solo 10/08/1988 -> TMP", wideRec.TMP_LAHIR, "Solo");
+  assertEq("Combined TMP/TGL LAHIR Solo 10/08/1988 -> ISO", wideRec.TGL_LAHIR, "1988-08-10");
+  assertEq("Merged TMT - PKT -> TMT_PANGKAT", wideRec.TMT_PANGKAT, "2023-04-01");
+  assertEq("Merged TMT - JAB -> TMT_JABATAN", wideRec.TMT_JABATAN, "2024-01-15");
+  assertEq("Synonym Kecabangan -> Komunikasi", wideRec.SUB_KORPS, "Komunikasi");
+  assertEq("Synonym Gol -> GOL_JAB", wideRec.GOL_JAB, "VI");
+  assertEq("Merged PENDIDIKAN - UMUM -> DIKUMTI S1", wideRec.DIKUMTI, "S1");
+  assertEq("Merged PENDIDIKAN - MILITER -> Secaba", wideRec.DIKMILTI?.includes("Secaba"), true);
+  assertEq("Synonym TMT BA -> TMT_PERTAMA", wideRec.TMT_PERTAMA, "2009-03-01");
+  assertEq("Synonym Sumber BA -> Semaba PK", wideRec.sumber_masuk, "Semaba PK");
+  assertEq("Synonym Brewet -> TRAINING", wideRec.TRAINING, "Radar Operator");
+  assertEq("Trailing col AZ preserved in extraFields", wideRec.extraFields?.CATATAN_KHUSUS_AZ, "Kualifikasi Satrad Khusus AZ");
+  assertEq("Trailing col AZ preserved in rawData", wideRec.rawData?.CATATAN_KHUSUS_AZ, "Kualifikasi Satrad Khusus AZ");
+  assertEq("Trailing col AZ preserved in untruncated rawSnapshot", wideRec._SOURCE_META?.rawSnapshot?.CATATAN_KHUSUS_AZ, "Kualifikasi Satrad Khusus AZ");
+
+  // Schema auto-detection Master BA/TA vs Master PA
+  assertEq(
+    "Schema detector identifies Master BA/TA",
+    detectPersonnelSchema(wideParsed.headers, wideParsed.rows, wideSemantic.columnMappings),
+    "Master BA/TA"
+  );
+  assertEq(
+    "Schema detector identifies Master PA",
+    detectPersonnelSchema(["NRP", "NAMA", "PANGKAT", "TMT PA", "SESKOAU"], [{ NRP: "521001", NAMA: "Andi", PANGKAT: "Kolonel" }]),
+    "Master PA"
+  );
+
+  // Non-destructive merge 1: sparse incoming merges new extraField without wiping richer existing record
+  const mergedFromSparse = mergeNormalizedPersonnel(wideRec, {
+    NRP: "539001",
+    NAMA: "Prasetyo Wibowo",
+    PANGKAT: "Serma",
+    TMP_LAHIR: "",
+    TGL_LAHIR: "",
+    CATATAN_TAMBAHAN_BARU: "Promosi 2026",
+  })!;
+  assertEq("Sparse merge keeps richer existing TGL_LAHIR", mergedFromSparse.TGL_LAHIR, "1988-08-10");
+  assertEq("Sparse merge keeps existing AZ extraField", mergedFromSparse.extraFields?.CATATAN_KHUSUS_AZ, "Kualifikasi Satrad Khusus AZ");
+  assertEq("Sparse merge adds new extraField", mergedFromSparse.extraFields?.CATATAN_TAMBAHAN_BARU, "Promosi 2026");
+
+  // Non-destructive merge 2: fuller incoming updates rank to Serma while empty TGL_LAHIR does NOT wipe existing
+  const mergedFromRicher = mergeNormalizedPersonnel(
+    { NRP: "539001", NAMA: "Prasetyo Wibowo", PANGKAT: "Serka", TGL_LAHIR: "1988-08-10", TMP_LAHIR: "Solo" },
+    {
+      NRP: "539001",
+      NAMA: "Prasetyo Wibowo",
+      PANGKAT: "Serma",
+      SUB_KORPS: "Komunikasi",
+      SATUAN: "Satrad 211",
+      KOTAMA: "Koopsud I",
+      JABATAN: "Operator Radar",
+      TGL_LAHIR: "",
+      TMP_LAHIR: "",
+    }
+  )!;
+  assertEq("Richer upsert updates rank to Serma", mergedFromRicher.PANGKAT, "Serma");
+  assertEq("Richer upsert keeps existing TGL_LAHIR when incoming empty", mergedFromRicher.TGL_LAHIR, "1988-08-10");
+  assertEq("Richer upsert keeps existing TMP_LAHIR when incoming empty", mergedFromRicher.TMP_LAHIR, "Solo");
+
+  // Self-healing TTL inside TGL_LAHIR column ("Jakarta, 10-081970")
+  const dirtyTglRec = normalizePersonnelRecord({
+    NRP: "518888",
+    NM: "Darmawan",
+    PKT: "Letkol",
+    "Tgl. Lahir": "Jakarta, 10-081970",
+    Strata: "PAMEN", // must NOT pollute DIKUMTI!
+  }, { strictNrp: true })!;
+  assertEq("Dirty TTL inside TGL_LAHIR -> TMP_LAHIR Jakarta", dirtyTglRec.TMP_LAHIR, "Jakarta");
+  assertEq("Dirty TTL inside TGL_LAHIR -> TGL_LAHIR 1970-08-10", dirtyTglRec.TGL_LAHIR, "1970-08-10");
+  assertEq("STRATA PAMEN does NOT pollute DIKUMTI", dirtyTglRec.DIKUMTI, "");
+  assertEq("Usia & BUP derived from healed TTL", getSafeBirthAge(dirtyTglRec.TGL_LAHIR).isValid, true);
+  assertEq("BUP date computed from healed TTL", Boolean(dirtyTglRec.TGL_PENSIUN), true);
+
+  console.log("\nALL DEFENSIVE, SELF-HEALING & WIDE-TABLE PARSER TESTS PASSED!");
 }
 
 run();

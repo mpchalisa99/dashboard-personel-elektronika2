@@ -100,6 +100,10 @@ export type RegulationStatus = "Berlaku" | "Revisi" | "Dicabut";
 
 export interface LocalPersonnelRecord extends Personnel {
   kategori?: PersonnelCategory;
+  TMT_PERTAMA?: string;
+  TRAINING?: string;
+  rawData?: Record<string, any>;
+  extraFields?: Record<string, any>;
   uploadedAt?: string;
   updatedAt?: string;
   updatedBy?: string;

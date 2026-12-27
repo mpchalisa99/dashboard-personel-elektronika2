@@ -3,7 +3,11 @@ import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { extractDocxText } from "./smartMultiFormatReader";
 import { parseExcelMatrixWithSubheaders } from "./excelMatrixParser";
-import { inferSemanticColumnMappings } from "./semanticColumnProfiler";
+import {
+  detectPersonnelSchema,
+  inferSemanticColumnMappings,
+  type DetectedPersonnelSchema,
+} from "./semanticColumnProfiler";
 import { extractAutonomousRegulationDate } from "./regulationResolver";
 import type {
   LocalKaporlapRecord,
@@ -35,6 +39,10 @@ export interface SmartUploadStageBatch {
   fileName: string;
   sheetName?: string;
   category: SmartUploadCategory;
+  detectedSchema?: DetectedPersonnelSchema;
+  totalDetectedColumns?: number;
+  extraColumnCount?: number;
+  mergedHeaderCells?: number;
   confidence: number; // 0..100
   mapperUsed: "Lokal Instan" | "Hybrid AI";
   detectedHeaders: string[];
@@ -68,6 +76,8 @@ interface RawParsedPart {
   kind: "tabular" | "text_doc" | "json_backup";
   headers: string[];
   rows: Record<string, any>[];
+  totalCols?: number;
+  mergedHeaderCells?: number;
   textSnippet?: string;
   attachmentName?: string;
   attachmentMime?: string;
@@ -146,10 +156,7 @@ function findHeaderRowIndex(matrix: any[][]): number {
   return bestIdx;
 }
 
-function sheetToSmartRows(sheet: XLSX.WorkSheet): {
-  headers: string[];
-  rows: Record<string, any>[];
-} {
+function sheetToSmartRows(sheet: XLSX.WorkSheet) {
   return parseExcelMatrixWithSubheaders(sheet);
 }
 
@@ -788,12 +795,25 @@ export function buildStageBatchFromPart(params: {
   let newCount = 0;
   let updatedCount = 0;
   let missingTtlCount = 0;
+  const extraKeySet = new Set<string>();
 
   for (const rec of deduped) {
     if (params.existingPersonnelMap.has(rec.NRP)) updatedCount++;
     else newCount++;
     if (!rec.TGL_LAHIR) missingTtlCount++;
+    if (rec.extraFields && typeof rec.extraFields === "object") {
+      for (const ek of Object.keys(rec.extraFields)) extraKeySet.add(ek);
+    }
   }
+
+  const detectedSchema = detectPersonnelSchema(
+    part.headers,
+    part.rows,
+    columnMappings,
+    part.sourceLabel
+  );
+  const totalDetectedColumns = part.totalCols || part.headers.length;
+  const extraColumnCount = extraKeySet.size;
 
   if (duplicateInBatchCount > 0) {
     warnings.push(`${duplicateInBatchCount} NRP ganda dalam berkas telah digabung (non-destructive coalesce).`);
@@ -811,6 +831,10 @@ export function buildStageBatchFromPart(params: {
     fileName: part.fileName,
     sheetName: part.sheetName,
     category,
+    detectedSchema,
+    totalDetectedColumns,
+    extraColumnCount,
+    mergedHeaderCells: part.mergedHeaderCells || 0,
     confidence,
     mapperUsed,
     detectedHeaders: part.headers,
@@ -1016,7 +1040,7 @@ async function parseSingleFileToParts(file: File): Promise<RawParsedPart[]> {
   for (const sheetName of workbook.SheetNames) {
     const sheet = workbook.Sheets[sheetName];
     if (!sheet) continue;
-    const { headers, rows } = sheetToSmartRows(sheet);
+    const { headers, rows, meta } = sheetToSmartRows(sheet);
     if (rows.length === 0) continue;
     parts.push({
       id: `part-${file.name}-${sheetName}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1026,6 +1050,8 @@ async function parseSingleFileToParts(file: File): Promise<RawParsedPart[]> {
       kind: "tabular",
       headers,
       rows,
+      totalCols: meta.totalCols,
+      mergedHeaderCells: meta.mergedHeaderCells,
     });
   }
   return parts;
@@ -1228,6 +1254,8 @@ export function reclassifyStageBatch(params: {
     kind: params.batch.rawRows.length > 0 ? "tabular" : "text_doc",
     headers: params.batch.detectedHeaders,
     rows: params.batch.rawRows,
+    totalCols: params.batch.totalDetectedColumns,
+    mergedHeaderCells: params.batch.mergedHeaderCells,
     textSnippet: prevCleanText,
     attachmentName: prevReg?.lampiranNama,
     attachmentMime: prevReg?.lampiranMime,

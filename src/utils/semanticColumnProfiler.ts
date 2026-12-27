@@ -18,15 +18,19 @@ export type CanonicalPersonnelField =
   | "TTL"
   | "TMT_PANGKAT"
   | "TMT_PERWIRA"
+  | "TMT_PERTAMA"
   | "TMT_JABATAN"
   | "SUMBER_PA"
   | "TAHUN_LULUS"
   | "DIKUMTI"
   | "DIKMILTI"
+  | "TRAINING"
   | "SEKKAU"
   | "SESKOAU"
   | "SESKO_TNI"
   | "LEMHANNAS";
+
+export type DetectedPersonnelSchema = "Master PA" | "Master BA/TA" | "Campuran";
 
 export interface SemanticColumnResult {
   columnMappings: Record<string, CanonicalPersonnelField>;
@@ -42,113 +46,189 @@ function normHeader(h: string): string {
     .replace(/^_+|_+$/g, "");
 }
 
-const EXACT_HEADER_FIELDS = new Map<string, CanonicalPersonnelField>([
-  ["NRP", "NRP"],
-  ["NO_NRP", "NRP"],
-  ["N_R_P", "NRP"],
-  ["NRP_6_ANGKA", "NRP"],
-  ["NRP_PANJANG", "NRP_PANJANG"],
-  ["NRP_16_DIGIT", "NRP_PANJANG"],
-  ["NAMA", "NAMA"],
-  ["NAMA_LENGKAP", "NAMA"],
-  ["NAMA_PERSONEL", "NAMA"],
-  ["NAME", "NAMA"],
-  ["PANGKAT", "PANGKAT"],
-  ["PKT", "PANGKAT"],
-  ["RANK", "PANGKAT"],
-  ["KORPS", "KORPS"],
-  ["KORP", "KORPS"],
-  ["SUB_KORPS", "SUB_KORPS"],
-  ["SUBKORPS", "SUB_KORPS"],
-  ["SUB_KORP", "SUB_KORPS"],
-  ["KEJURUAN", "SUB_KORPS"],
-  ["JUR", "SUB_KORPS"],
-  ["JURUSAN", "SUB_KORPS"],
-  ["PROFESI", "SUB_KORPS"],
-  ["JABATAN", "JABATAN"],
-  ["JAB", "JABATAN"],
-  ["GOL_JAB", "GOL_JAB"],
-  ["GOLJAB", "GOL_JAB"],
-  ["SATUAN", "SATUAN"],
-  ["SAT", "SATUAN"],
-  ["KESATUAN", "SATUAN"],
-  ["SATKER", "SATUAN"],
-  ["KOTAMA", "KOTAMA"],
-  ["TGL_LAHIR", "TGL_LAHIR"],
-  ["TGLLAHIR", "TGL_LAHIR"],
-  ["TANGGAL_LAHIR", "TGL_LAHIR"],
-  ["TANGGALLAHIR", "TGL_LAHIR"],
-  ["DOB", "TGL_LAHIR"],
-  ["TMP_LAHIR", "TMP_LAHIR"],
-  ["TMPLAHIR", "TMP_LAHIR"],
-  ["TEMPAT_LAHIR", "TMP_LAHIR"],
-  ["TTL", "TTL"],
-  ["TEMPAT_TGL_LAHIR", "TTL"],
-  ["TEMPAT_TANGGAL_LAHIR", "TTL"],
-  ["TMT_PKT", "TMT_PANGKAT"],
-  ["TMTPKT", "TMT_PANGKAT"],
-  ["TMT_PANGKAT", "TMT_PANGKAT"],
-  ["TMT_PERWIRA", "TMT_PERWIRA"],
-  ["TMTPERWIRA", "TMT_PERWIRA"],
-  ["TMT_PA", "TMT_PERWIRA"],
-  ["TMT_LETDA", "TMT_PERWIRA"],
-  ["TMT_JAB", "TMT_JABATAN"],
-  ["TMTJAB", "TMT_JABATAN"],
-  ["TMT_JABATAN", "TMT_JABATAN"],
-  ["TGL_SKEP", "TMT_JABATAN"],
-  ["TGLSKEP", "TMT_JABATAN"],
-  ["SUMBER_PA", "SUMBER_PA"],
-  ["SUMBER_MASUK", "SUMBER_PA"],
-  ["ASLMSK", "SUMBER_PA"],
-  ["ASAL_MASUK", "SUMBER_PA"],
-  ["LLS", "SUMBER_PA"],
-  ["ABITUREN", "SUMBER_PA"],
-  ["THN", "TAHUN_LULUS"],
-  ["THN_LULUS", "TAHUN_LULUS"],
-  ["TAHUN_LULUS", "TAHUN_LULUS"],
-  ["DIKUMTI", "DIKUMTI"],
-  ["DIKUM", "DIKUMTI"],
-  ["PENDIDIKAN", "DIKUMTI"],
-  ["DIKMILTI", "DIKMILTI"],
-  ["DIKBANG", "DIKMILTI"],
-  ["DIKMIL", "DIKMILTI"],
-  ["SEKKAU", "SEKKAU"],
-  ["SEKKAU2", "SEKKAU"],
-  ["SESKOAU", "SESKOAU"],
-  ["SESKO_TNI", "SESKO_TNI"],
-  ["LEMHANNAS", "LEMHANNAS"],
+/**
+ * Normalisasi header ringkas: huruf kecil, hapus spasi, titik, garis miring, underscore, dan tanda hubung.
+ */
+export function compactHeaderKey(h: string): string {
+  return String(h || "")
+    .replace(/^\uFEFF/, "")
+    .toLowerCase()
+    .replace(/[\s./_\-]+/g, "")
+    .trim();
+}
+
+const COMPACT_SYNONYM_FIELDS = new Map<string, CanonicalPersonnelField>([
+  // Nama
+  ["nama", "NAMA"],
+  ["namalengkap", "NAMA"],
+  ["namapersonel", "NAMA"],
+  ["namapersonil", "NAMA"],
+  ["nm", "NAMA"],
+  ["name", "NAMA"],
+  ["fullname", "NAMA"],
+  // NRP
+  ["nrp", "NRP"],
+  ["nonrp", "NRP"],
+  ["nomornrp", "NRP"],
+  ["nrp6angka", "NRP"],
+  ["idpersonel", "NRP"],
+  ["idpersonil", "NRP"],
+  ["kodepers", "NRP"],
+  ["nrppanjang", "NRP_PANJANG"],
+  ["nrp16digit", "NRP_PANJANG"],
+  // Pangkat
+  ["pangkat", "PANGKAT"],
+  ["pkt", "PANGKAT"],
+  ["pangkatkorps", "PANGKAT"],
+  ["rank", "PANGKAT"],
+  // TTL / Tempat & Tanggal Lahir
+  ["ttl", "TTL"],
+  ["tmptgllahir", "TTL"],
+  ["tempattanggallahir", "TTL"],
+  ["tempattgllahir", "TTL"],
+  ["temptgllahir", "TTL"],
+  ["tmplahir", "TMP_LAHIR"],
+  ["tempatlahir", "TMP_LAHIR"],
+  ["kotalahir", "TMP_LAHIR"],
+  ["tgllahir", "TGL_LAHIR"],
+  ["tanggallahir", "TGL_LAHIR"],
+  ["lahir", "TGL_LAHIR"],
+  ["dob", "TGL_LAHIR"],
+  // TMT Pangkat
+  ["tmtpkt", "TMT_PANGKAT"],
+  ["tmtpangkat", "TMT_PANGKAT"],
+  // TMT Jabatan
+  ["tmtjab", "TMT_JABATAN"],
+  ["tmtjabatan", "TMT_JABATAN"],
+  ["tmtskep", "TMT_JABATAN"],
+  ["tglskep", "TMT_JABATAN"],
+  ["tanggalskep", "TMT_JABATAN"],
+  ["tmtkep", "TMT_JABATAN"],
+  // TMT Pertama / Masuk Dinas / PA / BA / TA
+  ["tmtpa", "TMT_PERWIRA"],
+  ["tmtperwira", "TMT_PERWIRA"],
+  ["tmtletda", "TMT_PERWIRA"],
+  ["tmtmasuk", "TMT_PERTAMA"],
+  ["tmtdinas", "TMT_PERTAMA"],
+  ["tmttni", "TMT_PERTAMA"],
+  ["tmtpertama", "TMT_PERTAMA"],
+  ["tmtba", "TMT_PERTAMA"],
+  ["tmtta", "TMT_PERTAMA"],
+  ["tmtdikma", "TMT_PERTAMA"],
+  // Jurusan / Sub-Korps / Korps
+  ["jur", "SUB_KORPS"],
+  ["jurusan", "SUB_KORPS"],
+  ["subkorps", "SUB_KORPS"],
+  ["subkorp", "SUB_KORPS"],
+  ["profesi", "SUB_KORPS"],
+  ["kecabangan", "SUB_KORPS"],
+  ["kejuruan", "SUB_KORPS"],
+  ["korps", "KORPS"],
+  ["korp", "KORPS"],
+  // Satuan & Kotama
+  ["satuan", "SATUAN"],
+  ["sat", "SATUAN"],
+  ["kesatuan", "SATUAN"],
+  ["satker", "SATUAN"],
+  ["unit", "SATUAN"],
+  ["kotama", "KOTAMA"],
+  ["kotas", "KOTAMA"],
+  // Jabatan / Golongan Jabatan
+  ["jabatan", "JABATAN"],
+  ["jab", "JABATAN"],
+  ["goljab", "GOL_JAB"],
+  ["golonganjabatan", "GOL_JAB"],
+  ["gol", "GOL_JAB"],
+  // Pendidikan Umum
+  ["dikumti", "DIKUMTI"],
+  ["dikum", "DIKUMTI"],
+  ["pendumum", "DIKUMTI"],
+  ["pendidikanumum", "DIKUMTI"],
+  ["ijazahumum", "DIKUMTI"],
+  ["strata", "DIKUMTI"],
+  ["pendidikan", "DIKUMTI"],
+  // Pendidikan Militer
+  ["dikmilti", "DIKMILTI"],
+  ["dikmil", "DIKMILTI"],
+  ["dikbang", "DIKMILTI"],
+  ["dikbangum", "DIKMILTI"],
+  ["dikbangspes", "DIKMILTI"],
+  ["setukpa", "DIKMILTI"],
+  ["suspajemen", "DIKMILTI"],
+  ["secaba", "DIKMILTI"],
+  ["secata", "DIKMILTI"],
+  ["sekkau", "SEKKAU"],
+  ["sekkau2", "SEKKAU"],
+  ["seskoau", "SESKOAU"],
+  ["seskotni", "SESKO_TNI"],
+  ["lemhannas", "LEMHANNAS"],
+  ["lemhanas", "LEMHANNAS"],
+  // Lulusan / Leting / Sumber
+  ["lls", "TAHUN_LULUS"],
+  ["thn", "TAHUN_LULUS"],
+  ["thnlulus", "TAHUN_LULUS"],
+  ["tahunlulus", "TAHUN_LULUS"],
+  ["leting", "TAHUN_LULUS"],
+  ["angkatan", "TAHUN_LULUS"],
+  ["sumber", "SUMBER_PA"],
+  ["sumberpa", "SUMBER_PA"],
+  ["sumberba", "SUMBER_PA"],
+  ["sumbermasuk", "SUMBER_PA"],
+  ["aslmsk", "SUMBER_PA"],
+  ["asalmasuk", "SUMBER_PA"],
+  ["abituren", "SUMBER_PA"],
+  // Training / Kualifikasi
+  ["training", "TRAINING"],
+  ["kursus", "TRAINING"],
+  ["kualifikasi", "TRAINING"],
+  ["sertifikasi", "TRAINING"],
+  ["brewet", "TRAINING"],
 ]);
 
-function scoreHeaderFuzzy(ck: string): Partial<Record<CanonicalPersonnelField, number>> {
+function scoreHeaderFuzzy(ck: string, rawHeader?: string): Partial<Record<CanonicalPersonnelField, number>> {
   const scores: Partial<Record<CanonicalPersonnelField, number>> = {};
-  const exact = EXACT_HEADER_FIELDS.get(ck);
+  const compact = compactHeaderKey(rawHeader || ck);
+  const exact = COMPACT_SYNONYM_FIELDS.get(compact);
   if (exact) {
     scores[exact] = 95;
     return scores;
   }
 
+  // Periksa segmen gabungan multi-row header ("TMT - PKT", "PENDIDIKAN - UMUM", "DIKBANGUM - SESKOAU")
+  if (rawHeader && rawHeader.includes(" - ")) {
+    const joinedClean = compactHeaderKey(rawHeader.replace(/\s*-\s*/g, ""));
+    const combinedHit = COMPACT_SYNONYM_FIELDS.get(joinedClean);
+    if (combinedHit) {
+      scores[combinedHit] = 92;
+      return scores;
+    }
+  }
+
   // Fuzzy header token hints (termasuk typo ringan seperti PAGKAT, JABATN, TGL_LHR, SATKR)
-  if (/(^|_)(NRP|NIP|NO_REG|KODE_PERS)/.test(ck) && !/(PANJANG|16)/.test(ck)) scores.NRP = 65;
+  if (/(^|_)(NRP|NIP|NO_REG|ID_PERSONEL|KODE_PERS)/.test(ck) && !/(PANJANG|16)/.test(ck)) scores.NRP = 65;
   if (/(16_DIGIT|NRP_PANJANG|NIK_MIL)/.test(ck)) scores.NRP_PANJANG = 70;
-  if (/(NAMA|PERSONIL|PERSONEL|ANGGOTA|PEGAWAI|NME)/.test(ck) && !/(SATUAN|UNIT|JABATAN)/.test(ck)) {
+  if (/(NAMA|PERSONIL|PERSONEL|ANGGOTA|PEGAWAI|NME|^NM$)/.test(ck) && !/(SATUAN|UNIT|JABATAN)/.test(ck)) {
     scores.NAMA = 60;
   }
   if (/(PANGKAT|PAGKAT|PNGKAT|PKT|RANK|GOL_PKT)/.test(ck)) scores.PANGKAT = 65;
-  if (/(KORPS|KORP|CORPS)/.test(ck) && !/SUB/.test(ck)) scores.KORPS = 60;
-  if (/(SUB_?KORP|KEJUR|JURUSAN|PROFESI|BIDANG|SPESIALIS)/.test(ck)) scores.SUB_KORPS = 65;
-  if (/(JABAT|JBTN|POSISI|POSITION)/.test(ck) && !/TMT|GOL/.test(ck)) scores.JABATAN = 60;
+  if (/(KORPS|KORP|CORPS)/.test(ck) && !/SUB|PANGKAT/.test(ck)) scores.KORPS = 60;
+  if (/(SUB_?KORP|KEJUR|JURUSAN|KECABANGAN|PROFESI|BIDANG|SPESIALIS|^JUR$)/.test(ck)) scores.SUB_KORPS = 65;
+  if (/(JABAT|JBTN|POSISI|POSITION|^JAB$)/.test(ck) && !/TMT|GOL/.test(ck)) scores.JABATAN = 60;
+  if (/(GOL_?JAB|GOLONGAN_JAB)/.test(ck)) scores.GOL_JAB = 68;
   if (/(SATUAN|SATKER|KESATUAN|UNIT|LANUD|SKADRON)/.test(ck)) scores.SATUAN = 60;
-  if (/(KOTAMA|KOMANDO)/.test(ck)) scores.KOTAMA = 60;
-  if (/(TTL|TMP_TGL|TEMPAT_TGL)/.test(ck)) scores.TTL = 70;
+  if (/(KOTAMA|KOTAS|KOMANDO)/.test(ck)) scores.KOTAMA = 60;
+  if (/(TTL|TMP_TGL|TEMPAT_TGL|TEMPAT_TANGGAL)/.test(ck)) scores.TTL = 70;
   if (/(TGL_L|TGLL|LHR|LAHIR|BIRTH|DOB)/.test(ck) && !/TMP|TEMPAT/.test(ck)) scores.TGL_LAHIR = 65;
   if (/(TMP|TEMPAT|KOTA).*(LHR|LAHIR|BIRTH)/.test(ck)) scores.TMP_LAHIR = 65;
   if (/TMT.*(PKT|PANGKAT|PGKT)/.test(ck)) scores.TMT_PANGKAT = 70;
-  if (/TMT.*(PA|PERWIRA|LETDA|DIKMA)/.test(ck)) scores.TMT_PERWIRA = 70;
+  if (/TMT.*(PA|PERWIRA|LETDA)/.test(ck)) scores.TMT_PERWIRA = 70;
+  if (/TMT.*(PERTAMA|MASUK|DINAS|TNI|BA|TA|DIKMA)/.test(ck)) scores.TMT_PERTAMA = 70;
   if (/(TMT.*(JAB|JBTN|SKEP|KEP)|TGL.*SKEP)/.test(ck)) scores.TMT_JABATAN = 70;
-  if (/(SUMBER|ASAL|ABITUR|DIKTUK|MASUK)/.test(ck) && !/THN/.test(ck)) scores.SUMBER_PA = 55;
-  if (/(THN|TAHUN|LETING|ANGKATAN)/.test(ck)) scores.TAHUN_LULUS = 55;
-  if (/(DIKUM|IJAZAH|PEND_UMUM|SARJANA|AKADEMIK)/.test(ck)) scores.DIKUMTI = 60;
-  if (/(DIKMIL|DIKBANG|KURSUS|DIKLAT|DIKSUS)/.test(ck)) scores.DIKMILTI = 60;
+  if (/(SUMBER|ASAL|ABITUR|DIKTUK|MASUK)/.test(ck) && !/(THN|TMT)/.test(ck)) scores.SUMBER_PA = 55;
+  if (/(THN|TAHUN|LETING|ANGKATAN|LLS)/.test(ck)) scores.TAHUN_LULUS = 55;
+  if (/(DIKUM|IJAZAH|PEND.*UMUM|SARJANA|AKADEMIK)/.test(ck)) scores.DIKUMTI = 60;
+  if (/(DIKMIL|DIKBANG|DIKLAT|DIKSUS|SETUKPA|SUSPAJEMEN|SECABA|SECATA)/.test(ck)) scores.DIKMILTI = 60;
+  if (/(TRAINING|KURSUS|KUALIFIKASI|SERTIFIKASI|BREWET)/.test(ck)) scores.TRAINING = 65;
   return scores;
 }
 
@@ -165,7 +245,7 @@ const DIKUMTI_VALUE_REGEX =
   /^(s-?[123]|d-?[34]|sma|smk|smu|stm|slta|sltp|smp|mts|sarjana|magister|doktor|a\.?md|s\.?(t|kom|e|h|si|sos|pd)|m\.?(m|han|t|si|kom))\b/i;
 
 const DIKMILTI_VALUE_REGEX =
-  /\b(sekkau|sekau|suspajemen|suspajamen|suspa\s*manajemen|seskoau|sesko[-\s]*au|sesko[-\s]*tni|seskotni|lemhannas|lemhanas|setukpa|stukpa|setukba|stukba|sesarcab|dikspespa|diklapa|sesau|dikbangspes|sejursar|sejurba|diktuk)\b/i;
+  /\b(sekkau|sekau|suspajemen|suspajamen|suspa\s*manajemen|seskoau|sesko[-\s]*au|sesko[-\s]*tni|seskotni|lemhannas|lemhanas|setukpa|stukpa|setukba|stukba|secaba|secata|sesarcab|dikspespa|diklapa|sesau|dikbangspes|sejursar|sejurba|diktuk)\b/i;
 
 const SUMBER_VALUE_REGEX =
   /^(aau|idp|pa\s*pk|semapa|sepa\s*pk|seba|semaba|seta|semata|setukpa|stukpa|setukba|psdp)\b/i;
@@ -199,7 +279,7 @@ export function inferSemanticColumnMappings(
 
   for (const header of headers) {
     const ck = normHeader(header);
-    const hdrScores = scoreHeaderFuzzy(ck);
+    const hdrScores = scoreHeaderFuzzy(ck, header);
 
     // Kumpulkan nilai sampel non-kosong untuk kolom ini
     const values: unknown[] = [];
@@ -354,6 +434,16 @@ export function inferSemanticColumnMappings(
     for (const f of allFields) {
       const hs = hdrScores[f] || 0;
       const vs = valScores[f] || 0;
+      // Cegah kolom STRATA berisi "PAMEN"/"PAMA"/"PATI" disalahpahami sebagai pendidikan umum (DIKUMTI)
+      if (f === "DIKUMTI" && compactHeaderKey(header) === "strata" && values.length > 0) {
+        const hasMilitaryStrataValues = values.some((v) =>
+          /\b(pati|pamen|pama|perwira|bintara|tamtama)\b/i.test(String(v))
+        );
+        const eduHits = values.filter((v) => DIKUMTI_VALUE_REGEX.test(String(v).trim())).length;
+        if (hasMilitaryStrataValues && eduHits / values.length < 0.3) {
+          continue;
+        }
+      }
       // Kombinasikan header + konten (jika keduanya cocok, confidence sangat tinggi!)
       let total = hs + vs;
       if (hs >= 90 && vs > 0) total += 25;
@@ -398,4 +488,69 @@ export function applySemanticRowMapping(
     }
   }
   return out;
+}
+
+/**
+ * Deteksi otomatis skema file Master PA vs Master BA/TA berdasarkan pangkat baris sampel
+ * dan petunjuk header khas Perwira (TMT PA, Sekkau, Seskoau, Sumber PA) vs Bintara/Tamtama (TMT BA/TA, Secaba, Secata, Sumber BA).
+ */
+export function detectPersonnelSchema(
+  headers: string[],
+  rows: Record<string, any>[],
+  columnMappings?: Record<string, string>,
+  sourceLabel?: string
+): DetectedPersonnelSchema {
+  const compactHeaders = (headers || []).map((h) => compactHeaderKey(h));
+  const joinedLabel = String(sourceLabel || "").toLowerCase();
+
+  let paHintScore = 0;
+  let baTaHintScore = 0;
+
+  for (const h of compactHeaders) {
+    if (/^(tmtpa|tmtperwira|tmtletda|sekkau|sekkau2|seskoau|seskotni|lemhannas|sumberpa|dikbangum)$/.test(h)) {
+      paHintScore += 2;
+    }
+    if (/^(tmtba|tmtta|secaba|secata|sumberba|sumberta)$/.test(h)) {
+      baTaHintScore += 2;
+    }
+  }
+
+  if (/\b(master\s*pa|perwira|\bpa\b)\b/i.test(joinedLabel) && !/\b(ba\/ta|bintara|tamtama)\b/i.test(joinedLabel)) {
+    paHintScore += 2;
+  }
+  if (/\b(ba\/ta|bata|bintara|tamtama|\bba\b|\bta\b)\b/i.test(joinedLabel)) {
+    baTaHintScore += 2;
+  }
+
+  // Hitung distribusi golongan pangkat dari hingga 60 baris sampel
+  const pangkatHeader =
+    Object.entries(columnMappings || {}).find(([, target]) => target === "PANGKAT")?.[0] ||
+    (headers || []).find((h) => /^(pangkat|pkt|pangkatkorps|rank)$/.test(compactHeaderKey(h)));
+
+  let paRows = 0;
+  let baTaRows = 0;
+  if (pangkatHeader) {
+    for (const row of (rows || []).slice(0, 60)) {
+      const raw = String(row?.[pangkatHeader] ?? "").trim();
+      if (!raw) continue;
+      const cleaned = raw.replace(/\(\s*w\s*\)/gi, "").replace(/\s+lek$/i, "").trim();
+      const def = findRankDefinition(cleaned);
+      if (!def) continue;
+      if (def.golongan === "Perwira") paRows++;
+      else baTaRows++;
+    }
+  }
+
+  if (paRows > 0 && baTaRows > 0) {
+    const ratio = paRows / (paRows + baTaRows);
+    if (ratio >= 0.8) return "Master PA";
+    if (ratio <= 0.2) return "Master BA/TA";
+    return "Campuran";
+  }
+
+  if (paRows > 0) return "Master PA";
+  if (baTaRows > 0) return "Master BA/TA";
+  if (paHintScore > baTaHintScore && paHintScore >= 2) return "Master PA";
+  if (baTaHintScore > paHintScore && baTaHintScore >= 2) return "Master BA/TA";
+  return "Campuran";
 }

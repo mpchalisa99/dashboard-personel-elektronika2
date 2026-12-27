@@ -680,6 +680,17 @@ export default function SmartAutoUploadPanel({
                         <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-zinc-900 border border-zinc-700 text-sky-300">
                           Keyakinan {batch.confidence}% · {batch.mapperUsed}
                         </span>
+                        {batch.detectedSchema && (
+                          <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-indigo-950/60 border border-indigo-500/40 text-indigo-200">
+                            Skema: {batch.detectedSchema}
+                          </span>
+                        )}
+                        {(batch.totalDetectedColumns || 0) > 0 && (
+                          <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-emerald-950/50 border border-emerald-500/35 text-emerald-200">
+                            {batch.totalDetectedColumns} kolom terbaca
+                            {(batch.extraColumnCount || 0) > 0 ? ` (${batch.extraColumnCount} ekstra disimpan)` : ""}
+                          </span>
+                        )}
                       </div>
                     </div>
 

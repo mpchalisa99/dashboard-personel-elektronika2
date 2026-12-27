@@ -80,10 +80,23 @@ export function isSubHeaderRow(row: any[]): boolean {
   if (isColumnNumberingRow(row)) return true;
 
   const joined = row.map((c) => cleanHeaderToken(c).toUpperCase()).join(" ");
+  const hasStrictNrp = row.some((c) => extractStrictSixDigitNrp(c) !== "");
+  if (hasStrictNrp) return false;
+
   if (/\b(6\s*ANGKA|16\s*DIGIT|SEKKAU2|SEKKAU|SESKOAU|SESKO\s*TNI|LEMHANNAS|LEMHANAS|PPRA)\b/.test(joined)) {
-    // Pastikan bukan baris data personel asli (tidak mengandung NRP 5-6 digit + nama panjang)
-    const hasStrictNrp = row.some((c) => extractStrictSixDigitNrp(c) !== "");
-    if (!hasStrictNrp) return true;
+    return true;
+  }
+
+  // Tangani sub-header multi-baris umum (mis. row1: TMT | PENDIDIKAN, row2: PKT | JAB | UMUM | MILITER)
+  const cells = row.map((c) => cleanHeaderToken(c).toUpperCase()).filter(Boolean);
+  if (cells.length >= 2) {
+    const subTokens = cells.filter((c) =>
+      /^(6\s*ANGKA|16\s*DIGIT|PANJANG|PKT|PANGKAT|JAB|JABATAN|TMP|TEMPAT|TGL|TANGGAL|UMUM|MILITER|DIKUM|DIKMIL|PA|BA|TA|DIKMA|MASUK|THN|TAHUN|LLS|LULUS|SUMBER|JUR|JURUSAN|SKEP|KEP|KORPS|SUB\s*KORPS|GOL|NO\.?\s*SKEP|TGL\.?\s*SKEP)$/.test(c)
+    );
+    const hasRankValue = cells.some((c) => RANK_HINT_IN_CELL_REGEX.test(c));
+    if (subTokens.length >= 2 && !hasRankValue) {
+      return true;
+    }
   }
   return false;
 }
@@ -178,8 +191,8 @@ export function findHeaderAndSubheader(matrix: any[][]): DetectedHeaderInfo {
   let dataStartIdx = bestHeaderIdx + 1;
   let skippedNumberRows = 0;
 
-  // Periksa sampai 2 baris setelah header untuk sub-header dan/atau baris penomoran "1, 2, 3..."
-  for (let offset = 1; offset <= 2; offset++) {
+  // Periksa sampai 3 baris setelah header untuk sub-header multi-baris dan/atau baris penomoran "1, 2, 3..."
+  for (let offset = 1; offset <= 3; offset++) {
     const candidateIdx = bestHeaderIdx + offset;
     if (candidateIdx >= matrix.length) break;
     const candidateRow = matrix[candidateIdx];
@@ -221,18 +234,116 @@ export interface ExcelMatrixParseResult {
     skippedNumberingRows: number;
     skippedRecapRows: number;
     totalRawDataRows: number;
+    totalCols: number;
+    mergedHeaderCells: number;
   };
 }
 
 /**
- * Parser matriks Excel/CSV defensif:
- * - Deteksi header otomatis di baris 1-10
+ * Menghitung batas sel aktif sesungguhnya dari seluruh key sel dan daftar merges,
+ * agar kolom kanan (AA, AB, AZ, dst.) maupun baris bawah tidak terpotong bila !ref file Excel usang/pendek.
+ */
+export function computeTrueSheetRange(sheet: XLSX.WorkSheet): XLSX.Range | null {
+  let minR = Infinity;
+  let minC = Infinity;
+  let maxR = -1;
+  let maxC = -1;
+
+  const expand = (r: number, c: number) => {
+    if (!Number.isFinite(r) || !Number.isFinite(c) || r < 0 || c < 0) return;
+    if (r < minR) minR = r;
+    if (c < minC) minC = c;
+    if (r > maxR) maxR = r;
+    if (c > maxC) maxC = c;
+  };
+
+  if (sheet["!ref"]) {
+    try {
+      const refRange = XLSX.utils.decode_range(sheet["!ref"]);
+      expand(refRange.s.r, refRange.s.c);
+      expand(refRange.e.r, refRange.e.c);
+    } catch {
+      // Abaikan !ref rusak dan hitung murni dari seluruh sel aktif
+    }
+  }
+
+  for (const key of Object.keys(sheet)) {
+    if (key.startsWith("!")) continue;
+    if (!/^[A-Z]+\d+$/i.test(key)) continue;
+    try {
+      const addr = XLSX.utils.decode_cell(key);
+      expand(addr.r, addr.c);
+    } catch {
+      // Lewati key non-alamat
+    }
+  }
+
+  const merges = Array.isArray(sheet["!merges"]) ? sheet["!merges"] : [];
+  for (const m of merges) {
+    if (!m?.s || !m?.e) continue;
+    expand(m.s.r, m.s.c);
+    expand(m.e.r, m.e.c);
+  }
+
+  if (maxR < 0 || maxC < 0 || !Number.isFinite(minR) || !Number.isFinite(minC)) {
+    return null;
+  }
+
+  // Mulai selalu dari baris 0 & kolom 0 agar indeks baris/kolom merge tetap selaras 1:1
+  return { s: { r: 0, c: 0 }, e: { r: maxR, c: maxC } };
+}
+
+/**
+ * Menyebarkan nilai top-left dari sel merge ke seluruh bentangan baris/kolom header
+ * (tanpa memodifikasi baris data personel) agar header multi-baris / gabungan terbaca utuh.
+ */
+function expandMergedHeaderValues(
+  matrix: any[][],
+  merges: XLSX.Range[] | undefined,
+  headerRowLimit: number
+): number {
+  if (!Array.isArray(merges) || merges.length === 0) return 0;
+  let expandedCount = 0;
+
+  for (const m of merges) {
+    if (!m?.s || !m?.e) continue;
+    if (m.s.r > headerRowLimit) continue;
+    const endR = Math.min(m.e.r, headerRowLimit, matrix.length - 1);
+    const startR = Math.max(0, m.s.r);
+    const topLeft = matrix[startR]?.[m.s.c];
+    if (topLeft === undefined || topLeft === null || cleanHeaderToken(topLeft) === "") continue;
+
+    for (let r = startR; r <= endR; r++) {
+      if (!Array.isArray(matrix[r])) matrix[r] = [];
+      for (let c = m.s.c; c <= m.e.c; c++) {
+        if (r === startR && c === m.s.c) continue;
+        if (cleanHeaderToken(matrix[r][c]) === "") {
+          matrix[r][c] = topLeft;
+          expandedCount++;
+        }
+      }
+    }
+  }
+  return expandedCount;
+}
+
+/**
+ * Parser matriks Excel/CSV defensif & tanpa pemotongan kolom:
+ * - Memindai batas sel sesungguhnya (A sampai kolom paling kanan: AA, AB, AZ, dst.)
+ * - Mengembangkan sel merge pada area header & menggabungkan header multi-baris menjadi satu nama utuh
+ * - Deteksi header otomatis di baris 1-15
  * - Lewati sub-header, baris penomoran "1, 2, 3...", baris kosong, dan baris rekap/total
  * - Pisahkan kolom DIKBANGUM (SEKKAU2, SESKOAU, SESKO TNI, LEMHANNAS) secara eksplisit
  * - JANGAN PERNAH mengisi DIKUMTI/PENDIDIKAN dengan nilai dari DIKMILTI!
  */
 export function parseExcelMatrixWithSubheaders(sheet: XLSX.WorkSheet): ExcelMatrixParseResult {
-  const matrix = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: "", raw: true });
+  const trueRange = computeTrueSheetRange(sheet);
+  const matrix = XLSX.utils.sheet_to_json<any[]>(sheet, {
+    header: 1,
+    defval: "",
+    raw: true,
+    ...(trueRange ? { range: trueRange } : {}),
+  });
   if (!matrix || matrix.length === 0) {
     return {
       headers: [],
@@ -243,22 +354,58 @@ export function parseExcelMatrixWithSubheaders(sheet: XLSX.WorkSheet): ExcelMatr
         skippedNumberingRows: 0,
         skippedRecapRows: 0,
         totalRawDataRows: 0,
+        totalCols: 0,
+        mergedHeaderCells: 0,
       },
     };
   }
+
+  // Kembangkan sel merge pada 16 baris pertama agar header bertingkat & merge horizontal terbaca utuh
+  const merges = Array.isArray(sheet["!merges"]) ? sheet["!merges"] : undefined;
+  const mergedHeaderCells = expandMergedHeaderValues(matrix, merges, Math.min(matrix.length - 1, 15));
 
   const { headerIdx, subHeaderIdx, dataStartIdx, skippedNumberRows } = findHeaderAndSubheader(matrix);
   const rawHeaders = matrix[headerIdx] || [];
   const rawSubHeaders = subHeaderIdx !== null ? matrix[subHeaderIdx] || [] : [];
 
-  const maxCols = Math.max(rawHeaders.length, rawSubHeaders.length);
+  // Hitung lebar kolom maksimum dari SELURUH baris aktif (bukan hanya baris header) agar tidak ada kolom terpotong
+  let maxCols = Math.max(rawHeaders.length, rawSubHeaders.length, trueRange ? trueRange.e.c + 1 : 0);
+  for (let r = 0; r < matrix.length; r++) {
+    const arr = matrix[r];
+    if (Array.isArray(arr) && arr.length > maxCols) {
+      maxCols = arr.length;
+    }
+  }
+
+  // Pangkas kolom benar-benar kosong di paling kanan (hanya jika seluruh baris header+data kosong)
+  let rightmostActiveCol = -1;
+  for (let c = maxCols - 1; c >= 0; c--) {
+    if (cleanHeaderToken(rawHeaders[c]) !== "" || cleanHeaderToken(rawSubHeaders[c]) !== "") {
+      rightmostActiveCol = c;
+      break;
+    }
+    let anyDataInCol = false;
+    for (let r = dataStartIdx; r < matrix.length; r++) {
+      const val = matrix[r]?.[c];
+      if (val !== "" && val !== null && val !== undefined && cleanHeaderToken(val) !== "") {
+        anyDataInCol = true;
+        break;
+      }
+    }
+    if (anyDataInCol) {
+      rightmostActiveCol = c;
+      break;
+    }
+  }
+  const effectiveCols = rightmostActiveCol >= 0 ? rightmostActiveCol + 1 : maxCols;
+
   const headers: string[] = [];
   const seen = new Map<string, number>();
 
   let inDikbangumBlock = false;
   const dikbangColIndices: Array<{ idx: number; field: "SEKKAU" | "SESKOAU" | "SESKO_TNI" | "LEMHANNAS"; label: string }> = [];
 
-  for (let c = 0; c < maxCols; c++) {
+  for (let c = 0; c < effectiveCols; c++) {
     const h = cleanHeaderToken(rawHeaders[c]);
     const sub = cleanHeaderToken(rawSubHeaders[c]);
     const hUpper = h.toUpperCase();
@@ -289,19 +436,19 @@ export function parseExcelMatrixWithSubheaders(sheet: XLSX.WorkSheet): ExcelMatr
       }
     }
 
-    // Jika sub-header spesifik tersedia (mis. "SEKKAU2", "SESKO TNI", "NRP PANJANG"), utamakan sub-header agar tidak bentrok dengan header gabungan
+    // Gabungkan header atas & bawah saat multi-row header berbeda (sel merge vertikal tidak diduplikasi)
     let colName = "";
-    if (sub && (!h || hUpper.includes("DIKBANGUM") || /^NRP$/i.test(hUpper) || /^UNNAMED/.test(hUpper))) {
-      colName = sub;
-    } else {
-      colName = h || sub || `KOLOM_${c + 1}`;
-    }
-
-    // Jaga agar kolom "NRP" utama tetap bernama "NRP" jika sub-header adalah "6 ANGKA"
+    const sameTopBottom = h && sub && hUpper === subUpper;
     if (/^NRP$/i.test(hUpper) && /6\s*ANGKA/i.test(subUpper)) {
       colName = "NRP";
     } else if (/^NRP$/i.test(hUpper) && /16\s*DIGIT|PANJANG/i.test(subUpper)) {
       colName = "NRP PANJANG";
+    } else if (sub && (!h || hUpper.includes("DIKBANGUM") || /^NRP$/i.test(hUpper) || /^UNNAMED/.test(hUpper))) {
+      colName = sub;
+    } else if (h && sub && !sameTopBottom) {
+      colName = `${h} - ${sub}`;
+    } else {
+      colName = h || sub || `KOLOM_${c + 1}`;
     }
 
     const count = seen.get(colName) || 0;
@@ -370,6 +517,8 @@ export function parseExcelMatrixWithSubheaders(sheet: XLSX.WorkSheet): ExcelMatr
       skippedNumberingRows,
       skippedRecapRows,
       totalRawDataRows: Math.max(0, matrix.length - dataStartIdx),
+      totalCols: headers.length,
+      mergedHeaderCells,
     },
   };
 }
