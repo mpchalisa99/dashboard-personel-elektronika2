@@ -9,6 +9,7 @@ if (typeof (globalThis as any).__filename !== 'undefined' && (globalThis as any)
 import express from "express";
 import path from "path";
 import fs from "fs";
+import crypto from "crypto";
 import * as XLSX from "xlsx";
 import { GoogleGenAI } from "@google/genai";
 import { mockPersonnelData, Personnel } from "./src/mockData.js";
@@ -2156,7 +2157,7 @@ const handlePatiSaveAll = (req: express.Request, res: express.Response) => {
 app.post("/api/pati/save-all", handlePatiSaveAll);
 app.post("/api/pati/update", handlePatiSaveAll);
 
-// Akun tunggal utama Sistem Informasi Personel Korps Elektronika TNI AU
+// Akun resmi Sistem Informasi Personel Korps Elektronika TNI AU (verifikasi scrypt)
 const MILITARY_USERS = [
   {
     id: "kadiskomlekau",
@@ -2170,10 +2171,40 @@ const MILITARY_USERS = [
     pangkatNama: "Marsma TNI I G.K. Alit Erbawa, S.T., M.M.",
     spesialisasi: "Avionik",
     role: "Kepala Dinas Komunikasi & Elektronika AU",
+    passwordSalt: "7e795ee98b5472dd900bd01903b21ed4",
+    passwordHash:
+      "c7264d93a8c1832ca90a4b8c0f59ab17c2513559023fd877443652d6bd437098259396bc0bd0ee4cfa67096801e395a2f4107ebd95cedbdf380fe2dfd5f58264",
+  },
+  {
+    id: "binproflek",
+    no: 2,
+    username: "binproflek",
+    aliases: ["binproflek"],
+    nrp: "BINPROFLEK",
+    jabatan: "Binproflek Diskomlekau",
+    pangkat: "Staf Binproflek",
+    nama: "Pembinaan Profesi Korps Elektronika",
+    pangkatNama: "Binproflek Diskomlekau",
+    spesialisasi: "Radar",
+    role: "Pembinaan Profesi Korps Elektronika TNI AU",
+    passwordSalt: "813a10610b6e7bd62ffc84344ea570cc",
+    passwordHash:
+      "3a8f3da67f31f1fa7207962289ca34b192afa08645d9ab1b43c38353c62875f63d40b314d19617c6df5be45f7c199ab13c4422633f3ac17c324a46e0dcc485fe",
   },
 ];
 
-// POST /api/auth/login - Autentikasi akun tunggal utama
+function verifyMilitaryPassword(passwordInput: string, salt: string, expectedHex: string): boolean {
+  try {
+    const derived = crypto.scryptSync(passwordInput, salt, 64);
+    const expected = Buffer.from(expectedHex, "hex");
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+// POST /api/auth/login - Autentikasi akun resmi sistem
 app.post("/api/auth/login", (req, res) => {
   const { username, password } = req.body || {};
   if (!username || !password) {
@@ -2184,7 +2215,10 @@ app.post("/api/auth/login", (req, res) => {
   const cleanPass = String(password).trim();
 
   const user = MILITARY_USERS.find(
-    (u) => u.username.toLowerCase() === cleanUser && u.nrp === cleanPass
+    (u) =>
+      (u.username.toLowerCase() === cleanUser ||
+        u.aliases.some((alias) => alias.toLowerCase() === cleanUser)) &&
+      verifyMilitaryPassword(cleanPass, u.passwordSalt, u.passwordHash)
   );
 
   if (!user) {
@@ -2200,6 +2234,7 @@ app.post("/api/auth/login", (req, res) => {
       id: user.id,
       no: user.no,
       username: user.username,
+      aliases: user.aliases,
       nrp: user.nrp,
       jabatan: user.jabatan,
       pangkat: user.pangkat,

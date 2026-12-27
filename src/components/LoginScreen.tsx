@@ -142,7 +142,7 @@ export default function LoginScreen({ onLoginSuccess, lockNotice }: LoginScreenP
               Masuk Sistem Personel
             </h2>
             <p className="text-[14px] text-[var(--theme-text-muted)] leading-snug">
-              Gunakan akun resmi tunggal untuk membuka data terenkripsi lokal (AES-GCM).
+              Gunakan akun resmi untuk membuka data terenkripsi lokal (AES-GCM).
             </p>
           </div>
 
@@ -212,8 +212,9 @@ export default function LoginScreen({ onLoginSuccess, lockNotice }: LoginScreenP
                   id="input-login-password"
                   type={showPassword ? "text" : "password"}
                   autoComplete="current-password"
-                  inputMode="numeric"
                   enterKeyHint="done"
+                  autoCapitalize="none"
+                  autoCorrect="off"
                   value={password}
                   onFocus={(e) => scrollInputIntoView(e.currentTarget)}
                   onChange={(e) => setPassword(e.target.value)}
