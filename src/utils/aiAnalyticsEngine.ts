@@ -12,9 +12,9 @@ import {
   PROYEKSI_SKENARIO_100,
   PROYEKSI_SKENARIO_80,
   RADAR_GCI_LIST,
-  REGULASI_CARDS,
   RINGKASAN_BY_SCENARIO,
 } from "../data/pemenuhanSatuanBaruData";
+import { resolveActiveRegulationsFromDrive } from "./regulationResolver";
 import {
   classifySubKorps,
   normalizeKategoriByPangkat,
@@ -228,14 +228,23 @@ export interface AIAnalyticsContext {
     };
   };
   regulasiAktif: {
+    sumberKebenaran: string;
     totalDokumen: number;
+    jumlahAturanLamaDiabaikan: number;
+    parameterTerstruktur: Record<string, any>;
+    sumberParameter: Record<string, string>;
     daftar: Array<{
       fileName: string;
       nomorDokumen: string;
       judul: string;
       jenis: string;
       tahun: number;
+      tanggalBerlaku: string;
+      topik: string;
       ringkasan: string;
+      aturanInti: string[];
+      batasWaktu: string[];
+      persyaratan: string[];
     }>;
   };
 }
@@ -300,6 +309,8 @@ export function buildAnalyticsContext({
   const report =
     precomputedReport ||
     buildCrossAnalysisReport(safePersonnel, safeRegulations, kaporlapList);
+  const resolvedRegs =
+    report.resolvedRegulations || resolveActiveRegulationsFromDrive(safeRegulations);
 
   const effectivePatiList: PejabatPati[] =
     patiList && patiList.length > 0 ? patiList : loadPejabatPatiData();
@@ -587,11 +598,21 @@ export function buildAnalyticsContext({
         ba: s100.grandTotal.ba - s80.grandTotal.ba,
         ta: s100.grandTotal.ta - s80.grandTotal.ta,
       },
-      regulasiPercepatan: REGULASI_CARDS.map((card) => ({
-        judul: card.title,
-        ringkasan: card.subtitle,
-        poin: card.points.map((pt) => `${pt.label}: ${pt.detail}`),
-      })),
+      regulasiPercepatan: resolvedRegs.activeRegulations
+        .filter((r) =>
+          ["setukpa", "setukba", "ukp_perwira", "ukp_bata", "bup_pensiun", "organisasi"].includes(
+            r.parsedRules.topicKey
+          )
+        )
+        .slice(0, 8)
+        .map((r) => ({
+          judul: `${r.nomorDokumen} — ${r.judul}`,
+          ringkasan: r.ringkasan || r.parsedRules.coreRules[0] || r.parsedRules.topicLabel,
+          poin: [
+            ...r.parsedRules.coreRules.slice(0, 3),
+            ...r.parsedRules.deadlines.slice(0, 2),
+          ],
+        })),
       kebutuhanDik100Persen: {
         perTahun: KEBUTUHAN_100_DIK_ROWS,
         totalSetukpa: KEBUTUHAN_100_DIK_TOTAL.setukpa,
@@ -646,14 +667,23 @@ export function buildAnalyticsContext({
       },
     },
     regulasiAktif: {
-      totalDokumen: safeRegulations.length,
-      daftar: safeRegulations.slice(0, 12).map((r) => ({
-        fileName: r.lampiranNama || r.judul,
+      sumberKebenaran: "Google Drive Aktif (Versi Terbaru)",
+      totalDokumen: resolvedRegs.activeRegulations.length,
+      jumlahAturanLamaDiabaikan: resolvedRegs.stats.ignoredCount,
+      parameterTerstruktur: resolvedRegs.aggregatedRuleSet.parameters,
+      sumberParameter: resolvedRegs.aggregatedRuleSet.parameterSources,
+      daftar: resolvedRegs.activeRegulations.slice(0, 15).map((r) => ({
+        fileName: r.driveFileName || r.lampiranNama || r.judul,
         nomorDokumen: r.nomorDokumen,
         judul: r.judul,
         jenis: r.jenis,
         tahun: r.tahun,
+        tanggalBerlaku: r.effectiveDate || r.tanggalTerbit,
+        topik: r.parsedRules.topicLabel,
         ringkasan: r.ringkasan,
+        aturanInti: r.parsedRules.coreRules,
+        batasWaktu: r.parsedRules.deadlines,
+        persyaratan: r.parsedRules.requirements,
       })),
     },
   };
@@ -687,7 +717,9 @@ export function buildLocalStructuredAnswer(
       `- **Radar GCI (${p.alpalhanDanRadar.totalRadarGci} unit)**: ${Object.entries(p.alpalhanDanRadar.statusRadarGci).map(([k, v]) => `${k} ${v}`).join(", ")}.`,
       "",
       "### 3. Rekomendasi Tindakan",
-      "- Prioritaskan percepatan **Setukpa** (Sertu berijazah S-1 linear / Serka) dan **Setukba** (Praka berijazah D-3/S-1, usia maks 42 thn) untuk menutup gap Perwira dan Bintara.",
+      ctx.pemenuhanSatuanBaru.regulasiPercepatan.length > 0
+        ? `- Acu regulasi aktif Google Drive (${ctx.pemenuhanSatuanBaru.regulasiPercepatan.slice(0, 2).map((x) => x.judul).join("; ")}) dalam penyiapan kandidat Setukpa/Setukba dan percepatan kepangkatan.`
+        : "- Sinkronkan dokumen regulasi percepatan dari Google Drive untuk memverifikasi ketentuan Setukpa/Setukba terbaru sebelum menetapkan kandidat.",
       "- Jalankan **Crash Program Bintara** prioritas lulusan D-3/S-1 Elektronika untuk mengisi unit Radar GCI berstatus **Beroperasi** dan **Pembangunan** lebih dulu.",
       "- Sinkronkan pemetaan mutasi antar satuan dengan database personel aktif agar rekrutmen baru tidak tumpang tindih dengan rotasi internal.",
     ].join("\n");

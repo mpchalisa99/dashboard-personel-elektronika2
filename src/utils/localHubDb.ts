@@ -150,6 +150,9 @@ export interface LocalRegulationDoc {
   replacedById?: string;
   isPublic?: boolean;
   isSeedData?: boolean;
+  driveFileId?: string;
+  driveFileName?: string;
+  sourceOrigin?: "google_drive" | "apps_script_upload";
   uploadedAt?: string;
   updatedAt: string;
   updatedBy: string;

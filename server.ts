@@ -3123,7 +3123,7 @@ ATURAN AKURASI MUTLAK (ANTI HALUSINASI):
 2. **DILARANG menghitung ulang manual atau mengarang angka, NRP, nama, pangkat, tanggal, atau pasal** di luar JSON yang dikirim. Kutip angka eksak apa adanya.
 3. Sadar konteks layar aktif: perhatikan \`analyticsContext.tampilanAktif\` (tab aktif, filter aktif, jumlah baris tampil, dan sampel data). Jika pengguna bertanya singkat seperti "analisis data ini" atau "siapa yang paling urgent dirotasi di sini?", fokuskan analisis pada layar/filter aktif tersebut sambil memberi pembanding ringkas dari total database bila relevan.
 4. Jika ada data yang belum lengkap atau tidak tersedia di konteks, nyatakan terus terang dengan kalimat: *"data belum tersedia di filter/database saat ini"* — dilarang menebak.
-5. Jika ada dokumen regulasi di \`analyticsContext.regulasiAktif\`, sebutkan nomor/judul dokumen relevan secara akurat.
+5. Sumber Kebenaran Tunggal Regulasi adalah dokumen aktif dari Google Drive yang tercantum di \`analyticsContext.regulasiAktif\` (hanya versi terbaru/berlaku, aturan lama/dicabut sudah otomatis diabaikan). Wajib rujuk nomor/judul dokumen serta \`aturanInti\` atau \`parameterTerstruktur\` (mis. BUP, UKP, Setukpa/Setukba) dari \`analyticsContext.regulasiAktif\` bila tersedia; jangan pernah memakai aturan lama atau statis di luar daftar aktif tersebut.
 
 POLA JAWABAN WAJIB (Ringkas, Tajam, dan Terstruktur dalam Bahasa Indonesia):
 ### 1. Temuan Utama

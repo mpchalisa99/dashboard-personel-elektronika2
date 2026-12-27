@@ -7,8 +7,14 @@ import {
   checkSetukpaEligibility,
   checkUKPBataEligibility,
   calculateUKPEligibilityDetails,
+  setActiveCriteriaRuleOverrides,
 } from "./criteriaChecker";
-import { calculateBUPAndPensionDate } from "./pensionRules";
+import { calculateBUPAndPensionDate, setActiveBupRuleOverrides } from "./pensionRules";
+import {
+  resolveActiveRegulationsFromDrive,
+  type EnrichedRegulationDoc,
+  type ResolvedRegulationState,
+} from "./regulationResolver";
 import {
   detectPersonnelAnomalies,
   type AnomalyDatasetReport,
@@ -87,6 +93,7 @@ export interface FullCrossAnalysisReport {
     kaporlap: RegulationSourceCitation[];
     all: RegulationSourceCitation[];
   };
+  resolvedRegulations: ResolvedRegulationState;
   ukpItems: UkpAnalysisItem[];
   bupItems: BupAnalysisItem[];
   education: EducationStatsSummary;
@@ -94,6 +101,7 @@ export interface FullCrossAnalysisReport {
   summary: {
     totalPersonnel: number;
     totalRegulations: number;
+    ignoredRegulationsCount: number;
     readyUkpTotal: number;
     readyUkpOfficers: number;
     readyUkpBintaraTamtama: number;
@@ -136,14 +144,15 @@ function classifyRegulationDomains(doc: LocalRegulationDoc): RegulationDomain[] 
   return domains;
 }
 
-function toCitation(doc: LocalRegulationDoc, domain: RegulationDomain): RegulationSourceCitation {
-  const snippet = (doc.ringkasan || doc.lampiranText || doc.judul || "")
+function toCitation(doc: EnrichedRegulationDoc, domain: RegulationDomain): RegulationSourceCitation {
+  const coreFirst = doc.parsedRules?.coreRules?.[0];
+  const snippet = (coreFirst || doc.ringkasan || doc.lampiranText || doc.judul || "")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 260);
   return {
     regId: doc.id,
-    fileName: doc.lampiranNama || doc.judul || doc.nomorDokumen,
+    fileName: doc.driveFileName || doc.lampiranNama || doc.judul || doc.nomorDokumen,
     nomorDokumen: doc.nomorDokumen || "-",
     judul: doc.judul || doc.lampiranNama || "Dokumen Regulasi",
     jenis: doc.jenis || "Peraturan",
@@ -159,9 +168,13 @@ export function buildCrossAnalysisReport(
   kaporlapInput: LocalKaporlapRecord[]
 ): FullCrossAnalysisReport {
   const personnel = [...(personnelInput || [])].sort(comparePersonnelByRankAndNrp);
-  const regulations = regulationsInput || [];
+  const resolved = resolveActiveRegulationsFromDrive(regulationsInput || []);
+  const regulations = resolved.activeRegulations;
 
-  // 1. Index regulations by domain
+  setActiveBupRuleOverrides(resolved.aggregatedRuleSet);
+  setActiveCriteriaRuleOverrides(resolved.aggregatedRuleSet);
+
+  // 1. Index HANYA regulasi aktif versi terbaru dari Google Drive
   const regByDomain: FullCrossAnalysisReport["regulationsByDomain"] = {
     ukp: [],
     bup: [],
@@ -217,7 +230,8 @@ export function buildCrossAnalysisReport(
             p.SUMBER_PA || p.sumber_masuk || "",
             mdpInfo.tahunMulaiPa,
             p.DIKBANG || "",
-            p.TMT_PANGKAT
+            p.TMT_PANGKAT,
+            resolved.aggregatedRuleSet
           );
           const eligDate = toLocalDateFromFlexible(p.UKP_ELIGIBLE_DATE || ukpDetail.eligibleDate);
           const mdpReq = p.MDP_DIBUTUHKAN || ukpDetail.mdpDibutuhkan;
@@ -247,7 +261,7 @@ export function buildCrossAnalysisReport(
         }
       }
     } else {
-      const bataUkp = checkUKPBataEligibility(p);
+      const bataUkp = checkUKPBataEligibility(p, resolved.aggregatedRuleSet);
       const targetMatch = bataUkp.criteriaName.split("➔")[1]?.trim() || "-";
       const mddpCheck = bataUkp.checklist[0];
       const reqMatch = /(\d+(?:\.\d+)?)/.exec(mddpCheck?.required || "4");
@@ -283,7 +297,9 @@ export function buildCrossAnalysisReport(
 
     // --- BUP / Pension Projection ---
     const age = calculateAge(p.TGL_LAHIR);
-    const bupCalc = p.TGL_LAHIR ? calculateBUPAndPensionDate(p.TGL_LAHIR, p.PANGKAT) : null;
+    const bupCalc = p.TGL_LAHIR
+      ? calculateBUPAndPensionDate(p.TGL_LAHIR, p.PANGKAT, resolved.aggregatedRuleSet)
+      : null;
     const tglPensiunStr = p.TGL_PENSIUN || bupCalc?.tglPensiun || "";
     const bupAge = p.BUP_AGE || bupCalc?.bupAge || 58;
     const pensiunDate = toLocalDateFromFlexible(tglPensiunStr);
@@ -334,13 +350,13 @@ export function buildCrossAnalysisReport(
     if (dikbangRaw.includes("sekkau")) dikbangCounts.sekkau++;
 
     if (kategori === "perwira") {
-      const dikRes = checkDikbangumEligibility(p);
+      const dikRes = checkDikbangumEligibility(p, resolved.aggregatedRuleSet);
       if (dikRes.SEKKAU.isEligible) eligibleCandidates.sekkau.push(p);
       if (dikRes.SESKOAU.isEligible) eligibleCandidates.seskoau.push(p);
       if (dikRes.SESKOTNI.isEligible) eligibleCandidates.seskoTni.push(p);
       if (dikRes.LEMHANNAS.isEligible) eligibleCandidates.lemhannas.push(p);
     } else if (kategori === "bintara") {
-      const setukpaRes = checkSetukpaEligibility(p);
+      const setukpaRes = checkSetukpaEligibility(p, false, resolved.aggregatedRuleSet);
       if (setukpaRes.isEligible) eligibleCandidates.setukpa.push(p);
     }
   }
@@ -359,6 +375,7 @@ export function buildCrossAnalysisReport(
 
   return {
     regulationsByDomain: regByDomain,
+    resolvedRegulations: resolved,
     ukpItems,
     bupItems,
     education: {
@@ -370,6 +387,7 @@ export function buildCrossAnalysisReport(
     summary: {
       totalPersonnel: personnel.length,
       totalRegulations: regulations.length,
+      ignoredRegulationsCount: resolved.stats.ignoredCount,
       readyUkpTotal: readyUkpOfficers + readyUkpBintaraTamtama,
       readyUkpOfficers,
       readyUkpBintaraTamtama,
@@ -626,15 +644,22 @@ export function buildCompactDriveContextForAI(
   regulations: LocalRegulationDoc[]
 ) {
   const q = question.toLowerCase();
+  const resolved = report.resolvedRegulations || resolveActiveRegulationsFromDrive(regulations);
 
-  const regContexts = regulations.slice(0, 15).map((r) => ({
-    fileName: r.lampiranNama || r.judul,
+  const regContexts = resolved.activeRegulations.slice(0, 15).map((r) => ({
+    fileName: r.driveFileName || r.lampiranNama || r.judul,
     nomorDokumen: r.nomorDokumen,
     judul: r.judul,
     jenis: r.jenis,
     tahun: r.tahun,
+    effectiveDate: r.effectiveDate || r.tanggalTerbit,
+    topik: r.parsedRules.topicLabel,
+    aturanInti: r.parsedRules.coreRules,
+    parameter: r.parsedRules.parameters,
+    batasWaktu: r.parsedRules.deadlines,
+    persyaratan: r.parsedRules.requirements,
     ringkasan: r.ringkasan,
-    isiTeks: (r.lampiranText || "").slice(0, 2200),
+    isiTeks: (r.lampiranText || "").slice(0, 2000),
   }));
 
   // Pilih sampel personel paling relevan berdasarkan pertanyaan
@@ -699,6 +724,10 @@ export function buildCompactDriveContextForAI(
 
   return {
     summary: report.summary,
+    sumberRegulasi: "Google Drive Aktif (Versi Terbaru)",
+    jumlahAturanLamaDiabaikan: resolved.stats.ignoredCount,
+    parameterAktif: resolved.aggregatedRuleSet.parameters,
+    sumberParameter: resolved.aggregatedRuleSet.parameterSources,
     dikbangCounts: report.education.dikbangCounts,
     dikumCounts: report.education.dikumCounts,
     anomalyCounts: report.anomalies.counts,

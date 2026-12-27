@@ -1,11 +1,27 @@
 import { Personnel } from "../mockData";
 import { calculateBUPAndPensionDate } from "./pensionRules";
+import type { ActiveRegulationRuleSet } from "./regulationResolver";
 import {
   calculateMDPInfo,
   getSafeBirthAge,
   parseFlexibleDate,
   toLocalDateFromFlexible,
 } from "./personnelNormalizer";
+
+let activeCriteriaRuleSet: ActiveRegulationRuleSet | undefined;
+
+export function setActiveCriteriaRuleOverrides(ruleSet?: ActiveRegulationRuleSet): void {
+  activeCriteriaRuleSet = ruleSet;
+}
+
+export function getActiveCriteriaRuleOverrides(): ActiveRegulationRuleSet | undefined {
+  return activeCriteriaRuleSet;
+}
+
+function getCriteriaSourceTag(ruleSet: ActiveRegulationRuleSet | undefined, key: string): string {
+  const src = ruleSet?.parameterSources?.[key];
+  return src ? ` [Drive: ${src}]` : "";
+}
 
 // Helper: Calculate age from birthdate (supports ISO, DD/MM/YYYY, DD-MM-YYYY, Excel serial)
 export function calculateAge(birthDateStr: string | null | undefined): number {
@@ -52,7 +68,13 @@ export interface EligibilityReport {
 }
 
 // 1. SETUKPA Checker (Dik 4 Bulan)
-export function checkSetukpaEligibility(person: Personnel, isPapua = false): EligibilityReport {
+export function checkSetukpaEligibility(
+  person: Personnel,
+  isPapua = false,
+  ruleSetOverride?: ActiveRegulationRuleSet
+): EligibilityReport {
+  const ruleSet = ruleSetOverride ?? activeCriteriaRuleSet;
+  const setukpaParams = ruleSet?.parameters?.setukpa;
   const age = calculateAge(person.TGL_LAHIR);
   const mddp = calculateMDDP(person.TMT_PANGKAT);
   const p = person.PANGKAT.trim().toLowerCase();
@@ -82,41 +104,39 @@ export function checkSetukpaEligibility(person: Personnel, isPapua = false): Eli
   });
   if (!isAllowedRank) isEligible = false;
 
-  // Rule 2: Usia Maksimum
-  // Lulusan Setukba (Max 49), Lulusan Semaba (Max 47)
-  // We check if "setukba" is in dikbang/sumber_pa
+  // Rule 2: Usia Maksimum (prioritaskan parameter hasil parsing Google Drive bila tersedia)
   const isSetukbaGrad = String(person.DIKBANG || "").toLowerCase().includes("setukba") || 
                         String(person.SUMBER_PA || "").toLowerCase().includes("setukba");
-  const maxAge = isSetukbaGrad ? 49 : 47;
+  const maxAge = isSetukbaGrad
+    ? (setukpaParams?.maxAgeSetukba ?? 49)
+    : (setukpaParams?.maxAgeSemaba ?? 47);
+  const ageSrc = isSetukbaGrad
+    ? getCriteriaSourceTag(ruleSet, "setukpa.maxAgeSetukba")
+    : getCriteriaSourceTag(ruleSet, "setukpa.maxAgeSemaba");
   const isAgeValid = age <= maxAge && age > 0;
   const ttlSetukpa = person.TEMPAT_LAHIR || person.TMP_LAHIR ? `${person.TEMPAT_LAHIR || person.TMP_LAHIR}, ` : "";
   checklist.push({
     label: `Usia Maksimum (${isSetukbaGrad ? "Lulusan Setukba" : "Lulusan Semaba"})`,
     status: isAgeValid ? "pass" : (age > 0 ? "fail" : "warning"),
     value: age > 0 ? `${age.toFixed(1)} Thn (TTL: ${ttlSetukpa}${person.TGL_LAHIR || "-"})` : "Data Tgl Lahir tidak valid",
-    required: `Maks ${maxAge} Tahun (TTL Valid)`
+    required: `Maks ${maxAge} Tahun (TTL Valid)${ageSrc}`
   });
   if (!isAgeValid) isEligible = false;
 
   // Rule 3: Masa Dinas Dalam Pangkat (MDDP) for Sertu, Serka, etc.
-  // If rank is higher than Sertu (Serka, Serma, Pelda, Peltu), they already passed the Sertu minimum requirement.
   if (isAllowedRank) {
     if (p.includes("sertu")) {
-      // Need to classify based on education & status
       const edu = String(person.PENDIDIKAN || "").toUpperCase();
       const dikbang = String(person.DIKBANG || "").toLowerCase();
-      const isSemaba = !isSetukbaGrad; // Default fallback
 
-      let requiredMddp = 4.0; // Default fallback for Non ISD/Non Specified
+      let requiredMddp = setukpaParams?.mddpNonIsdYears ?? 4.0;
       let categoryText = "Bintara Non-Spesifik";
 
       if (edu.includes("S1") || edu.includes("S2") || edu.includes("S3")) {
-        // S1 / D4 Biaya Dinas
         if (person.STATUS_DINAS.toLowerCase().includes("dinas") || person.JABATAN.toLowerCase().includes("dinas")) {
-          requiredMddp = isPapua ? 0 : 0.5; // 6 Bln
+          requiredMddp = isPapua ? 0 : 0.5;
           categoryText = "S1/D4 Biaya Dinas";
         } else {
-          // S1 Biaya Sendiri
           requiredMddp = isPapua ? 0.5 : 1.0;
           categoryText = "S1 Biaya Sendiri";
         }
@@ -135,13 +155,15 @@ export function checkSetukpaEligibility(person: Personnel, isPapua = false): Eli
         requiredMddp = isPapua ? 1.5 : 2.0;
         categoryText = "SBITL";
       } else if (dikbang.includes("isd") || dikbang.includes("sbit")) {
-        requiredMddp = isPapua ? 2.5 : 3.0;
+        const baseIsd = setukpaParams?.mddpIsdYears ?? 3.0;
+        requiredMddp = isPapua ? Math.max(0, baseIsd - 0.5) : baseIsd;
         categoryText = "ISD/SBIT";
       } else if (isSetukbaGrad) {
         requiredMddp = isPapua ? 4.5 : 5.0;
         categoryText = "Setukba Tanpa D2";
       } else {
-        requiredMddp = isPapua ? 3.5 : 4.0;
+        const baseNonIsd = setukpaParams?.mddpNonIsdYears ?? 4.0;
+        requiredMddp = isPapua ? Math.max(0, baseNonIsd - 0.5) : baseNonIsd;
         categoryText = "Bintara Non-ISD (Semaba)";
       }
 
@@ -175,7 +197,13 @@ export function checkSetukpaEligibility(person: Personnel, isPapua = false): Eli
 }
 
 // 2. UKP (Usul Kenaikan Pangkat) Bintara & Tamtama Checker
-export function checkUKPBataEligibility(person: Personnel): EligibilityReport {
+export function checkUKPBataEligibility(
+  person: Personnel,
+  ruleSetOverride?: ActiveRegulationRuleSet
+): EligibilityReport {
+  const ruleSet = ruleSetOverride ?? activeCriteriaRuleSet;
+  const customBataDefault = ruleSet?.parameters?.ukpMddpBataDefaultYears;
+  const customBataSrc = getCriteriaSourceTag(ruleSet, "ukpMddpBataDefaultYears");
   const mddp = calculateMDDP(person.TMT_PANGKAT);
   const p = person.PANGKAT.trim().toLowerCase();
   const edu = String(person.PENDIDIKAN || "").toUpperCase();
@@ -183,7 +211,7 @@ export function checkUKPBataEligibility(person: Personnel): EligibilityReport {
 
   const checklist: EligibilityReport["checklist"] = [];
   let isEligible = true;
-  let requiredMddp = 4.0;
+  let requiredMddp = customBataDefault ?? 4.0;
   let targetRank = "";
 
   const isBantama = ["peltu", "pelda", "serma", "serka", "sertu", "serda", "kopka", "koptu", "kopda", "praka", "pratu", "prada"].some(r => p.includes(r));
@@ -287,12 +315,16 @@ export function checkUKPBataEligibility(person: Personnel): EligibilityReport {
     targetRank = "Pratu";
   }
 
+  if (customBataDefault !== undefined) {
+    requiredMddp = customBataDefault;
+  }
+
   const isMddpValid = mddp >= requiredMddp;
   checklist.push({
     label: `Masa Dinas Dalam Pangkat (MDDP) untuk kenaikan ke ${targetRank}`,
     status: isMddpValid ? "pass" : "fail",
     value: `${mddp} Tahun`,
-    required: `Min ${requiredMddp} Tahun`
+    required: `Min ${requiredMddp} Tahun${customBataSrc}`
   });
   if (!isMddpValid) isEligible = false;
 
@@ -471,7 +503,13 @@ export function checkSusjurlataEligibility(person: Personnel): EligibilityReport
 }
 
 // 5. SETUKBA (DIK 2 BLN) Checker
-export function checkSetukbaEligibility(person: Personnel, isPapua = false): EligibilityReport {
+export function checkSetukbaEligibility(
+  person: Personnel,
+  isPapua = false,
+  ruleSetOverride?: ActiveRegulationRuleSet
+): EligibilityReport {
+  const ruleSet = ruleSetOverride ?? activeCriteriaRuleSet;
+  const setukbaParams = ruleSet?.parameters?.setukba;
   const age = calculateAge(person.TGL_LAHIR);
   const p = person.PANGKAT.trim().toLowerCase();
   const mddp = calculateMDDP(person.TMT_PANGKAT);
@@ -502,14 +540,16 @@ export function checkSetukbaEligibility(person: Personnel, isPapua = false): Eli
   });
   if (!isAllowedRank) isEligible = false;
 
-  // Rule 2: Usia Maksimum 45 tahun 0 Bulan
-  const isAgeValid = age <= 45 && age > 0;
+  // Rule 2: Usia Maksimum (prioritas parameter Drive)
+  const maxSetukbaAge = setukbaParams?.maxAgeYears ?? 45;
+  const setukbaAgeSrc = getCriteriaSourceTag(ruleSet, "setukba.maxAgeYears");
+  const isAgeValid = age <= maxSetukbaAge && age > 0;
   const ttlSetukba = person.TEMPAT_LAHIR || person.TMP_LAHIR ? `${person.TEMPAT_LAHIR || person.TMP_LAHIR}, ` : "";
   checklist.push({
     label: "Usia Maksimal Saat Pembukaan Dik",
     status: isAgeValid ? "pass" : (age > 0 ? "fail" : "warning"),
     value: age > 0 ? `${age.toFixed(1)} Thn (TTL: ${ttlSetukba}${person.TGL_LAHIR || "-"})` : "Data Tgl Lahir tidak valid",
-    required: "Maks 45 Tahun 0 Bulan (TTL Valid)"
+    required: `Maks ${maxSetukbaAge} Tahun 0 Bulan (TTL Valid)${setukbaAgeSrc}`
   });
   if (!isAgeValid) isEligible = false;
 
@@ -537,7 +577,7 @@ export function checkSetukbaEligibility(person: Personnel, isPapua = false): Eli
         }
       }
     } else if (p.includes("kopda")) {
-      requiredMddp = 0; // Kopda is 0 Th across SLTP / SLTA
+      requiredMddp = setukbaParams?.mddpKopdaYears ?? 0;
       catText = "Kopda " + edu;
     }
 
@@ -571,14 +611,23 @@ export interface DikbangumReport {
   SUSPAJEMEN: EligibilityReport;
 }
 
-export function checkDikbangumEligibility(person: Personnel): DikbangumReport {
+export function checkDikbangumEligibility(
+  person: Personnel,
+  ruleSetOverride?: ActiveRegulationRuleSet
+): DikbangumReport {
+  const ruleSet = ruleSetOverride ?? activeCriteriaRuleSet;
+  const dikbangParams = ruleSet?.parameters?.dikbangum;
+  const sekkauMaxAge = dikbangParams?.sekkauMaxAge ?? 40;
+  const seskoauMaxAge = dikbangParams?.seskoauMaxAge ?? 43;
+  const seskotniMaxAge = dikbangParams?.seskotniMaxAge ?? 49;
+
   const age = calculateAge(person.TGL_LAHIR);
   const mddp = calculateMDDP(person.TMT_PANGKAT);
   const p = person.PANGKAT.trim().toLowerCase();
   const dikbang = String(person.DIKBANG || "").toLowerCase();
 
-  // Retirement Age (BUP) berdasarkan SE/23/VIII/2025 & UU No 3 Tahun 2025
-  const bupResult = calculateBUPAndPensionDate(person.TGL_LAHIR, person.PANGKAT);
+  // Retirement Age (BUP) mengikuti parameter regulasi aktif Google Drive bila tersedia
+  const bupResult = calculateBUPAndPensionDate(person.TGL_LAHIR, person.PANGKAT, ruleSet);
   const retirementAge = bupResult.bupAge || 58;
   const pensiunDateObj = toLocalDateFromFlexible(person.TGL_PENSIUN || bupResult.tglPensiun);
   const yearsToRetire = pensiunDateObj
@@ -629,9 +678,9 @@ export function checkDikbangumEligibility(person: Personnel): DikbangumReport {
     },
     {
       label: "Usia Maksimum",
-      status: age <= 49 && age > 0 ? "pass" : "fail",
+      status: age <= seskotniMaxAge && age > 0 ? "pass" : "fail",
       value: age > 0 ? `${age.toFixed(1)} Thn (TTL: ${ttlDikum}${person.TGL_LAHIR || "-"})` : "Data Tgl Lahir tidak valid",
-      required: "Maks 49 Tahun (TTL Valid)"
+      required: `Maks ${seskotniMaxAge} Tahun (TTL Valid)${getCriteriaSourceTag(ruleSet, "dikbangum.seskotniMaxAge")}`
     },
     {
       label: "Lulusan Sesko Angkatan",
@@ -660,9 +709,9 @@ export function checkDikbangumEligibility(person: Personnel): DikbangumReport {
     },
     {
       label: "Usia Maksimum",
-      status: age <= 43 && age > 0 ? "pass" : (age <= 45 ? "warning" : "fail"), // 45 for Specialist Doctors
+      status: age <= seskoauMaxAge && age > 0 ? "pass" : (age <= seskoauMaxAge + 2 ? "warning" : "fail"),
       value: age > 0 ? `${age.toFixed(1)} Thn (TTL: ${ttlDikum}${person.TGL_LAHIR || "-"})` : "Data Tgl Lahir tidak valid",
-      required: "Maks 43 Tahun (Spesialis 45 Tahun, TTL Valid)"
+      required: `Maks ${seskoauMaxAge} Tahun (Spesialis ${seskoauMaxAge + 2} Tahun, TTL Valid)${getCriteriaSourceTag(ruleSet, "dikbangum.seskoauMaxAge")}`
     },
     {
       label: "Lulusan Sekkau",
@@ -671,7 +720,7 @@ export function checkDikbangumEligibility(person: Personnel): DikbangumReport {
       required: "Lulusan Sekkau / Setingkat"
     }
   ];
-  const isSeskoauEligible = seskoauChecklist.every(c => c.status === "pass" || c.status === "warning") && isMayorOrLetkol && age <= 43 && !hasDoneSeskoau;
+  const isSeskoauEligible = seskoauChecklist.every(c => c.status === "pass" || c.status === "warning") && isMayorOrLetkol && age <= seskoauMaxAge && !hasDoneSeskoau;
 
   // SESAU
   const hasDoneSesau = dikbang.includes("sesau") || hasDoneSeskoau;
@@ -720,15 +769,15 @@ export function checkDikbangumEligibility(person: Personnel): DikbangumReport {
     },
     {
       label: "Masa Dinas Perwira (MDP)",
-      status: mddp >= 0 ? "pass" : "fail", // Kapten usually has >= 5 years anyway
+      status: mddp >= 0 ? "pass" : "fail",
       value: `${mddp} Tahun pangkat Kapten`,
       required: "Min MDP 5 Tahun (MDDP Kapten Min 0 Th)"
     },
     {
       label: "Usia Maksimum",
-      status: age <= 40 && age > 0 ? "pass" : (age <= 43 ? "warning" : "fail"), // 43 for Specialist Doctors
+      status: age <= sekkauMaxAge && age > 0 ? "pass" : (age <= sekkauMaxAge + 3 ? "warning" : "fail"),
       value: age > 0 ? `${age.toFixed(1)} Thn (TTL: ${ttlDikum}${person.TGL_LAHIR || "-"})` : "Data Tgl Lahir tidak valid",
-      required: "Maks 40 Tahun (Spesialis 43 Tahun, TTL Valid)"
+      required: `Maks ${sekkauMaxAge} Tahun (Spesialis ${sekkauMaxAge + 3} Tahun, TTL Valid)${getCriteriaSourceTag(ruleSet, "dikbangum.sekkauMaxAge")}`
     },
     {
       label: "Lulusan Sesarcab",
@@ -737,7 +786,7 @@ export function checkDikbangumEligibility(person: Personnel): DikbangumReport {
       required: "Lulusan Sesarcab / Setingkat"
     }
   ];
-  const isSekkauEligible = sekkauChecklist.every(c => c.status === "pass" || c.status === "warning") && p === "kapten" && age <= 40 && !hasDoneSekkau;
+  const isSekkauEligible = sekkauChecklist.every(c => c.status === "pass" || c.status === "warning") && p === "kapten" && age <= sekkauMaxAge && !hasDoneSekkau;
 
   // SUSPAJEMEN
   const hasDoneSuspajemen = dikbang.includes("suspajemen") || hasDoneSekkau;
@@ -828,11 +877,33 @@ export function calculateUKPEligibilityDetails(
   sumber: string = "",
   tahunLulus: number = 0,
   dikbang: string = "",
-  tmtPangkat?: string
+  tmtPangkat?: string,
+  ruleSetOverride?: ActiveRegulationRuleSet
 ): UKPEligibilityDetail {
+  const ruleSet = ruleSetOverride ?? activeCriteriaRuleSet;
+  const ukpOfficerOverrides = ruleSet?.parameters?.ukpMdpPerwira;
   const p = (pangkat || "").trim().toLowerCase();
   const d = (dikbang || "").toLowerCase();
   const thn = Number(tahunLulus) || 0;
+
+  // Override langsung dari dokumen regulasi aktif di Google Drive (jika tersedia untuk jenjang terkait)
+  if (ukpOfficerOverrides && thn >= 1950 && thn <= new Date().getFullYear()) {
+    const overrideMap: Array<{ rank: string; val?: number; key: string }> = [
+      { rank: "lettu", val: ukpOfficerOverrides.lettuToKapten, key: "ukpMdpPerwira.lettuToKapten" },
+      { rank: "kapten", val: ukpOfficerOverrides.kaptenToMayor, key: "ukpMdpPerwira.kaptenToMayor" },
+      { rank: "mayor", val: ukpOfficerOverrides.mayorToLetkol, key: "ukpMdpPerwira.mayorToLetkol" },
+      { rank: "letkol", val: ukpOfficerOverrides.letkolToKolonel, key: "ukpMdpPerwira.letkolToKolonel" },
+    ];
+    const matched = overrideMap.find((o) => p === o.rank && o.val !== undefined);
+    if (matched && matched.val !== undefined) {
+      return {
+        mdpDibutuhkan: matched.val,
+        eligibleDate: `${thn + matched.val}-10-01`,
+        isTransisi: false,
+        keterangan: `MDP ${matched.val} Tahun${getCriteriaSourceTag(ruleSet, matched.key)}`,
+      };
+    }
+  }
 
   // Perwira Tinggi (Pati) tidak bergantung tahun lulus (0 Tahun / Jabatan)
   const isPatiEarly = ["marsma", "marsda", "marsdya", "marsekal"].some((r) => p.includes(r));
@@ -852,13 +923,13 @@ export function calculateUKPEligibilityDetails(
       p === "letda"
         ? 3
         : p === "lettu"
-          ? 5
+          ? (ukpOfficerOverrides?.lettuToKapten ?? 5)
           : p === "kapten"
-            ? 8
+            ? (ukpOfficerOverrides?.kaptenToMayor ?? 8)
             : p === "mayor"
-              ? 14
+              ? (ukpOfficerOverrides?.mayorToLetkol ?? 14)
               : p === "letkol"
-                ? 17
+                ? (ukpOfficerOverrides?.letkolToKolonel ?? 17)
                 : 21;
     return {
       mdpDibutuhkan: defaultReq,

@@ -384,7 +384,7 @@ export function normalizeKaporlapRow(
   };
 }
 
-function buildRegulationFromText(params: {
+export function buildRegulationFromText(params: {
   fileName: string;
   text: string;
   aiMeta?: {

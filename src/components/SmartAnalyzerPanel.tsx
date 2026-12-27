@@ -39,6 +39,9 @@ interface SmartAnalyzerPanelProps {
   regulations: LocalRegulationDoc[];
   isOnline: boolean;
   onOpenDriveReader: () => void;
+  lastDriveSyncAt?: string;
+  isDriveSyncing?: boolean;
+  onSyncDriveNow?: () => void;
 }
 
 type AnalyzerTab = "ukp" | "bup" | "pendidikan" | "anomali";
@@ -107,6 +110,9 @@ export default function SmartAnalyzerPanel({
   regulations,
   isOnline,
   onOpenDriveReader,
+  lastDriveSyncAt,
+  isDriveSyncing = false,
+  onSyncDriveNow,
 }: SmartAnalyzerPanelProps) {
   const [activeSubTab, setActiveSubTab] = useState<AnalyzerTab>("ukp");
   const [ukpFilter, setUkpFilter] = useState<"all" | "perwira" | "bata">("all");
@@ -291,15 +297,29 @@ export default function SmartAnalyzerPanel({
               <Sparkles className="w-5 h-5 text-sky-400 shrink-0" />
               <span>Analisis Cerdas Personel vs Regulasi</span>
             </h2>
-            <p className="text-[13.5px] text-[var(--theme-text-muted)] mt-0.5">
-              Pencocokan otomatis {report.summary.totalPersonnel} personel dengan {report.summary.totalRegulations} dokumen regulasi dari folder Google Drive.
+            <p className="text-[13.5px] text-[var(--theme-text-muted)] mt-0.5 tabular-nums">
+              Sumber: Google Drive Aktif · {report.summary.totalPersonnel} personel × {report.summary.totalRegulations} regulasi terbaru ({report.summary.ignoredRegulationsCount} versi lama/dicabut diabaikan).
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-bold">
+            {onSyncDriveNow && (
+              <button
+                type="button"
+                disabled={isDriveSyncing}
+                onClick={onSyncDriveNow}
+                className="min-h-[36px] px-3 rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] text-[var(--theme-text-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isDriveSyncing ? "animate-spin" : ""}`} />
+                <span>{isDriveSyncing ? "Menyinkronkan..." : "Sinkronkan Drive"}</span>
+              </button>
+            )}
             <span className={isOnline ? "text-emerald-400 inline-flex items-center gap-1.5" : "text-amber-300 inline-flex items-center gap-1.5"}>
               {isOnline ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4" />}
-              <span>{isOnline ? "Online · Gemini AI + Aturan Lokal" : "Offline · Analisis Aturan Lokal"}</span>
+              <span>
+                {isOnline ? "Online · Gemini AI + Aturan Drive" : "Offline · Aturan Drive Tersimpan"}
+                {lastDriveSyncAt ? ` · ${new Date(lastDriveSyncAt).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })} WIB` : ""}
+              </span>
             </span>
           </div>
         </div>
@@ -423,9 +443,16 @@ export default function SmartAnalyzerPanel({
 
           {/* Rujukan Regulasi Sumber dari Folder Drive */}
           <div className="rounded-xl border border-sky-500/30 bg-[var(--theme-inset-bg)] p-3.5 space-y-1.5">
-            <div className="flex items-center gap-2 text-[12.5px] font-extrabold text-sky-400">
-              <BookOpen className="w-4 h-4 shrink-0" />
-              <span>Rujukan Regulasi Sumber (Folder Google Drive)</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] font-extrabold text-sky-400">
+              <span className="inline-flex items-center gap-2">
+                <BookOpen className="w-4 h-4 shrink-0" />
+                <span>Rujukan Regulasi Aktif (Sumber: Google Drive Aktif · Versi Terbaru)</span>
+              </span>
+              {report.summary.ignoredRegulationsCount > 0 && (
+                <span className="text-[11.5px] text-amber-300 tabular-nums">
+                  {report.summary.ignoredRegulationsCount} aturan lama/dicabut diabaikan
+                </span>
+              )}
             </div>
             {activeCitationList.length > 0 ? (
               <div className="space-y-1 text-[12.5px] text-[var(--theme-text-secondary)]">
@@ -443,7 +470,7 @@ export default function SmartAnalyzerPanel({
               </div>
             ) : (
               <p className="text-[12.5px] text-[var(--theme-text-muted)]">
-                Belum ada file regulasi khusus kategori ini yang dimuat dari folder Drive. Sistem menerapkan parameter pembinaan personel standar TNI AU hingga file PDF/Word regulasi dimuat.
+                Belum ada file regulasi khusus kategori ini di Google Drive. Unggah regulasi ke Google Drive atau klik Sinkronkan Drive agar analisis memakai dokumen terbaru.
               </p>
             )}
           </div>

@@ -15,15 +15,18 @@ import {
   BookOpen,
   Building2,
   CheckCircle2,
+  CloudCheck,
   Download,
   FileDown,
   Loader2,
   PieChart,
   Plane,
   Radar,
+  RefreshCw,
   Search,
   Shield,
   TrendingUp,
+  Upload,
   AlertCircle,
   X,
 } from "lucide-react";
@@ -39,13 +42,14 @@ import {
   PROYEKSI_SKENARIO_100,
   PROYEKSI_SKENARIO_80,
   RADAR_GCI_LIST,
-  REGULASI_CARDS,
   RINGKASAN_BY_SCENARIO,
   RadarStatusCategory,
   TargetScenario,
   formatPaBaTa,
 } from "../data/pemenuhanSatuanBaruData";
 import { exportPemenuhanSatuanBaruPptx } from "../utils/exportPemenuhanPptx";
+import { formatIndonesianTimestamp, type LocalRegulationDoc } from "../utils/localHubDb";
+import { resolveActiveRegulationsFromDrive } from "../utils/regulationResolver";
 
 type SubTabId = "ringkasan" | "regulasi" | "proyeksi" | "alpalhan_radar";
 type RadarStatusFilter = "SEMUA" | RadarStatusCategory;
@@ -89,7 +93,21 @@ function csvCell(value: string | number): string {
   return `"${s.replace(/"/g, '""')}"`;
 }
 
-export default function PemenuhanSatuanBaruView() {
+interface PemenuhanSatuanBaruViewProps {
+  regulations?: LocalRegulationDoc[];
+  lastDriveSyncAt?: string;
+  isDriveSyncing?: boolean;
+  onSyncRegulationsDrive?: () => void;
+  onOpenManageRegulations?: () => void;
+}
+
+export default function PemenuhanSatuanBaruView({
+  regulations = [],
+  lastDriveSyncAt,
+  isDriveSyncing = false,
+  onSyncRegulationsDrive,
+  onOpenManageRegulations,
+}: PemenuhanSatuanBaruViewProps) {
   const [scenario, setScenario] = useState<TargetScenario>("100");
   const [activeSubTab, setActiveSubTab] = useState<SubTabId>("ringkasan");
   const [isExportingPpt, setIsExportingPpt] = useState(false);
@@ -97,6 +115,26 @@ export default function PemenuhanSatuanBaruView() {
     type: "success" | "error";
     text: string;
   } | null>(null);
+
+  const resolvedDriveRegs = useMemo(
+    () => resolveActiveRegulationsFromDrive(regulations),
+    [regulations]
+  );
+
+  const prioritizedDriveRegs = useMemo(() => {
+    const priorityTopics = new Set([
+      "setukpa",
+      "setukba",
+      "ukp_perwira",
+      "ukp_bata",
+      "bup_pensiun",
+      "organisasi",
+    ]);
+    const focused = resolvedDriveRegs.activeRegulations.filter((r) =>
+      priorityTopics.has(r.parsedRules.topicKey)
+    );
+    return focused.length > 0 ? focused : resolvedDriveRegs.activeRegulations;
+  }, [resolvedDriveRegs.activeRegulations]);
 
   // Filters for Tab 4 (Alpalhan & Radar)
   const [searchQuery, setSearchQuery] = useState("");
@@ -662,49 +700,101 @@ export default function PemenuhanSatuanBaruView() {
       )}
 
       {/* ================================================================
-          TAB 2: REGULASI
+          TAB 2: REGULASI (SUMBER TUNGGAL GOOGLE DRIVE)
           ================================================================ */}
       {activeSubTab === "regulasi" && (
         <div className="space-y-4 animate-fade-in">
-          {/* 3 Kartu Kebijakan */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-            {REGULASI_CARDS.map((card) => (
-              <article
-                key={card.id}
-                className="rounded-2xl border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] p-4 flex flex-col gap-3"
-              >
-                <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-[var(--theme-card-border)]">
-                  <div>
-                    <h2 className="text-[16.5px] font-black text-[var(--theme-text-primary)]">
-                      {card.title}
-                    </h2>
-                    <p className="text-[12px] text-[var(--theme-text-muted)] mt-0.5">
-                      {card.subtitle}
-                    </p>
-                  </div>
-                  <span className="text-[11px] font-extrabold px-2 py-1 rounded-md bg-[var(--theme-accent-soft)] text-[var(--theme-accent-soft-text)] whitespace-nowrap shrink-0">
-                    {card.badge}
-                  </span>
-                </div>
+          {/* Status Sumber Google Drive */}
+          <div className="rounded-2xl border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-bold">
+                <span className="inline-flex items-center gap-1.5 text-emerald-500">
+                  <CloudCheck className="w-4 h-4 shrink-0" />
+                  <span>Sumber: Google Drive Aktif</span>
+                </span>
+                <span className="text-[var(--theme-text-muted)]" aria-hidden="true">·</span>
+                <span className="text-[var(--theme-text-muted)] font-mono tabular-nums">
+                  Sinkronisasi: {lastDriveSyncAt ? formatIndonesianTimestamp(lastDriveSyncAt) : "Belum disinkronkan"}
+                </span>
+              </div>
+              <div className="text-[13.5px] text-[var(--theme-text-secondary)] tabular-nums">
+                Menampilkan {prioritizedDriveRegs.length} regulasi aktif versi terbaru ({resolvedDriveRegs.stats.ignoredCount} aturan lama/dicabut diabaikan otomatis).
+              </div>
+            </div>
 
-                <ul className="space-y-2.5 text-[13px]">
-                  {card.points.map((pt) => (
-                    <li
-                      key={pt.label}
-                      className="rounded-xl bg-[var(--theme-inset-bg)] border border-[var(--theme-card-border)] p-2.5"
-                    >
-                      <div className="font-extrabold text-[var(--theme-text-primary)]">
-                        {pt.label}
-                      </div>
-                      <div className="text-[var(--theme-text-secondary)] mt-0.5 leading-snug">
-                        {pt.detail}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              </article>
-            ))}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onSyncRegulationsDrive && (
+                <button
+                  type="button"
+                  disabled={isDriveSyncing}
+                  onClick={onSyncRegulationsDrive}
+                  className="min-h-[40px] px-3.5 rounded-xl border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] text-[var(--theme-text-primary)] text-[12.5px] font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isDriveSyncing ? "animate-spin" : ""}`} />
+                  <span>{isDriveSyncing ? "Menyinkronkan..." : "Sinkronkan Drive"}</span>
+                </button>
+              )}
+              {onOpenManageRegulations && (
+                <button
+                  type="button"
+                  onClick={onOpenManageRegulations}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-[var(--theme-accent-strong)] text-[var(--theme-accent-strong-text)] text-[12.5px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Unggah Regulasi</span>
+                </button>
+              )}
+            </div>
           </div>
+
+          {/* Kartu Regulasi Aktif dari Google Drive */}
+          {prioritizedDriveRegs.length === 0 ? (
+            <div className="rounded-2xl border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] p-6 text-center space-y-2.5">
+              <div className="text-[16px] font-extrabold text-[var(--theme-text-primary)]">
+                Belum Ada Dokumen Regulasi Aktif dari Google Drive
+              </div>
+              <p className="text-[13.5px] text-[var(--theme-text-secondary)] max-w-xl mx-auto">
+                Acuan regulasi Setukpa, Setukba, BUP, dan Validasi Organisasi membaca langsung dokumen terbaru dari folder Google Drive (bukan daftar statis). Sinkronkan folder Drive atau unggah dokumen regulasi terlebih dahulu.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+              {prioritizedDriveRegs.slice(0, 6).map((doc) => (
+                <article
+                  key={doc.id}
+                  className="rounded-2xl border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] p-4 flex flex-col gap-3"
+                >
+                  <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-[var(--theme-card-border)]">
+                    <div className="min-w-0">
+                      <div className="text-[11.5px] font-bold text-[var(--theme-accent-soft-text)]">
+                        {doc.parsedRules.topicLabel} · {doc.nomorDokumen}
+                      </div>
+                      <h2 className="text-[15.5px] font-black text-[var(--theme-text-primary)] leading-snug mt-0.5">
+                        {doc.judul}
+                      </h2>
+                      <p className="text-[12px] text-[var(--theme-text-muted)] mt-0.5 font-mono tabular-nums">
+                        Efektif {doc.effectiveDate || doc.tanggalTerbit} · v{doc.version || 1}
+                      </p>
+                    </div>
+                  </div>
+
+                  <ul className="space-y-2 text-[12.5px]">
+                    {(doc.parsedRules.coreRules.length > 0
+                      ? doc.parsedRules.coreRules.slice(0, 3)
+                      : [doc.ringkasan || "Dokumen aktif Google Drive."]
+                    ).map((pt, idx) => (
+                      <li
+                        key={`${doc.id}-pt-${idx}`}
+                        className="rounded-xl bg-[var(--theme-inset-bg)] border border-[var(--theme-card-border)] p-2.5 text-[var(--theme-text-secondary)] leading-snug"
+                      >
+                        {pt}
+                      </li>
+                    ))}
+                  </ul>
+                </article>
+              ))}
+            </div>
+          )}
 
           {/* 2 Tabel Eligible & Kebutuhan 100% */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

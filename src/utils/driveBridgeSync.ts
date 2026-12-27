@@ -1,15 +1,23 @@
 import {
+  COLLECTIONS,
   DEFAULT_APPS_SCRIPT_BRIDGE_URL,
   DEFAULT_DRIVE_FOLDER_ID,
+  encryptWithCryptoJsAes256CbcAsync,
   getStoredAppsScriptUrl,
   getStoredDriveFolderId,
 } from "./googleDriveVault";
 import {
+  getActiveDriveVaultPassphrase,
+  setActiveDriveVaultPassphrase,
+} from "./localCrypto";
+import {
+  enqueueDriveUploadOutbox,
   getDriveUploadOutboxItems,
   loadDriveFileManifest,
   loadLocalHubState,
   removeOutboxItem,
   saveDriveFileManifest,
+  saveLocalRegulations,
   saveSnapshotToLocalDB,
   touchLocalCheckTimestamp,
   updateHubMetaFields,
@@ -24,6 +32,7 @@ import {
   inspectAndClassifyDriveFiles,
   type DriveClassifiedItemReport,
 } from "./driveSmartClassifier";
+import { resolveActiveRegulationsFromDrive } from "./regulationResolver";
 
 export interface AppsScriptRemoteFile {
   id: string;
@@ -286,22 +295,18 @@ export function selectLatestFilesPerCategory(eligibleFiles: AppsScriptRemoteFile
       });
     }
   }
-  if (latestRegulasiFile) {
-    const regBatchKey = extractBatchGroupKey(latestRegulasiFile.name);
-    const sameBatchParts = regulasiCandidates
-      .filter((f) => isPartOfBatch(f.name, regBatchKey))
-      .sort((a, b) => extractPartNumber(a.name) - extractPartNumber(b.name));
-    const winners = sameBatchParts.length > 0 ? sameBatchParts : [latestRegulasiFile];
-    for (const w of winners) {
-      const existing = targetMap.get(w.id);
-      if (existing) {
-        existing.categoryHint = "vault";
-      } else {
-        targetMap.set(w.id, {
-          meta: w,
-          categoryHint: classifyRemoteFileCategoryHint(w),
-        });
-      }
+
+  // Untuk REGULASI: ambil SELURUH data akumulasi regulasi di Google Drive
+  // (bukan hanya 1 file terakhir) agar penyaringan versi terbaru vs aturan lama berjalan akurat atas seluruh dokumen.
+  for (const regFile of regulasiCandidates.slice(0, 60)) {
+    const existing = targetMap.get(regFile.id);
+    if (existing) {
+      existing.categoryHint = "vault";
+    } else {
+      targetMap.set(regFile.id, {
+        meta: regFile,
+        categoryHint: classifyRemoteFileCategoryHint(regFile),
+      });
     }
   }
 
@@ -1024,13 +1029,13 @@ export async function syncFromAppsScriptBridge(params: {
     if (categoryHint === "regulasi" && isRegEmpty) return true;
     if (categoryHint === "vault" && (isPersEmpty || isRegEmpty)) return true;
 
-    // Jika versi lokal strictly lebih baru dari versi Drive (mis. baru saja diupload lokal), abaikan file Drive lebih lama
-    if (categoryHint === "personel" && localPersMs > remoteMs && remoteMs > 0) return false;
-    if (categoryHint === "regulasi" && localRegMs > remoteMs && remoteMs > 0) return false;
-
     const prev = manifest[meta.id];
+    // Untuk personel (snapshot penuh), abaikan file lebih lama dari versi lokal jika belum ada perubahan manifest
+    if (categoryHint === "personel" && localPersMs > remoteMs && remoteMs > 0) return false;
+    // Untuk regulasi (akumulasi seluruh folder Drive), selalu unduh bila ID berkas baru atau termodifikasi
     if (!prev) return true;
     if (meta.modifiedTime && prev.modifiedTime !== meta.modifiedTime) return true;
+    if (categoryHint === "regulasi" && localRegMs > remoteMs && remoteMs > 0) return false;
     return false;
   });
 
@@ -1146,7 +1151,8 @@ export async function syncFromAppsScriptBridge(params: {
     };
   }
 
-  const hasPassphrase = Boolean(params.passphrase?.trim());
+  const effectivePassphrase = (params.passphrase || getActiveDriveVaultPassphrase() || "").trim();
+  const hasPassphrase = Boolean(effectivePassphrase);
   const isEncryptedVaultFileName = (name: string) => {
     const low = name.toLowerCase();
     return low.endsWith(".enc") || low.endsWith(".lekenc");
@@ -1158,7 +1164,18 @@ export async function syncFromAppsScriptBridge(params: {
   const allReports: DriveClassifiedItemReport[] = [];
   let nextPersonnel = params.existingPersonnel;
   let nextKaporlap = params.existingKaporlap;
-  let nextRegulations = params.existingRegulations;
+
+  // Akumulasi regulasi dari file Drive yang masih aktif + file baru yang diunduh
+  const remoteFileIds = new Set(eligibleFiles.map((f) => f.id));
+  const regAccumMap = new Map<string, LocalRegulationDoc>();
+  if (!params.forceFullResync) {
+    for (const r of params.existingRegulations) {
+      if (!r?.id) continue;
+      if (r.driveFileId && !remoteFileIds.has(r.driveFileId)) continue;
+      regAccumMap.set(r.id, r);
+    }
+  }
+
   let nextPersVerAt = refreshedMeta?.activePersonnelVersionAt || "";
   let nextRegVerAt = refreshedMeta?.activeRegulationVersionAt || "";
 
@@ -1169,12 +1186,12 @@ export async function syncFromAppsScriptBridge(params: {
 
   let appliedPersonnelBatchKey = "";
 
-  // Latest-Wins: Ganti seluruh kategori dengan data dari batch terbaru (gabungkan jika dipecah PARTxOFy)
+  // Latest-Wins untuk Personel; Akumulasi + Penyaringan Versi Terbaru untuk Regulasi
   for (const pair of pairsToProcess) {
     try {
       const singleRes = await inspectAndClassifyDriveFiles({
         files: [pair.file],
-        passphrase: params.passphrase?.trim() || "",
+        passphrase: effectivePassphrase,
         enableImageAiVision: isOnline,
       });
 
@@ -1219,10 +1236,22 @@ export async function syncFromAppsScriptBridge(params: {
         nextKaporlap = singleRes.kaporlap;
       }
       if (singleRes.regulations.length > 0) {
-        nextRegulations = singleRes.regulations.map((r) => ({
-          ...r,
-          uploadedAt: r.uploadedAt || remoteTimeIso,
-        }));
+        for (const r of singleRes.regulations) {
+          if (!r?.id) continue;
+          const stamped: LocalRegulationDoc = {
+            ...r,
+            driveFileId: r.driveFileId || pair.meta.id,
+            driveFileName: r.driveFileName || pair.meta.name,
+            sourceOrigin: "google_drive",
+            uploadedAt: r.uploadedAt || remoteTimeIso,
+          };
+          const prev = regAccumMap.get(stamped.id);
+          const prevTs = prev ? Date.parse(prev.uploadedAt || prev.updatedAt || "") || 0 : 0;
+          const nextTs = Date.parse(stamped.uploadedAt || stamped.updatedAt || "") || 0;
+          if (!prev || nextTs >= prevTs) {
+            regAccumMap.set(stamped.id, stamped);
+          }
+        }
         nextRegVerAt = pickNewestIso([nextRegVerAt, remoteTimeIso]) || remoteTimeIso;
       }
 
@@ -1234,6 +1263,8 @@ export async function syncFromAppsScriptBridge(params: {
       });
     }
   }
+
+  const nextRegulations = Array.from(regAccumMap.values());
 
   const latestUploadedIso =
     pickNewestIso([flushRes.latestUploadedAt, nextPersVerAt, nextRegVerAt, refreshedMeta?.uploadedAt]) ||
@@ -1360,15 +1391,21 @@ export async function decryptPendingDriveVaultFiles(params: {
     throw new Error("Masukkan passphrase AES-256-GCM terlebih dahulu.");
   }
 
+  // Simpan passphrase Drive Vault hanya di RAM selama sesi aktif agar sinkronisasi & unggah regulasi berjalan lancar
+  setActiveDriveVaultPassphrase(pass);
+
   const nowIso = new Date().toISOString();
   const localMeta = (await loadLocalHubState()).meta;
   let nextPersonnel = params.existingPersonnel;
   let nextKaporlap = params.existingKaporlap;
-  let nextRegulations = params.existingRegulations;
+  const regAccumMap = new Map<string, LocalRegulationDoc>();
+  for (const r of params.existingRegulations) {
+    if (r?.id) regAccumMap.set(r.id, r);
+  }
   let nextPersVerAt = localMeta?.activePersonnelVersionAt || "";
   let nextRegVerAt = localMeta?.activeRegulationVersionAt || "";
 
-  // Urutkan agar jika ada lebih dari 1 vault, yang paling baru menang (Latest-Wins)
+  // Urutkan kronologis terlama -> terbaru agar akumulasi & versi terbaru selalu menang
   const sortedPending = [...params.pendingFiles].sort((a, b) => {
     const diff = getRemoteTimeMs(a.remoteMeta) - getRemoteTimeMs(b.remoteMeta);
     if (diff !== 0) return diff;
@@ -1408,11 +1445,16 @@ export async function decryptPendingDriveVaultFiles(params: {
     }
 
     if (parsed.regulations.length > 0 || item.categoryHint === "regulasi") {
-      if (parsed.regulations.length > 0) {
-        nextRegulations = parsed.regulations.map((r) => ({
+      for (const r of parsed.regulations) {
+        if (!r?.id) continue;
+        const stamped: LocalRegulationDoc = {
           ...r,
+          driveFileId: r.driveFileId || item.remoteMeta.id,
+          driveFileName: r.driveFileName || item.remoteMeta.name,
+          sourceOrigin: "google_drive",
           uploadedAt: r.uploadedAt || itemTimeIso,
-        }));
+        };
+        regAccumMap.set(stamped.id, stamped);
       }
       nextRegVerAt = pickNewestIso([nextRegVerAt, itemTimeIso]) || itemTimeIso;
     }
@@ -1427,6 +1469,9 @@ export async function decryptPendingDriveVaultFiles(params: {
       classification: item.categoryHint,
     };
   }
+
+  const nextRegulations = Array.from(regAccumMap.values());
+  const resolvedRegs = resolveActiveRegulationsFromDrive(nextRegulations);
 
   const latestUploadedIso =
     pickNewestIso([nextPersVerAt, nextRegVerAt, localMeta?.uploadedAt, nowIso]) || nowIso;
@@ -1453,6 +1498,334 @@ export async function decryptPendingDriveVaultFiles(params: {
     uploadedAt: latestUploadedIso,
     activePersonnelVersionAt: nextPersVerAt || undefined,
     activeRegulationVersionAt: nextRegVerAt || undefined,
-    message: `Brankas .lekenc versi terbaru terdekripsi (Latest-Wins): ${nextPersonnel.length} Personel, ${nextRegulations.length} Regulasi.`,
+    message: `Brankas Drive terdekripsi: ${nextPersonnel.length} Personel, ${resolvedRegs.activeRegulations.length} Regulasi aktif (${resolvedRegs.ignoredRegulations.length} versi lama/dicabut diabaikan).`,
+  };
+}
+
+/**
+ * Menarik SELURUH data akumulasi regulasi terbaru dari Google Drive (via doGet) setiap kali
+ * aplikasi memuat, mencari, atau memvalidasi aturan regulasi.
+ */
+export async function syncAccumulatedRegulationsFromDrive(params: {
+  existingRegulations: LocalRegulationDoc[];
+  bridgeUrl?: string;
+  folderId?: string;
+  forceFullResync?: boolean;
+  passphrase?: string;
+}): Promise<{
+  ok: boolean;
+  offline?: boolean;
+  regulations: LocalRegulationDoc[];
+  activeCount: number;
+  ignoredCount: number;
+  pendingEncryptedFiles: PendingEncryptedDriveFile[];
+  syncedAt: string;
+  message: string;
+}> {
+  const nowIso = new Date().toISOString();
+  const isOnline = typeof navigator !== "undefined" ? navigator.onLine : true;
+  if (!isOnline) {
+    const resolved = resolveActiveRegulationsFromDrive(params.existingRegulations);
+    return {
+      ok: false,
+      offline: true,
+      regulations: params.existingRegulations,
+      activeCount: resolved.activeRegulations.length,
+      ignoredCount: resolved.ignoredRegulations.length,
+      pendingEncryptedFiles: [],
+      syncedAt: nowIso,
+      message: "Perangkat sedang offline — menggunakan cache regulasi Google Drive terakhir.",
+    };
+  }
+
+  const bridgeUrl = (
+    params.bridgeUrl ||
+    getStoredAppsScriptUrl() ||
+    DEFAULT_APPS_SCRIPT_BRIDGE_URL
+  ).trim();
+  const folderId = (
+    params.folderId ||
+    getStoredDriveFolderId() ||
+    DEFAULT_DRIVE_FOLDER_ID
+  ).trim();
+
+  const listing = await fetchAppsScriptListing(bridgeUrl, folderId);
+  if (!listing.ok) {
+    const resolved = resolveActiveRegulationsFromDrive(params.existingRegulations);
+    return {
+      ok: false,
+      regulations: params.existingRegulations,
+      activeCount: resolved.activeRegulations.length,
+      ignoredCount: resolved.ignoredRegulations.length,
+      pendingEncryptedFiles: [],
+      syncedAt: nowIso,
+      message: listing.reason || "Gagal memeriksa daftar regulasi di Google Drive.",
+    };
+  }
+
+  const eligibleFiles = listing.files.filter(
+    (f) => f.mimeType !== "application/vnd.google-apps.folder"
+  );
+  const regFiles = sortFilesNewestFirst(
+    eligibleFiles.filter((f) => {
+      const hint = classifyRemoteFileCategoryHint(f);
+      return hint === "regulasi" || hint === "vault";
+    })
+  ).slice(0, 60);
+
+  const manifest = params.forceFullResync ? {} : await loadDriveFileManifest();
+  const remoteFileIds = new Set(eligibleFiles.map((f) => f.id));
+  const regMap = new Map<string, LocalRegulationDoc>();
+  if (!params.forceFullResync) {
+    for (const r of params.existingRegulations) {
+      if (!r?.id) continue;
+      if (r.driveFileId && !remoteFileIds.has(r.driveFileId)) continue;
+      regMap.set(r.id, r);
+    }
+  }
+
+  const effectivePass = (params.passphrase || getActiveDriveVaultPassphrase() || "").trim();
+  const pendingEncryptedFiles: PendingEncryptedDriveFile[] = [];
+  let downloadedCount = 0;
+
+  for (const meta of regFiles) {
+    const prev = manifest[meta.id];
+    const needsDownload =
+      params.forceFullResync ||
+      params.existingRegulations.length === 0 ||
+      !prev ||
+      (meta.modifiedTime && prev.modifiedTime !== meta.modifiedTime);
+
+    if (!needsDownload) continue;
+
+    const dl = await downloadRemoteDriveFile(bridgeUrl, meta);
+    if (!dl.ok || !dl.file) continue;
+
+    try {
+      const parsed = await inspectAndClassifyDriveFiles({
+        files: [dl.file],
+        passphrase: effectivePass,
+        enableImageAiVision: isOnline,
+      });
+
+      if (parsed.needsPassphraseFiles.length > 0 && !effectivePass) {
+        pendingEncryptedFiles.push({
+          remoteMeta: meta,
+          categoryHint: "regulasi",
+          file: dl.file,
+        });
+        continue;
+      }
+
+      const remoteTimeIso = getRemoteTimeIso(meta) || nowIso;
+      for (const r of parsed.regulations) {
+        if (!r?.id) continue;
+        const stamped: LocalRegulationDoc = {
+          ...r,
+          driveFileId: r.driveFileId || meta.id,
+          driveFileName: r.driveFileName || meta.name,
+          sourceOrigin: "google_drive",
+          uploadedAt: r.uploadedAt || remoteTimeIso,
+        };
+        const old = regMap.get(stamped.id);
+        const oldTs = old ? Date.parse(old.uploadedAt || old.updatedAt || "") || 0 : 0;
+        const newTs = Date.parse(stamped.uploadedAt || stamped.updatedAt || "") || 0;
+        if (!old || newTs >= oldTs) {
+          regMap.set(stamped.id, stamped);
+        }
+      }
+
+      manifest[meta.id] = {
+        id: meta.id,
+        name: meta.name,
+        mimeType: meta.mimeType,
+        modifiedTime: meta.modifiedTime,
+        uploadedAt: remoteTimeIso,
+        lastSyncedAt: nowIso,
+        classification: "regulasi",
+      };
+      downloadedCount++;
+    } catch {
+      // Abaikan file non-regulasi / rusak tanpa menghentikan file lain
+    }
+  }
+
+  const nextRegulations = Array.from(regMap.values());
+  const resolved = resolveActiveRegulationsFromDrive(nextRegulations);
+
+  await saveLocalRegulations(nextRegulations);
+  if (downloadedCount > 0) {
+    await saveDriveFileManifest(manifest);
+  }
+  await updateHubMetaFields({
+    lastCheckedAt: nowIso,
+    lastSyncedAt: nowIso,
+    activeRegulationVersionAt: nowIso,
+  });
+
+  return {
+    ok: true,
+    regulations: nextRegulations,
+    activeCount: resolved.activeRegulations.length,
+    ignoredCount: resolved.ignoredRegulations.length,
+    pendingEncryptedFiles,
+    syncedAt: nowIso,
+    message:
+      downloadedCount > 0
+        ? `Sinkronisasi Google Drive selesai (${downloadedCount} berkas diperbarui · ${resolved.activeRegulations.length} regulasi aktif, ${resolved.ignoredRegulations.length} aturan lama diabaikan).`
+        : `Sumber Google Drive Aktif (${resolved.activeRegulations.length} regulasi berlaku · ${resolved.ignoredRegulations.length} aturan lama diabaikan).`,
+  };
+}
+
+/**
+ * Mengenkripsi & mengunggah paket akumulasi regulasi (`LEK_REG_*.enc`) ke Google Drive
+ * melalui endpoint Google Apps Script (doPost). Jika offline/gagal, antrekan ke outbox.
+ */
+export async function uploadRegulationsVaultToGoogleDrive(params: {
+  regulations: LocalRegulationDoc[];
+  passphrase: string;
+  folderId?: string;
+  bridgeUrl?: string;
+}): Promise<{
+  ok: boolean;
+  queued?: boolean;
+  fileName: string;
+  fileId?: string;
+  uploadedAt: string;
+  reason?: string;
+}> {
+  const pass = params.passphrase.trim();
+  if (!pass) {
+    return {
+      ok: false,
+      fileName: "",
+      uploadedAt: new Date().toISOString(),
+      reason: "Passphrase Brankas Drive wajib diisi untuk mengenkripsi & mengunggah regulasi ke Google Drive.",
+    };
+  }
+
+  setActiveDriveVaultPassphrase(pass);
+
+  const nowIso = new Date().toISOString();
+  const compactStamp = nowIso.replace(/[-:T.Z]/g, "").slice(0, 14);
+  const fileName = `LEK_REG_${compactStamp}.enc`;
+  const folderId = (params.folderId || getStoredDriveFolderId() || DEFAULT_DRIVE_FOLDER_ID).trim();
+  const bridgeUrl = (params.bridgeUrl || getStoredAppsScriptUrl() || DEFAULT_APPS_SCRIPT_BRIDGE_URL).trim();
+
+  const regPkg = {
+    format: "diskomlekau_vault_aes256cbc_v1",
+    category: "regulasi",
+    uploadedAt: nowIso,
+    exportedAt: nowIso,
+    driveFolderId: folderId,
+    collections: {
+      [COLLECTIONS.REGULATIONS]: params.regulations,
+    },
+    meta: {
+      uploadedAt: nowIso,
+      totalRegulations: params.regulations.length,
+    },
+  };
+
+  const encryptedReg = await encryptWithCryptoJsAes256CbcAsync({
+    fileName,
+    mimeType: "application/json",
+    data: regPkg,
+    passphrase: pass,
+  });
+
+  const isOnline = typeof navigator !== "undefined" ? navigator.onLine : true;
+  if (!isOnline) {
+    await enqueueDriveUploadOutbox({
+      body: {
+        category: "regulasi",
+        replacePrefix: "LEK_REG_",
+        fileName,
+        mimeType: encryptedReg.mimeType,
+        iv: encryptedReg.iv,
+        encryptedData: encryptedReg.encryptedData,
+        compression: encryptedReg.compression,
+        uploadedAt: nowIso,
+        syncStatus: "pending_upload",
+        recordCount: params.regulations.length,
+        folderId,
+      },
+      summary: `Upload regulasi ${fileName} (${params.regulations.length} dokumen)`,
+    });
+    return {
+      ok: true,
+      queued: true,
+      fileName,
+      uploadedAt: nowIso,
+      reason: "Perangkat sedang offline — paket regulasi diantrekan dan otomatis diunggah ke Google Drive saat online.",
+    };
+  }
+
+  const upRes = await uploadEncryptedPackageToAppsScript({
+    bridgeUrl,
+    folderId,
+    payload: {
+      fileName,
+      mimeType: encryptedReg.mimeType,
+      iv: encryptedReg.iv,
+      encryptedData: encryptedReg.encryptedData,
+      compression: encryptedReg.compression,
+      replacePrefix: "LEK_REG_",
+      folderId,
+    },
+  });
+
+  if (upRes.ok) {
+    const manifest = await loadDriveFileManifest();
+    if (upRes.fileId) {
+      manifest[upRes.fileId] = {
+        id: upRes.fileId,
+        name: upRes.name || fileName,
+        mimeType: encryptedReg.mimeType,
+        modifiedTime: upRes.modifiedTime || nowIso,
+        uploadedAt: nowIso,
+        lastSyncedAt: nowIso,
+        classification: "regulasi",
+      };
+      await saveDriveFileManifest(manifest);
+    }
+    await updateHubMetaFields({
+      uploadedAt: nowIso,
+      lastSyncedAt: nowIso,
+      lastCheckedAt: nowIso,
+      activeRegulationVersionAt: nowIso,
+      syncStatus: "synced",
+    });
+    return {
+      ok: true,
+      fileName: upRes.name || fileName,
+      fileId: upRes.fileId,
+      uploadedAt: nowIso,
+    };
+  }
+
+  await enqueueDriveUploadOutbox({
+    body: {
+      category: "regulasi",
+      replacePrefix: "LEK_REG_",
+      fileName,
+      mimeType: encryptedReg.mimeType,
+      iv: encryptedReg.iv,
+      encryptedData: encryptedReg.encryptedData,
+      compression: encryptedReg.compression,
+      uploadedAt: nowIso,
+      syncStatus: "pending_upload",
+      recordCount: params.regulations.length,
+      folderId,
+    },
+    summary: `Antre ulang regulasi ${fileName}`,
+  });
+
+  return {
+    ok: false,
+    queued: true,
+    fileName,
+    uploadedAt: nowIso,
+    reason: upRes.reason || "Gagal mengunggah paket regulasi ke Google Drive (diantrekan ke outbox).",
   };
 }

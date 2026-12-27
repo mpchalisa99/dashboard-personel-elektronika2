@@ -1,10 +1,10 @@
 import type { Personnel } from "../mockData";
-import {
-  isLegacyOrSeedRegulation,
-  type LocalRegulationDoc,
-  type RegulationStatus,
-  type RegulationType,
+import type {
+  LocalRegulationDoc,
+  RegulationStatus,
+  RegulationType,
 } from "./localHubDb";
+import { resolveActiveRegulationsFromDrive } from "./regulationResolver";
 import {
   classifyAcademicQualification,
   classifySubKorps,
@@ -104,9 +104,10 @@ export function computePublicAggregateSummary(
   updatedAt?: string
 ): PublicAggregateSummary {
   const safePersonnel = Array.isArray(personnel) ? personnel : [];
-  const safeRegulations = Array.isArray(regulations)
-    ? regulations.filter((r) => r && r.id && !isLegacyOrSeedRegulation(r))
-    : [];
+  const resolvedRegs = resolveActiveRegulationsFromDrive(
+    Array.isArray(regulations) ? regulations : []
+  );
+  const activeRegulations = resolvedRegs.activeRegulations;
 
   const golongan = { perwira: 0, bintara: 0, tamtama: 0, lainnya: 0 };
   const subKorps = { radar: 0, komunikasi: 0, avionik: 0, belumTerpetakan: 0 };
@@ -161,8 +162,8 @@ export function computePublicAggregateSummary(
       count: info.count,
     }));
 
-  // Hanya regulasi yang secara eksplisit diberi tanda Umum/Publik (isPublic === true)
-  const publicRegulations: PublicRegulationItem[] = safeRegulations
+  // Hanya regulasi aktif versi terbaru yang secara eksplisit diberi tanda Umum/Publik (isPublic === true)
+  const publicRegulations: PublicRegulationItem[] = activeRegulations
     .filter((r) => r.isPublic === true)
     .map((r) => ({
       id: r.id,
@@ -174,7 +175,7 @@ export function computePublicAggregateSummary(
       tahun: r.tahun,
       status: r.status,
       version: r.version || 1,
-      ringkasan: r.ringkasan || "",
+      ringkasan: r.ringkasan || r.parsedRules?.coreRules?.[0] || "",
       lampiranNama: r.lampiranNama,
       lampiranUrl: sanitizeHttpUrl(r.lampiranUrl),
       updatedAt: r.updatedAt,
@@ -188,7 +189,7 @@ export function computePublicAggregateSummary(
     subKorps,
     educationSummary,
     rankDistribution,
-    totalRegulations: safeRegulations.length,
+    totalRegulations: activeRegulations.length,
     publicRegulations,
   };
 }

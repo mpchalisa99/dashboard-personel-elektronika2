@@ -471,9 +471,12 @@ export default function PublicGuestView({ onOpenLogin }: PublicGuestViewProps) {
                     Pustaka Regulasi Umum
                   </h2>
                   <p className="text-[13.5px] text-[var(--theme-text-secondary)]">
-                    Menampilkan dokumen regulasi yang diberi tanda Umum/Publik ({fmt(summary.publicRegulations.length)} dokumen).
+                    Sumber: Google Drive Aktif (Ringkasan Publik · versi terbaru) — {fmt(summary.publicRegulations.length)} dokumen umum terpublikasi.
                   </p>
                 </div>
+                <span className="text-[12.5px] text-[var(--theme-text-muted)] font-mono tabular-nums">
+                  Pembaruan: {summary.updatedAt ? formatIndonesianTimestamp(summary.updatedAt) : "Menunggu sinkronisasi"}
+                </span>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">

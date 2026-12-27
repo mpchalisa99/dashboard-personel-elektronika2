@@ -108,7 +108,9 @@ import {
 } from "./utils/publicSummaryCache";
 import {
   clearActiveSessionCryptoPassphrase,
+  getActiveDriveVaultPassphrase,
   hasActiveSessionCryptoPassphrase,
+  setActiveDriveVaultPassphrase,
 } from "./utils/localCrypto";
 import { useIdleAutoLock, DEFAULT_IDLE_TIMEOUT_MS } from "./hooks/useIdleAutoLock";
 import { exportPersonelElektronikaPptx } from "./utils/exportPersonelPptx";
@@ -121,10 +123,15 @@ import {
 } from "./utils/googleDriveVault";
 import {
   syncFromAppsScriptBridge,
+  syncAccumulatedRegulationsFromDrive,
+  uploadRegulationsVaultToGoogleDrive,
   decryptPendingDriveVaultFiles,
   uploadEncryptedPackageToAppsScript,
   type PendingEncryptedDriveFile,
 } from "./utils/driveBridgeSync";
+import { resolveActiveRegulationsFromDrive } from "./utils/regulationResolver";
+import { setActiveBupRuleOverrides } from "./utils/pensionRules";
+import { setActiveCriteriaRuleOverrides } from "./utils/criteriaChecker";
 
 type FontScale = "100" | "115" | "130";
 
@@ -283,6 +290,8 @@ export default function App() {
   const dataCountRef = useRef<number>(0);
   dataCountRef.current = data.length;
   const syncingRef = useRef(false);
+  const regSyncingRef = useRef(false);
+  const lastRegSearchSyncAtRef = useRef(0);
 
   const clearSessionAndMemory = useCallback(
     async (noticeMessage: string | null) => {
@@ -775,6 +784,71 @@ export default function App() {
     };
   }, [currentUser, runAppsScriptDriveSync]);
 
+  // Sinkronisasi khusus dokumen regulasi akumulasi dari Google Drive (doGet)
+  const runRegulationDriveSync = useCallback(async (initiatedByUser = false) => {
+    if (regSyncingRef.current || syncingRef.current) return;
+    regSyncingRef.current = true;
+    setSyncing(true);
+    try {
+      const res = await syncAccumulatedRegulationsFromDrive({
+        existingRegulations: regulationsRef.current,
+        forceFullResync: initiatedByUser,
+        passphrase: getActiveDriveVaultPassphrase(),
+      });
+      setLastCheckedAt(res.syncedAt);
+      if (res.offline) {
+        setIsNetworkOnline(false);
+      } else {
+        setIsNetworkOnline(true);
+      }
+      if (res.ok) {
+        regulationsRef.current = res.regulations;
+        setRegulations(res.regulations);
+        setLastSyncedAt(res.syncedAt);
+        setActiveVersionAt((prev) => prev || res.syncedAt);
+        if (res.pendingEncryptedFiles.length > 0) {
+          setVaultPassError(null);
+          setPendingVaultFiles(res.pendingEncryptedFiles);
+        }
+      }
+      if (initiatedByUser) {
+        setSyncNotice({
+          type: res.ok ? "success" : res.offline ? "info" : "warning",
+          text: res.message,
+        });
+      }
+    } finally {
+      regSyncingRef.current = false;
+      setSyncing(false);
+    }
+  }, []);
+
+  const handleThrottledRegSearchSync = useCallback(() => {
+    const now = Date.now();
+    if (now - lastRegSearchSyncAtRef.current < 15000) return;
+    lastRegSearchSyncAtRef.current = now;
+    void runRegulationDriveSync(false);
+  }, [runRegulationDriveSync]);
+
+  // Terapkan aturan BUP/UKP/Pendidikan dinamis dari regulasi Google Drive aktif ke seluruh kalkulator
+  useEffect(() => {
+    const resolved = resolveActiveRegulationsFromDrive(regulations);
+    setActiveBupRuleOverrides(resolved.aggregatedRuleSet);
+    setActiveCriteriaRuleOverrides(resolved.aggregatedRuleSet);
+  }, [regulations]);
+
+  // Tarik regulasi terbaru dari Google Drive setiap kali membuka tab Regulasi, Pemenuhan Satuan Baru, atau Analisis Cerdas
+  useEffect(() => {
+    if (!currentUser) return;
+    if (
+      activeTab === "regulasi" ||
+      activeTab === "pemenuhan_satuan_baru" ||
+      (activeTab === "analisis" && analisisSubTab === "cerdas")
+    ) {
+      void runRegulationDriveSync(false);
+    }
+  }, [currentUser, activeTab, analisisSubTab, runRegulationDriveSync]);
+
   useEffect(() => {
     if (kasubdis.isUnlocked && pendingOutboxCount > 0) {
       void flushOutboxIfPossible();
@@ -908,6 +982,7 @@ export default function App() {
           error: "Masukkan passphrase enkripsi AES-256-GCM sebelum menyimpan ke Drive.",
         };
       }
+      setActiveDriveVaultPassphrase(pass);
 
       const nowIso = new Date().toISOString();
       const compactStamp = nowIso.replace(/[-:T.]/g, "").slice(0, 14);
@@ -1458,7 +1533,10 @@ export default function App() {
   );
 
   const handleSaveRegulation = useCallback(
-    async (doc: Partial<LocalRegulationDoc> & { replaceOldId?: string }) => {
+    async (
+      doc: Partial<LocalRegulationDoc> & { replaceOldId?: string },
+      passphrase?: string
+    ): Promise<{ ok: boolean; error?: string; syncedToDrive?: boolean }> => {
       if (!kasubdis.isUnlocked) {
         return { ok: false, error: "Buka akses Administrator terlebih dahulu." };
       }
@@ -1486,6 +1564,8 @@ export default function App() {
         replacedById: doc.replacedById,
         isPublic: Boolean(doc.isPublic),
         isSeedData: false,
+        sourceOrigin: "google_drive",
+        uploadedAt: doc.uploadedAt || now,
         updatedAt: now,
         updatedBy: "Administrator",
       };
@@ -1495,11 +1575,41 @@ export default function App() {
           : r
       );
       const merged = [localDoc, ...updatedList.filter((r) => r.id !== fallbackId)];
+      regulationsRef.current = merged;
       setRegulations(merged);
       await saveLocalRegulations(merged);
 
+      const effectivePass = (passphrase || getActiveDriveVaultPassphrase() || "").trim();
+      if (effectivePass) {
+        setActiveDriveVaultPassphrase(effectivePass);
+      }
+
+      let syncedToDrive = false;
+      if (effectivePass) {
+        const driveUp = await uploadRegulationsVaultToGoogleDrive({
+          regulations: merged,
+          passphrase: effectivePass,
+        });
+        if (driveUp.ok && !driveUp.queued) {
+          syncedToDrive = true;
+          setLastSyncedAt(driveUp.uploadedAt);
+          setLastCheckedAt(driveUp.uploadedAt);
+          setActiveVersionAt(driveUp.uploadedAt);
+          setSyncStatus("synced");
+          setSyncDetail("Regulasi tersimpan di Google Drive Aktif");
+        } else {
+          setPendingOutboxCount(await getOutboxCount());
+          setSyncStatus(
+            typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "pending_upload"
+          );
+          if (driveUp.reason) {
+            setSyncNotice({ type: "warning", text: driveUp.reason });
+          }
+        }
+      }
+
       const fsRes = await upsertRegulationToFirestore(localDoc, doc.replaceOldId, merged.length);
-      if (!fsRes.ok) {
+      if (!fsRes.ok && !syncedToDrive) {
         await enqueueOutboxMutation({
           op: "regulation_upsert",
           body: { ...localDoc, replaceOldId: doc.replaceOldId },
@@ -1507,35 +1617,67 @@ export default function App() {
         });
         setPendingOutboxCount(await getOutboxCount());
         setLastCheckedAt(await touchLocalCheckTimestamp(dataCountRef.current));
-        setSyncStatus(
-          typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "local_fallback"
-        );
-        return { ok: true };
+        if (!effectivePass) {
+          setSyncStatus(
+            typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "local_fallback"
+          );
+        }
+        return { ok: true, syncedToDrive };
       }
 
       if (fsRes.meta) {
         setHubRevision(fsRes.meta.revision);
-        setLastSyncedAt(fsRes.meta.syncedAt);
-        setLastCheckedAt(fsRes.meta.syncedAt);
-        await touchLocalCheckTimestamp(dataCountRef.current, fsRes.meta.syncedAt);
+        if (!syncedToDrive) {
+          setLastSyncedAt(fsRes.meta.syncedAt);
+          setLastCheckedAt(fsRes.meta.syncedAt);
+          await touchLocalCheckTimestamp(dataCountRef.current, fsRes.meta.syncedAt);
+        }
       }
-      setSyncStatus("synced");
-      return { ok: true };
+      if (syncedToDrive || fsRes.ok) {
+        setSyncStatus("synced");
+      }
+      return { ok: true, syncedToDrive };
     },
     [kasubdis.isUnlocked, regulations]
   );
 
   const handleDeleteRegulation = useCallback(
-    async (id: string) => {
+    async (
+      id: string,
+      passphrase?: string
+    ): Promise<{ ok: boolean; error?: string; syncedToDrive?: boolean }> => {
       if (!kasubdis.isUnlocked) {
         return { ok: false, error: "Buka akses Administrator terlebih dahulu." };
       }
       const nextList = regulations.filter((r) => r.id !== id);
+      regulationsRef.current = nextList;
       setRegulations(nextList);
       await saveLocalRegulations(nextList);
 
+      const effectivePass = (passphrase || getActiveDriveVaultPassphrase() || "").trim();
+      if (effectivePass) {
+        setActiveDriveVaultPassphrase(effectivePass);
+      }
+
+      let syncedToDrive = false;
+      if (effectivePass) {
+        const driveUp = await uploadRegulationsVaultToGoogleDrive({
+          regulations: nextList,
+          passphrase: effectivePass,
+        });
+        if (driveUp.ok && !driveUp.queued) {
+          syncedToDrive = true;
+          setLastSyncedAt(driveUp.uploadedAt);
+          setLastCheckedAt(driveUp.uploadedAt);
+          setActiveVersionAt(driveUp.uploadedAt);
+          setSyncStatus("synced");
+        } else {
+          setPendingOutboxCount(await getOutboxCount());
+        }
+      }
+
       const fsRes = await deleteRegulationFromFirestore(id, nextList.length);
-      if (!fsRes.ok) {
+      if (!fsRes.ok && !syncedToDrive) {
         await enqueueOutboxMutation({
           op: "regulation_delete",
           body: { id },
@@ -1543,20 +1685,26 @@ export default function App() {
         });
         setPendingOutboxCount(await getOutboxCount());
         setLastCheckedAt(await touchLocalCheckTimestamp(dataCountRef.current));
-        setSyncStatus(
-          typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "local_fallback"
-        );
-        return { ok: true };
+        if (!effectivePass) {
+          setSyncStatus(
+            typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "local_fallback"
+          );
+        }
+        return { ok: true, syncedToDrive };
       }
 
       if (fsRes.meta) {
         setHubRevision(fsRes.meta.revision);
-        setLastSyncedAt(fsRes.meta.syncedAt);
-        setLastCheckedAt(fsRes.meta.syncedAt);
-        await touchLocalCheckTimestamp(dataCountRef.current, fsRes.meta.syncedAt);
+        if (!syncedToDrive) {
+          setLastSyncedAt(fsRes.meta.syncedAt);
+          setLastCheckedAt(fsRes.meta.syncedAt);
+          await touchLocalCheckTimestamp(dataCountRef.current, fsRes.meta.syncedAt);
+        }
       }
-      setSyncStatus("synced");
-      return { ok: true };
+      if (syncedToDrive || fsRes.ok) {
+        setSyncStatus("synced");
+      }
+      return { ok: true, syncedToDrive };
     },
     [kasubdis.isUnlocked, regulations]
   );
@@ -2419,6 +2567,9 @@ export default function App() {
                 regulations={regulations}
                 isOnline={isNetworkOnline}
                 onOpenDriveReader={() => setShowDriveReaderModal(true)}
+                lastDriveSyncAt={lastSyncedAt}
+                isDriveSyncing={syncing}
+                onSyncDriveNow={() => void runRegulationDriveSync(true)}
               />
             )}
           </div>
@@ -2462,9 +2613,24 @@ export default function App() {
             onDeleteKaporlap={handleDeleteKaporlap}
           />
         ) : activeTab === "pemenuhan_satuan_baru" ? (
-          <PemenuhanSatuanBaruView />
+          <PemenuhanSatuanBaruView
+            regulations={regulations}
+            lastDriveSyncAt={lastSyncedAt}
+            isDriveSyncing={syncing}
+            onSyncRegulationsDrive={() => void runRegulationDriveSync(true)}
+            onOpenManageRegulations={() => openUpdateTarget("regulasi")}
+          />
         ) : (
-          <RegulasiPanel regulations={regulations} />
+          <RegulasiPanel
+            regulations={regulations}
+            lastSyncedAt={lastSyncedAt}
+            isSyncing={syncing}
+            isOnline={isNetworkOnline}
+            pendingOutboxCount={pendingOutboxCount}
+            onSyncFromDrive={() => runRegulationDriveSync(true)}
+            onSearchSyncDrive={handleThrottledRegSearchSync}
+            onOpenUpdateRegulasi={() => openUpdateTarget("regulasi")}
+          />
         )}
       </main>
 
@@ -2650,6 +2816,7 @@ export default function App() {
         regulations={regulations}
         onSaveRegulation={handleSaveRegulation}
         onDeleteRegulation={handleDeleteRegulation}
+        onSyncDriveNow={() => runRegulationDriveSync(true)}
       />
 
       <DriveReaderModal

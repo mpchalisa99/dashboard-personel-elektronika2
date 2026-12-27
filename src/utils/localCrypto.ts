@@ -21,6 +21,7 @@ export interface AesGcmEnvelope {
 
 // Kunci sesi aktif HANYA disimpan di memori (RAM) — dibersihkan saat logout / auto-lock / kosongkan memori
 let activeSessionPassphrase: string | null = null;
+let activeDriveVaultPassphrase: string | null = null;
 
 export function setActiveSessionCryptoPassphrase(passphrase: string | null): void {
   const cleaned = passphrase ? passphrase.trim() : "";
@@ -31,8 +32,18 @@ export function getActiveSessionCryptoPassphrase(): string | null {
   return activeSessionPassphrase;
 }
 
+export function setActiveDriveVaultPassphrase(passphrase: string | null): void {
+  const cleaned = passphrase ? passphrase.trim() : "";
+  activeDriveVaultPassphrase = cleaned.length > 0 ? cleaned : null;
+}
+
+export function getActiveDriveVaultPassphrase(): string | null {
+  return activeDriveVaultPassphrase;
+}
+
 export function clearActiveSessionCryptoPassphrase(): void {
   activeSessionPassphrase = null;
+  activeDriveVaultPassphrase = null;
 }
 
 export function hasActiveSessionCryptoPassphrase(): boolean {
