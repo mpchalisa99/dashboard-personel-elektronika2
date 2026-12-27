@@ -148,6 +148,7 @@ export interface LocalRegulationDoc {
   lampiranSizeBytes?: number;
   isScannedPdf?: boolean;
   replacedById?: string;
+  isPublic?: boolean;
   isSeedData?: boolean;
   uploadedAt?: string;
   updatedAt: string;

@@ -66,6 +66,7 @@ export default function UpdateRegulasiModal({
   const [lampiranText, setLampiranText] = useState("");
   const [lampiranNama, setLampiranNama] = useState("");
   const [lampiranDataUrl, setLampiranDataUrl] = useState("");
+  const [isPublic, setIsPublic] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -101,6 +102,7 @@ export default function UpdateRegulasiModal({
     setLampiranText("");
     setLampiranNama("");
     setLampiranDataUrl("");
+    setIsPublic(false);
   };
 
   const openEdit = (doc: LocalRegulationDoc, mode: "edit" | "replace") => {
@@ -131,6 +133,7 @@ export default function UpdateRegulasiModal({
     setLampiranText(doc.lampiranText || "");
     setLampiranNama(doc.lampiranNama || "");
     setLampiranDataUrl(doc.lampiranDataUrl || "");
+    setIsPublic(Boolean(doc.isPublic));
     setSection("form");
   };
 
@@ -191,6 +194,7 @@ export default function UpdateRegulasiModal({
       lampiranText: lampiranText.trim() || undefined,
       lampiranNama: lampiranNama.trim() || undefined,
       lampiranDataUrl: lampiranDataUrl || undefined,
+      isPublic,
     });
     setBusy(false);
     if (res.ok) {
@@ -491,6 +495,27 @@ export default function UpdateRegulasiModal({
                   </div>
                 )}
               </div>
+
+              <label
+                htmlFor="modal-reg-is-public"
+                className="flex items-start gap-3 rounded-xl border border-zinc-700 bg-zinc-950 p-3.5 cursor-pointer hover:border-sky-500/60"
+              >
+                <input
+                  id="modal-reg-is-public"
+                  type="checkbox"
+                  checked={isPublic}
+                  onChange={(e) => setIsPublic(e.target.checked)}
+                  className="mt-0.5 h-5 w-5 rounded border-zinc-600 bg-zinc-900 text-sky-500 accent-sky-500 cursor-pointer shrink-0"
+                />
+                <div className="space-y-0.5">
+                  <div className="text-[15px] font-bold text-white">
+                    Tandai sebagai Dokumen Umum / Publik
+                  </div>
+                  <p className="text-[13px] text-zinc-400 leading-snug">
+                    Jika dicentang, dokumen regulasi ini akan tampil di Pustaka Regulasi Umum pada Halaman Publik (Mode Tamu) tanpa perlu login.
+                  </p>
+                </div>
+              </label>
 
               <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
                 <button

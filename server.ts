@@ -53,6 +53,7 @@ import {
   upsertSinglePersonnel,
   type PersonnelCategory,
 } from "./src/server/hubStore.js";
+import { computePublicAggregateSummary } from "./src/utils/publicSummaryCache.js";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -1861,6 +1862,35 @@ app.post("/api/kasubdis/change-password", requireKasubdisAuth, (req, res) => {
   const { hashHex, saltHex } = hashPasscode(newPassword);
   saveHubCustomPassword(hashHex, saltHex, KASUBDIS_ACTOR);
   return res.json({ ok: true, message: "Password Administrator berhasil diperbarui." });
+});
+
+// ============================================================================
+// RINGKASAN PUBLIK NON-PII (AGREGAT STATISTIK + REGULASI UMUM/PUBLIK SAJA)
+// ============================================================================
+
+app.get("/api/public/summary", (_req, res) => {
+  try {
+    const store = loadHubStore();
+    const personnelList = Object.values(store.personnel || {}) as Personnel[];
+    const regulationList = Object.values(store.regulations || {}) as any[];
+    const summary = computePublicAggregateSummary(
+      personnelList,
+      regulationList,
+      store.lastSyncedAt || new Date().toISOString()
+    );
+    return res.json({
+      ok: true,
+      summary: {
+        ...summary,
+        source: "server",
+      },
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      ok: false,
+      error: err?.message || "Gagal memuat ringkasan statistik publik.",
+    });
+  }
 });
 
 // ============================================================================

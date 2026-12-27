@@ -14,6 +14,7 @@ import UpdateRegulasiModal from "./components/UpdateRegulasiModal";
 import UpdateHubChooserModal from "./components/UpdateHubChooserModal";
 import AIAssistant from "./components/AIAssistant";
 import LoginScreen from "./components/LoginScreen";
+import PublicGuestView from "./components/PublicGuestView";
 import { DashboardTheme, applyTheme, getStoredTheme } from "./utils/theme";
 import { Personnel, mockPersonnelData } from "./mockData";
 import { UserProfile } from "./data/users";
@@ -102,6 +103,10 @@ import PemenuhanSatuanBaruView from "./components/PemenuhanSatuanBaruView";
 import { classifySubKorps } from "./utils/personnelNormalizer";
 import { purgeAllLocalCollectionsData } from "./utils/localHubDb";
 import {
+  computePublicAggregateSummary,
+  savePublicAggregateSummary,
+} from "./utils/publicSummaryCache";
+import {
   clearActiveSessionCryptoPassphrase,
   hasActiveSessionCryptoPassphrase,
 } from "./utils/localCrypto";
@@ -167,6 +172,7 @@ export default function App() {
     }
   });
   const [lockNotice, setLockNotice] = useState<string | null>(null);
+  const [showLoginGate, setShowLoginGate] = useState<boolean>(false);
   const [isExportingPersonelPptx, setIsExportingPersonelPptx] = useState<boolean>(false);
 
   // Toggle Ukuran Teks Global: 100%, 115%, 130%
@@ -309,10 +315,12 @@ export default function App() {
   );
 
   const handleLogout = useCallback(async () => {
+    setShowLoginGate(false);
     await clearSessionAndMemory(null);
   }, [clearSessionAndMemory]);
 
   const handleAutoLock = useCallback(() => {
+    setShowLoginGate(true);
     void clearSessionAndMemory(
       "Sesi dikunci otomatis karena tidak ada aktivitas selama 10 menit. Silakan masuk kembali."
     );
@@ -772,6 +780,18 @@ export default function App() {
       void flushOutboxIfPossible();
     }
   }, [kasubdis.isUnlocked, pendingOutboxCount, flushOutboxIfPossible]);
+
+  // Simpan ringkasan agregat NON-PII (statistik umum + regulasi Umum/Publik) untuk Mode Publik/Tamu
+  useEffect(() => {
+    if (!currentUser || loading) return;
+    if (data.length === 0 && regulations.length === 0) return;
+    const summary = computePublicAggregateSummary(
+      data as Personnel[],
+      regulations,
+      lastSyncedAt || activeVersionAt || new Date().toISOString()
+    );
+    savePublicAggregateSummary(summary);
+  }, [currentUser, loading, data, regulations, lastSyncedAt, activeVersionAt]);
 
   const handleGlobalSearchSubmit = useCallback(
     (mode: SearchMode, query: string) => {
@@ -1464,6 +1484,7 @@ export default function App() {
         lampiranMime: doc.lampiranMime,
         lampiranDataUrl: doc.lampiranDataUrl,
         replacedById: doc.replacedById,
+        isPublic: Boolean(doc.isPublic),
         isSeedData: false,
         updatedAt: now,
         updatedBy: "Administrator",
@@ -1776,6 +1797,7 @@ export default function App() {
     setSyncStatus(online ? "local_fallback" : "offline");
     setSyncDetail(online ? "Cache Lokal Bersih (0 Data)" : "Offline · Cache IndexedDB");
     setSyncNotice(null);
+    setShowLoginGate(true);
     setLockNotice(
       "Memori HP berhasil dikosongkan dan sesi login telah direset. Silakan masuk kembali."
     );
@@ -1959,15 +1981,23 @@ export default function App() {
   ]);
 
   if (!currentUser) {
-    return (
-      <LoginScreen
-        lockNotice={lockNotice}
-        onLoginSuccess={(u) => {
-          setLockNotice(null);
-          setCurrentUser(u);
-        }}
-      />
-    );
+    if (showLoginGate || Boolean(lockNotice)) {
+      return (
+        <LoginScreen
+          lockNotice={lockNotice}
+          onBackToPublic={() => {
+            setLockNotice(null);
+            setShowLoginGate(false);
+          }}
+          onLoginSuccess={(u) => {
+            setLockNotice(null);
+            setShowLoginGate(false);
+            setCurrentUser(u);
+          }}
+        />
+      );
+    }
+    return <PublicGuestView onOpenLogin={() => setShowLoginGate(true)} />;
   }
 
   const wibClock = formatWibClock(clockNow);

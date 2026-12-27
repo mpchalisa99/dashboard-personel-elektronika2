@@ -86,6 +86,7 @@ export interface HubRegulationDoc {
   lampiranMime?: string;
   lampiranDataUrl?: string;
   replacedById?: string;
+  isPublic?: boolean;
   isSeedData?: boolean;
   updatedAt: string;
   updatedBy: string;
@@ -725,6 +726,7 @@ export function upsertRegulation(
     lampiranMime: safeData.mime || existing?.lampiranMime,
     lampiranDataUrl: safeData.dataUrl !== undefined ? safeData.dataUrl : existing?.lampiranDataUrl,
     replacedById: input.replacedById !== undefined ? input.replacedById || undefined : existing?.replacedById,
+    isPublic: input.isPublic !== undefined ? Boolean(input.isPublic) : Boolean(existing?.isPublic),
     isSeedData: false,
     updatedAt: now,
     updatedBy: actor,

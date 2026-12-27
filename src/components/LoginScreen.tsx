@@ -11,16 +11,22 @@ import {
   EyeOff,
   AlertTriangle,
   ArrowRight,
+  ArrowLeft,
   ShieldCheck,
   Clock,
 } from "lucide-react";
 
 interface LoginScreenProps {
   onLoginSuccess: (user: UserProfile, passphrase: string) => void;
+  onBackToPublic?: () => void;
   lockNotice?: string | null;
 }
 
-export default function LoginScreen({ onLoginSuccess, lockNotice }: LoginScreenProps) {
+export default function LoginScreen({
+  onLoginSuccess,
+  onBackToPublic,
+  lockNotice,
+}: LoginScreenProps) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -124,9 +130,22 @@ export default function LoginScreen({ onLoginSuccess, lockNotice }: LoginScreenP
             </div>
           </div>
 
-          <div className="hidden sm:flex items-center gap-1.5 text-[13.5px] font-semibold text-[var(--theme-text-secondary)] shrink-0">
-            <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            <span>Akses Terenkripsi AES-256</span>
+          <div className="flex items-center gap-3 shrink-0">
+            <div className="hidden md:flex items-center gap-1.5 text-[13.5px] font-semibold text-[var(--theme-text-secondary)]">
+              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <span>Akses Terenkripsi AES-256</span>
+            </div>
+            {onBackToPublic && (
+              <button
+                id="btn-back-to-public"
+                type="button"
+                onClick={onBackToPublic}
+                className="min-h-[42px] px-3.5 py-2 rounded-lg border border-[var(--theme-card-border)] bg-[var(--theme-inset-bg)] hover:border-[var(--theme-accent-border)] text-[13px] font-bold text-[var(--theme-text-primary)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+                <span>Mode Publik</span>
+              </button>
+            )}
           </div>
         </div>
       </header>

@@ -194,6 +194,10 @@ export default function RegulasiPanel({ regulations }: RegulasiPanelProps) {
                     <span className="font-mono font-bold text-white">{displayNomor}</span>
                     <span className="text-zinc-600" aria-hidden="true">·</span>
                     <span className="font-mono text-zinc-300">v{doc.version || 1}</span>
+                    <span className="text-zinc-600" aria-hidden="true">·</span>
+                    <span className={doc.isPublic ? "text-emerald-300 font-semibold" : "text-zinc-400"}>
+                      {doc.isPublic ? "Umum/Publik" : "Internal"}
+                    </span>
                   </div>
                   <span className={`px-3 py-1 rounded-lg border text-[14px] font-bold ${statusClass}`}>
                     {doc.status}
