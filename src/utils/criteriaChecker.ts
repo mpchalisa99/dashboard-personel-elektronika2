@@ -30,8 +30,9 @@ export function calculateAge(birthDateStr: string | null | undefined): number {
 }
 
 // Helper: Calculate Masa Dinas Dalam Pangkat (MDDP) in years from TMT_PANGKAT
-export function calculateMDDP(tmtPangkatStr: string | null | undefined): number {
-  const tmt = toLocalDateFromFlexible(tmtPangkatStr);
+export function calculateMDDP(tmtPangkatStr: string | null | undefined, birthDateRaw?: string | null): number {
+  const birthIso = birthDateRaw ? parseFlexibleDate(birthDateRaw, { context: "birth_date" }) : undefined;
+  const tmt = toLocalDateFromFlexible(tmtPangkatStr, { context: "tmt", birthDateIso: birthIso || undefined });
   if (!tmt) return 0;
   const today = new Date();
   const diffTime = today.getTime() - tmt.getTime();
@@ -42,7 +43,9 @@ export function calculateMDDP(tmtPangkatStr: string | null | undefined): number 
 
 // Helper: Calculate Masa Jabatan / Durasi SKEP in years dynamically (real-time: Tanggal Saat Ini - Tanggal SKEP)
 export function calculateMasaJabatan(tmtJabatanStr: string | null | undefined, fallbackTmtPangkat?: string | null | undefined): number {
-  const targetDate = toLocalDateFromFlexible(tmtJabatanStr) || toLocalDateFromFlexible(fallbackTmtPangkat);
+  const targetDate =
+    toLocalDateFromFlexible(tmtJabatanStr, { context: "tmt" }) ||
+    toLocalDateFromFlexible(fallbackTmtPangkat, { context: "tmt" });
   if (!targetDate) return 0;
 
   const today = new Date();
@@ -330,7 +333,7 @@ export function checkUKPBataEligibility(
 
   // Verifikasi Berkas Administrasi: Tempat, Tanggal Lahir (TTL) & Usia
   const birthPlaceBata = person.TEMPAT_LAHIR || person.TMP_LAHIR || "";
-  const parsedTglBata = parseFlexibleDate(person.TGL_LAHIR);
+  const parsedTglBata = parseFlexibleDate(person.TGL_LAHIR, { context: "birth_date" });
   const ttlBata = [birthPlaceBata, parsedTglBata || person.TGL_LAHIR].filter(Boolean).join(", ");
   const ageInfoBata = getSafeBirthAge(person.TGL_LAHIR);
   checklist.push({
@@ -1639,8 +1642,11 @@ export function calculateRequiredMDP(pangkat: string, sumber: string, tahun: num
 }
 
 // 7. General UKP (Usul Kenaikan Pangkat) Checker covering all ranks (Perwira, Bintara, Tamtama)
-export function checkGeneralUKPEligibility(person: Personnel): EligibilityReport {
-  const mddp = calculateMDDP(person.TMT_PANGKAT);
+export function checkGeneralUKPEligibility(
+  person: Personnel,
+  ruleSet: ActiveRegulationRuleSet | undefined = activeCriteriaRuleSet
+): EligibilityReport {
+  const mddp = calculateMDDP(person.TMT_PANGKAT, person.TGL_LAHIR);
   const p = person.PANGKAT.trim().toLowerCase();
   const dikbang = String(person.DIKBANG || "").toLowerCase();
   const mdpInfo = calculateMDPInfo(person);
@@ -1821,9 +1827,12 @@ export function checkGeneralUKPEligibility(person: Personnel): EligibilityReport
     }
   }
 
-  const effectivePensiunIso = parseFlexibleDate(person.TGL_PENSIUN);
+  const parsedTglUkp = parseFlexibleDate(person.TGL_LAHIR, { context: "birth_date" });
+  const effectivePensiunIso =
+    parseFlexibleDate(person.TGL_PENSIUN, { context: "pensiun" }) ||
+    (parsedTglUkp ? calculateBUPAndPensionDate(parsedTglUkp, person.PANGKAT, ruleSet).tglPensiun : "");
   if (effectivePensiunIso) {
-    const pensiunDate = toLocalDateFromFlexible(effectivePensiunIso);
+    const pensiunDate = toLocalDateFromFlexible(effectivePensiunIso, { context: "pensiun" });
     const now = new Date();
     if (pensiunDate) {
       const remainsActive = pensiunDate > now;
@@ -1839,7 +1848,6 @@ export function checkGeneralUKPEligibility(person: Personnel): EligibilityReport
 
   // Verifikasi Berkas Administrasi: Tempat, Tanggal Lahir (TTL) & Usia
   const birthPlaceUkp = person.TEMPAT_LAHIR || person.TMP_LAHIR || "";
-  const parsedTglUkp = parseFlexibleDate(person.TGL_LAHIR);
   const ttlUkp = [birthPlaceUkp, parsedTglUkp || person.TGL_LAHIR].filter(Boolean).join(", ");
   const ageInfoUkp = getSafeBirthAge(person.TGL_LAHIR);
   checklist.push({

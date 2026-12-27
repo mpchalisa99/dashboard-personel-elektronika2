@@ -10,12 +10,20 @@ export interface DataVerificationIssue {
   type: "invalid_date" | "formula_error" | "unmapped_subkorps";
 }
 
+export interface AutoRepairEntry {
+  field: string;
+  rawValue: string;
+  repairedValue: string;
+  method: string;
+}
+
 export interface PersonnelSourceMeta {
   detectedKeys: string[];
   matchedFields: Record<string, string>;
   sourceLabels: string[];
   rawSnapshot?: Record<string, string>;
   verificationIssues?: DataVerificationIssue[];
+  autoRepairs?: AutoRepairEntry[];
 }
 
 export interface NormalizedPersonnel extends Personnel {
@@ -70,16 +78,21 @@ export function cleanTextField(val: unknown): string {
 
 const MONTH_MAP: Record<string, number> = {
   jan: 1,
+  janu: 1,
   januari: 1,
   january: 1,
   feb: 2,
+  febr: 2,
   februari: 2,
+  peb: 2,
   pebruari: 2,
   february: 2,
   mar: 3,
+  mart: 3,
   maret: 3,
   march: 3,
   apr: 4,
+  apri: 4,
   april: 4,
   mei: 5,
   may: 5,
@@ -92,24 +105,39 @@ const MONTH_MAP: Record<string, number> = {
   agt: 8,
   ags: 8,
   agu: 8,
+  agst: 8,
+  agust: 8,
   agustus: 8,
   aug: 8,
+  augst: 8,
   august: 8,
   sep: 9,
   sept: 9,
   september: 9,
   okt: 10,
+  okto: 10,
   oktober: 10,
   oct: 10,
+  octo: 10,
   october: 10,
   nop: 11,
   nov: 11,
+  nopember: 11,
   november: 11,
   des: 12,
+  dese: 12,
   desember: 12,
   dec: 12,
+  dece: 12,
   december: 12,
 };
+
+export type DateSemanticContext = "birth_date" | "tmt" | "pensiun" | "general";
+
+export interface DateParseContextOptions {
+  context?: DateSemanticContext;
+  birthDateIso?: string;
+}
 
 function formatIsoDate(year: number, month: number, day: number): string {
   if (
@@ -136,110 +164,466 @@ function formatIsoDate(year: number, month: number, day: number): string {
   return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
-/**
- * Mengurai berbagai format tanggal (ISO YYYY-MM-DD, DD/MM/YYYY, DD-MM-YYYY,
- * nama bulan Indonesia/Inggris, atau Excel Serial Number) menjadi YYYY-MM-DD.
- */
-export function parseFlexibleDate(raw: unknown): string {
-  if (raw === null || raw === undefined) return "";
-
-  if (raw instanceof Date) {
-    if (Number.isNaN(raw.getTime())) return "";
-    return formatIsoDate(raw.getFullYear(), raw.getMonth() + 1, raw.getDate());
-  }
-
-  // Numeric Excel serial date (e.g. 29345 -> 1980-05-04)
-  if (typeof raw === "number") {
-    if (!Number.isFinite(raw) || raw < 1000 || raw > 90000) return "";
-    const utcMs = Math.round((raw - 25569) * 86400 * 1000);
-    const d = new Date(utcMs);
-    if (Number.isNaN(d.getTime())) return "";
-    return formatIsoDate(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
-  }
-
-  const s = String(raw).trim();
-  if (!s || EMPTY_STRINGS.has(s.toLowerCase())) return "";
-
-  // String angka Excel serial (misal "29345" atau "36526.0")
-  if (/^\d{4,6}(\.\d+)?$/.test(s)) {
-    const num = Number(s);
-    if (num >= 1000 && num <= 90000) {
-      const utcMs = Math.round((num - 25569) * 86400 * 1000);
-      const d = new Date(utcMs);
-      if (!Number.isNaN(d.getTime())) {
-        return formatIsoDate(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
-      }
-    }
-    return "";
-  }
-
-  // ISO with time or plain YYYY-MM-DD / YYYY/MM/DD / YYYY.MM.DD
-  const isoMatch = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$/.exec(s);
-  if (isoMatch) {
-    return formatIsoDate(Number(isoMatch[1]), Number(isoMatch[2]), Number(isoMatch[3]));
-  }
-
-  // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY (with smart MM/DD fallback if middle > 12)
-  const dmyMatch = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?:[T\s].*)?$/.exec(s);
-  if (dmyMatch) {
-    let part1 = Number(dmyMatch[1]);
-    let part2 = Number(dmyMatch[2]);
-    const year = Number(dmyMatch[3]);
-    if (part2 > 12 && part1 <= 12) {
-      // MM/DD/YYYY
-      return formatIsoDate(year, part1, part2);
-    }
-    return formatIsoDate(year, part2, part1);
-  }
-
-  // DD-MM-YY or DD/MM/YY (dua digit tahun, asumsikan 1940-2039)
-  const dmyShortYear = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2})$/.exec(s);
-  if (dmyShortYear) {
-    const day = Number(dmyShortYear[1]);
-    const month = Number(dmyShortYear[2]);
-    const yy = Number(dmyShortYear[3]);
-    const year = yy >= 40 ? 1900 + yy : 2000 + yy;
-    return formatIsoDate(year, month, day);
-  }
-
-  // Format teks nama bulan: "12 Mei 1980", "12-Mei-1980", "05 Ags 1985", "May 12, 1980"
-  const textDmy = /^(\d{1,2})[\s\-./]+([a-zA-Z]+)[\s\-.,/]+(\d{4})$/.exec(s);
-  if (textDmy) {
-    const day = Number(textDmy[1]);
-    const mKey = textDmy[2].toLowerCase();
-    const month = MONTH_MAP[mKey];
-    const year = Number(textDmy[3]);
-    if (month) return formatIsoDate(year, month, day);
-  }
-
-  const textMdy = /^([a-zA-Z]+)[\s\-./]+(\d{1,2})[\s\-.,/]+(\d{4})$/.exec(s);
-  if (textMdy) {
-    const mKey = textMdy[1].toLowerCase();
-    const month = MONTH_MAP[mKey];
-    const day = Number(textMdy[2]);
-    const year = Number(textMdy[3]);
-    if (month) return formatIsoDate(year, month, day);
-  }
-
-  // Format kompak 8 digit YYYYMMDD atau DDMMYYYY
-  const compact = /^(\d{4})(\d{2})(\d{2})$/.exec(s);
-  if (compact) {
-    const yr = Number(compact[1]);
-    if (yr >= 1930 && yr <= 2099) {
-      return formatIsoDate(yr, Number(compact[2]), Number(compact[3]));
-    }
-    // Coba DDMMYYYY
-    const yr2 = Number(s.slice(4, 8));
-    if (yr2 >= 1930 && yr2 <= 2099) {
-      return formatIsoDate(yr2, Number(s.slice(2, 4)), Number(s.slice(0, 2)));
-    }
-  }
-
-  return "";
+function sanitizeDirtyDateString(raw: unknown): string {
+  return String(raw ?? "")
+    // Hapus zero-width spaces, BOM, soft-hyphen, bidirectional marks, dan NBSP
+    .replace(/[\u200B-\u200F\u202A-\u202E\uFEFF\u00AD]/g, "")
+    .replace(/\u00A0/g, " ")
+    // Hapus karakter kontrol ASCII selain spasi
+    .replace(/[\u0000-\u001F\u007F]+/g, " ")
+    // Hapus awalan label umum seperti "Tgl:", "Tanggal:", "TMT:", "Lahir:"
+    .replace(/^(?:tgl\.?|tanggal|tmt|lahir|ttl|skep)\s*[:=\-]?\s*/i, "")
+    // Hapus sufiks zona waktu/catatan ringan di belakang
+    .replace(/\s*\((?:valid|tetap|sementara|ok|wib)\)\s*$/i, "")
+    .replace(/\s+(?:wib|wita|wit)\s*$/i, "")
+    // Rapikan spasi di sekitar pemisah angka tanggal (mis. "10 - 08 / 1970" -> "10-08/1970")
+    .replace(/\s*([-/.])\s*/g, "$1")
+    .replace(/\s+/g, " ")
+    .replace(/[.,;:\s]+$/g, "")
+    .trim();
 }
 
-export function toLocalDateFromFlexible(raw: unknown): Date | null {
-  const iso = parseFlexibleDate(raw);
+function resolveTwoDigitYear(
+  yy: number,
+  context: DateSemanticContext = "general",
+  birthYear?: number
+): number {
+  const currentYear = new Date().getFullYear();
+  if (context === "birth_date") {
+    const candidate2000 = 2000 + yy;
+    // Untuk TGLLAHIR personel aktif (1945-2010): 2000..2012 masuk akal, selebihnya 19xx
+    if (yy <= 12 && candidate2000 <= Math.min(2012, currentYear - 15)) {
+      return candidate2000;
+    }
+    return 1900 + yy;
+  }
+
+  if (context === "tmt") {
+    const c19 = 1900 + yy;
+    const c20 = 2000 + yy;
+    const minTmtYear = birthYear ? birthYear + 14 : 1960;
+    const c20Valid = c20 <= currentYear + 2 && c20 >= minTmtYear;
+    const c19Valid = c19 >= minTmtYear && c19 <= currentYear;
+    if (c20Valid && !c19Valid) return c20;
+    if (c19Valid && !c20Valid) return c19;
+    if (yy >= 60) return c19;
+    return c20 <= currentYear + 2 ? c20 : c19;
+  }
+
+  if (context === "pensiun") {
+    const c20 = 2000 + yy;
+    return c20 <= 2085 ? c20 : 1900 + yy;
+  }
+
+  return yy >= 40 ? 1900 + yy : 2000 + yy;
+}
+
+function scoreDateCandidate(
+  iso: string,
+  opts?: DateParseContextOptions
+): number {
+  if (!iso) return -1;
+  const year = Number(iso.slice(0, 4));
+  const currentYear = new Date().getFullYear();
+  const context = opts?.context || "general";
+  const birthYear = opts?.birthDateIso ? Number(opts.birthDateIso.slice(0, 4)) : 0;
+
+  if (context === "birth_date") {
+    if (year < 1935 || year > currentYear - 14) return -1;
+    // Rentang ideal kelahiran personel aktif 1945–2010
+    return year >= 1945 && year <= 2010 ? 100 : 50;
+  }
+
+  if (context === "tmt") {
+    if (year < 1955 || year > currentYear + 2) return -1;
+    if (opts?.birthDateIso && iso <= opts.birthDateIso) return -1;
+    if (birthYear >= 1935 && year < birthYear + 14) return 10;
+    return year >= 1975 && year <= currentYear + 1 ? 100 : 70;
+  }
+
+  if (context === "pensiun") {
+    if (year < 1980 || year > currentYear + 45) return -1;
+    if (birthYear >= 1935 && year < birthYear + 35) return -1;
+    return 100;
+  }
+
+  return year >= 1930 && year <= 2095 ? 80 : 30;
+}
+
+function buildYearMonthDayIso(
+  year: number,
+  p1: number,
+  p2: number,
+  order: "dmy" | "mdy" | "auto",
+  opts?: DateParseContextOptions
+): { iso: string; swapped: boolean } {
+  if (order === "dmy") {
+    const iso = formatIsoDate(year, p2, p1);
+    return { iso: scoreDateCandidate(iso, opts) >= 0 ? iso : "", swapped: false };
+  }
+  if (order === "mdy") {
+    const iso = formatIsoDate(year, p1, p2);
+    return { iso: scoreDateCandidate(iso, opts) >= 0 ? iso : "", swapped: true };
+  }
+
+  // auto: jika bulan (>12) ada di posisi pertama sedangkan posisi kedua <=12 -> MM-DD terbalik!
+  if (p2 > 12 && p1 <= 12) {
+    const swappedIso = formatIsoDate(year, p1, p2);
+    if (scoreDateCandidate(swappedIso, opts) >= 0) {
+      return { iso: swappedIso, swapped: true };
+    }
+    return { iso: "", swapped: false };
+  }
+
+  const dmyIso = formatIsoDate(year, p2, p1);
+  if (scoreDateCandidate(dmyIso, opts) >= 0) {
+    return { iso: dmyIso, swapped: false };
+  }
+  const mdyIso = formatIsoDate(year, p1, p2);
+  if (scoreDateCandidate(mdyIso, opts) >= 0) {
+    return { iso: mdyIso, swapped: true };
+  }
+  return { iso: "", swapped: false };
+}
+
+function parseExcelSerialCandidate(serial: number, opts?: DateParseContextOptions): string {
+  if (!Number.isFinite(serial) || serial < 1000 || serial > 90000) return "";
+  const utcMs = Math.round((serial - 25569) * 86400 * 1000);
+  const d = new Date(utcMs);
+  if (Number.isNaN(d.getTime())) return "";
+  const iso = formatIsoDate(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+  return scoreDateCandidate(iso, opts) >= 0 ? iso : "";
+}
+
+export interface SelfHealDateResult {
+  iso: string;
+  display: string;
+  method:
+    | "date_object"
+    | "excel_serial"
+    | "iso_pattern"
+    | "dmy_mdy_pattern"
+    | "month_name"
+    | "concatenated_separator"
+    | "pure_digits"
+    | "none";
+  repaired: boolean;
+  swappedMmDd: boolean;
+  rawValue: string;
+}
+
+/**
+ * Self-Healing Date Engine:
+ * Menjalankan fallback berlapis (Date -> Excel serial tervalidasi -> regex separator & nama bulan ->
+ * pola terpotong seperti "10-081970" / "10.08/70" -> ekstraksi digit murni "10081970" / "5081970")
+ * dengan validasi logis bulan 1-12, hari 1-31, swap MM-DD otomatis, dan rentang tahun kontekstual.
+ */
+export function selfHealDate(
+  raw: unknown,
+  opts?: DateParseContextOptions
+): SelfHealDateResult {
+  const emptyResult = (rawStr = ""): SelfHealDateResult => ({
+    iso: "",
+    display: "",
+    method: "none",
+    repaired: false,
+    swappedMmDd: false,
+    rawValue: rawStr,
+  });
+
+  if (raw === null || raw === undefined) return emptyResult("");
+
+  const context: DateSemanticContext = opts?.context || "general";
+  const birthYear = opts?.birthDateIso ? Number(opts.birthDateIso.slice(0, 4)) : undefined;
+
+  if (raw instanceof Date) {
+    if (Number.isNaN(raw.getTime())) return emptyResult(String(raw));
+    const iso = formatIsoDate(raw.getFullYear(), raw.getMonth() + 1, raw.getDate());
+    if (!iso || scoreDateCandidate(iso, opts) < 0) return emptyResult(iso || String(raw));
+    return {
+      iso,
+      display: isoToDDMMYYYY(iso),
+      method: "date_object",
+      repaired: false,
+      swappedMmDd: false,
+      rawValue: iso,
+    };
+  }
+
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw) || raw === 0) return emptyResult("");
+    const iso = parseExcelSerialCandidate(raw, opts);
+    if (!iso) return emptyResult(String(raw));
+    return {
+      iso,
+      display: isoToDDMMYYYY(iso),
+      method: "excel_serial",
+      repaired: false,
+      swappedMmDd: false,
+      rawValue: String(raw),
+    };
+  }
+
+  const rawText = String(raw).trim();
+  if (!rawText || EMPTY_STRINGS.has(rawText.toLowerCase()) || isExcelFormulaError(rawText)) {
+    return emptyResult(rawText);
+  }
+
+  const s = sanitizeDirtyDateString(rawText);
+  if (!s) return emptyResult(rawText);
+
+  const isCleanIsoOriginal = /^\d{4}-\d{2}-\d{2}$/.test(rawText);
+
+  // Metode 1: String angka serial Excel (jangan jalankan untuk string 6 digit berawalan 0 seperti "051285" atau tanggal 8 digit!)
+  if (/^\d{4,6}(\.\d+)?$/.test(s) && !(s.length === 6 && s.startsWith("0"))) {
+    const num = Number(s);
+    const serialIso = parseExcelSerialCandidate(num, opts);
+    if (serialIso) {
+      return {
+        iso: serialIso,
+        display: isoToDDMMYYYY(serialIso),
+        method: "excel_serial",
+        repaired: rawText !== s,
+        swappedMmDd: false,
+        rawValue: rawText,
+      };
+    }
+  }
+
+  // Metode 2A: ISO YYYY-MM-DD / YYYY/MM/DD / YYYY.MM.DD (termasuk di dalam teks kotor)
+  const isoMatch = /(?:^|\D)(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?=$|\D|[T\s])/.exec(s);
+  if (isoMatch) {
+    const iso = formatIsoDate(Number(isoMatch[1]), Number(isoMatch[2]), Number(isoMatch[3]));
+    if (iso && scoreDateCandidate(iso, opts) >= 0) {
+      return {
+        iso,
+        display: isoToDDMMYYYY(iso),
+        method: "iso_pattern",
+        repaired: !isCleanIsoOriginal,
+        swappedMmDd: false,
+        rawValue: rawText,
+      };
+    }
+  }
+
+  // Metode 2B: DD[-/.]MM[-/.]YYYY (mendukung pemisah campuran mis. "10.08/1970" dan auto-swap MM-DD)
+  const dmyMatch = /(?:^|\D)(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?=$|\D|[T\s])/.exec(s);
+  if (dmyMatch) {
+    const res = buildYearMonthDayIso(
+      Number(dmyMatch[3]),
+      Number(dmyMatch[1]),
+      Number(dmyMatch[2]),
+      "auto",
+      opts
+    );
+    if (res.iso) {
+      return {
+        iso: res.iso,
+        display: isoToDDMMYYYY(res.iso),
+        method: "dmy_mdy_pattern",
+        repaired: res.swapped || rawText !== s || /[-.]/.test(dmyMatch[0]),
+        swappedMmDd: res.swapped,
+        rawValue: rawText,
+      };
+    }
+  }
+
+  // Metode 2C: DD[-/.]MM[-/.]YY (mis. "10.08/70", "10-8-70", dengan kontekstual abad & auto-swap MM-DD)
+  const dmyShort = /(?:^|\D)(\d{1,2})[-/.](\d{1,2})[-/.](\d{2})(?=$|\D)/.exec(s);
+  if (dmyShort) {
+    const yr = resolveTwoDigitYear(Number(dmyShort[3]), context, birthYear);
+    const res = buildYearMonthDayIso(yr, Number(dmyShort[1]), Number(dmyShort[2]), "auto", opts);
+    if (res.iso) {
+      return {
+        iso: res.iso,
+        display: isoToDDMMYYYY(res.iso),
+        method: "dmy_mdy_pattern",
+        repaired: true,
+        swappedMmDd: res.swapped,
+        rawValue: rawText,
+      };
+    }
+  }
+
+  // Metode 2D: Pola teks nama bulan Indonesia/Inggris (4 atau 2 digit tahun, dengan/tanpa spasi, mis. "10 Ags 1970", "10Ags70")
+  const textDmy = /(\d{1,2})[\s\-.,/]*([a-zA-Z]{3,12})[\s\-.,/]*(\d{2,4})/.exec(s);
+  if (textDmy) {
+    const mNum = MONTH_MAP[textDmy[2].toLowerCase()];
+    if (mNum) {
+      const yrRaw = textDmy[3];
+      const yr = yrRaw.length === 2 ? resolveTwoDigitYear(Number(yrRaw), context, birthYear) : Number(yrRaw);
+      const iso = formatIsoDate(yr, mNum, Number(textDmy[1]));
+      if (iso && scoreDateCandidate(iso, opts) >= 0) {
+        return {
+          iso,
+          display: isoToDDMMYYYY(iso),
+          method: "month_name",
+          repaired: true,
+          swappedMmDd: false,
+          rawValue: rawText,
+        };
+      }
+    }
+  }
+
+  const textMdy = /([a-zA-Z]{3,12})[\s\-.,/]+(\d{1,2})[\s\-.,/]+(\d{2,4})/.exec(s);
+  if (textMdy) {
+    const mNum = MONTH_MAP[textMdy[1].toLowerCase()];
+    if (mNum) {
+      const yrRaw = textMdy[3];
+      const yr = yrRaw.length === 2 ? resolveTwoDigitYear(Number(yrRaw), context, birthYear) : Number(yrRaw);
+      const iso = formatIsoDate(yr, mNum, Number(textMdy[2]));
+      if (iso && scoreDateCandidate(iso, opts) >= 0) {
+        return {
+          iso,
+          display: isoToDDMMYYYY(iso),
+          method: "month_name",
+          repaired: true,
+          swappedMmDd: false,
+          rawValue: rawText,
+        };
+      }
+    }
+  }
+
+  // Metode 3: Pemisah terpotong/setengah menempel ("10-081970", "1008-1970", "1970-0810", "10-0870")
+  const halfSepPatterns: Array<{
+    rx: RegExp;
+    parse: (m: RegExpExecArray) => { year: number; p1: number; p2: number; order: "dmy" | "auto" };
+  }> = [
+    {
+      // "10-081970" atau "10.081970" atau "10 081970"
+      rx: /(?:^|\D)(\d{1,2})[-/.\s](\d{2})(\d{4})(?=$|\D)/,
+      parse: (m) => ({ year: Number(m[3]), p1: Number(m[1]), p2: Number(m[2]), order: "auto" }),
+    },
+    {
+      // "1008-1970" atau "1008/1970"
+      rx: /(?:^|\D)(\d{2})(\d{2})[-/.\s](\d{4})(?=$|\D)/,
+      parse: (m) => ({ year: Number(m[3]), p1: Number(m[1]), p2: Number(m[2]), order: "auto" }),
+    },
+    {
+      // "1970-0810" atau "197008-10"
+      rx: /(?:^|\D)(\d{4})[-/.\s](\d{2})(\d{2})(?=$|\D)/,
+      parse: (m) => ({ year: Number(m[1]), p1: Number(m[3]), p2: Number(m[2]), order: "dmy" }),
+    },
+    {
+      rx: /(?:^|\D)(\d{4})(\d{2})[-/.\s](\d{1,2})(?=$|\D)/,
+      parse: (m) => ({ year: Number(m[1]), p1: Number(m[3]), p2: Number(m[2]), order: "dmy" }),
+    },
+    {
+      // "10-0870" atau "1008-70"
+      rx: /(?:^|\D)(\d{1,2})[-/.\s](\d{2})(\d{2})(?=$|\D)/,
+      parse: (m) => ({
+        year: resolveTwoDigitYear(Number(m[3]), context, birthYear),
+        p1: Number(m[1]),
+        p2: Number(m[2]),
+        order: "auto",
+      }),
+    },
+  ];
+
+  for (const hp of halfSepPatterns) {
+    const m = hp.rx.exec(s);
+    if (!m) continue;
+    const { year, p1, p2, order } = hp.parse(m);
+    const res = buildYearMonthDayIso(year, p1, p2, order, opts);
+    if (res.iso) {
+      return {
+        iso: res.iso,
+        display: isoToDDMMYYYY(res.iso),
+        method: "concatenated_separator",
+        repaired: true,
+        swappedMmDd: res.swapped,
+        rawValue: rawText,
+      };
+    }
+  }
+
+  // Metode 4: Ekstraksi digit murni ("10081970", "10 08 1970", "5081970", "100870", dll.)
+  // Tolak teks kalimat panjang yang bukan tanggal (mis. "Kapten Lek 2024")
+  const alphaCount = (s.match(/[a-zA-Z]/g) || []).length;
+  const digitsOnly = s.replace(/\D+/g, "");
+  if (alphaCount === 0 && digitsOnly.length >= 6 && digitsOnly.length <= 8) {
+    const candidates: Array<{ iso: string; score: number; swapped: boolean }> = [];
+    const pushCand = (iso: string, swapped: boolean, bonus = 0) => {
+      const sc = scoreDateCandidate(iso, opts);
+      if (sc >= 0) candidates.push({ iso, score: sc + bonus, swapped });
+    };
+
+    if (digitsOnly.length === 8) {
+      // YYYYMMDD
+      const yFirst = Number(digitsOnly.slice(0, 4));
+      if (yFirst >= 1930 && yFirst <= 2095) {
+        pushCand(
+          formatIsoDate(yFirst, Number(digitsOnly.slice(4, 6)), Number(digitsOnly.slice(6, 8))),
+          false,
+          20
+        );
+      }
+      // DDMMYYYY & MMDDYYYY
+      const yLast = Number(digitsOnly.slice(4, 8));
+      const a = Number(digitsOnly.slice(0, 2));
+      const b = Number(digitsOnly.slice(2, 4));
+      pushCand(formatIsoDate(yLast, b, a), false, a > 12 ? 15 : 10);
+      pushCand(formatIsoDate(yLast, a, b), true, b > 12 && a <= 12 ? 18 : 0);
+    } else if (digitsOnly.length === 7) {
+      const yLast = Number(digitsOnly.slice(3, 7));
+      // D MM YYYY (mis. "5081970" -> 05-08-1970)
+      pushCand(
+        formatIsoDate(yLast, Number(digitsOnly.slice(1, 3)), Number(digitsOnly.slice(0, 1))),
+        false,
+        10
+      );
+      // DD M YYYY (mis. "1081970" -> 10-08-1970)
+      pushCand(
+        formatIsoDate(yLast, Number(digitsOnly.slice(2, 3)), Number(digitsOnly.slice(0, 2))),
+        false,
+        8
+      );
+    } else if (digitsOnly.length === 6) {
+      // DDMMYY (mis. "100870" -> 10-08-1970)
+      const yyLast = resolveTwoDigitYear(Number(digitsOnly.slice(4, 6)), context, birthYear);
+      const a = Number(digitsOnly.slice(0, 2));
+      const b = Number(digitsOnly.slice(2, 4));
+      pushCand(formatIsoDate(yyLast, b, a), false, a > 12 ? 15 : 10);
+      pushCand(formatIsoDate(yyLast, a, b), true, b > 12 && a <= 12 ? 18 : 0);
+      // YYMMDD
+      const yyFirst = resolveTwoDigitYear(Number(digitsOnly.slice(0, 2)), context, birthYear);
+      pushCand(
+        formatIsoDate(yyFirst, Number(digitsOnly.slice(2, 4)), Number(digitsOnly.slice(4, 6))),
+        false,
+        2
+      );
+    }
+
+    if (candidates.length > 0) {
+      candidates.sort((x, y) => y.score - x.score);
+      const best = candidates[0];
+      return {
+        iso: best.iso,
+        display: isoToDDMMYYYY(best.iso),
+        method: "pure_digits",
+        repaired: true,
+        swappedMmDd: best.swapped,
+        rawValue: rawText,
+      };
+    }
+  }
+
+  return emptyResult(rawText);
+}
+
+/**
+ * Mengurai berbagai format tanggal (ISO YYYY-MM-DD, DD/MM/YYYY, DD-MM-YYYY,
+ * teks kotor seperti "10-081970", "10081970", "10.08/70", "10 Ags 1970",
+ * atau Excel Serial Number) menjadi YYYY-MM-DD secara otonom.
+ */
+export function parseFlexibleDate(raw: unknown, opts?: DateParseContextOptions): string {
+  return selfHealDate(raw, opts).iso;
+}
+
+export function toLocalDateFromFlexible(raw: unknown, opts?: DateParseContextOptions): Date | null {
+  const iso = parseFlexibleDate(raw, opts);
   if (!iso) return null;
   const [y, m, d] = iso.split("-").map(Number);
   const dt = new Date(y, m - 1, d);
@@ -257,86 +641,37 @@ export interface ParsedDateDetailed {
   display: string;
   isError: boolean;
   isFormulaError: boolean;
+  repaired?: boolean;
+  repairMethod?: SelfHealDateResult["method"];
+  swappedMmDd?: boolean;
   rawValue: string;
   reason?: string;
 }
 
 /**
  * Mengurai berbagai format tanggal (Date, Excel serial epoch 1899-12-30, DD-MM-YYYY,
- * DD/MM/YYYY, YYYY-MM-DD, nama bulan) secara defensif tanpa melempar exception.
+ * teks kotor, nama bulan, atau digit rapat) secara self-healing tanpa melempar exception.
  * Nilai non-tanggal (mis. "Kapten" pada TMTPKT) atau error Excel (#N/A, #REF!, #VALUE!)
- * ditandai isError=true dengan iso="" agar dicatat secara senyap di log verifikasi.
+ * ditandai isError=true dengan iso="" agar dicatat di log verifikasi.
  */
-export function parseDateDetailed(raw: unknown): ParsedDateDetailed {
+export function parseDateDetailed(
+  raw: unknown,
+  opts?: DateParseContextOptions
+): ParsedDateDetailed {
   if (raw === null || raw === undefined) {
     return { iso: "", display: "", isError: false, isFormulaError: false, rawValue: "" };
   }
 
-  if (raw instanceof Date) {
-    if (Number.isNaN(raw.getTime())) {
-      return {
-        iso: "",
-        display: "",
-        isError: true,
-        isFormulaError: false,
-        rawValue: String(raw),
-        reason: "Objek tanggal tidak valid",
-      };
-    }
-    const iso = formatIsoDate(raw.getFullYear(), raw.getMonth() + 1, raw.getDate());
-    return {
-      iso,
-      display: iso ? isoToDDMMYYYY(iso) : "",
-      isError: !iso,
-      isFormulaError: false,
-      rawValue: iso || String(raw),
-      reason: iso ? undefined : "Tanggal di luar rentang valid (1920-2100)",
-    };
+  if (typeof raw === "number" && (!Number.isFinite(raw) || raw === 0)) {
+    return { iso: "", display: "", isError: false, isFormulaError: false, rawValue: "" };
   }
 
-  if (typeof raw === "number") {
-    if (!Number.isFinite(raw) || raw === 0) {
-      return { iso: "", display: "", isError: false, isFormulaError: false, rawValue: "" };
-    }
-    if (raw < 1000 || raw > 90000) {
-      return {
-        iso: "",
-        display: "",
-        isError: true,
-        isFormulaError: false,
-        rawValue: String(raw),
-        reason: "Angka serial tanggal di luar rentang valid",
-      };
-    }
-    const utcMs = Math.round((raw - 25569) * 86400 * 1000);
-    const d = new Date(utcMs);
-    if (Number.isNaN(d.getTime())) {
-      return {
-        iso: "",
-        display: "",
-        isError: true,
-        isFormulaError: false,
-        rawValue: String(raw),
-        reason: "Gagal mengonversi serial tanggal Excel",
-      };
-    }
-    const iso = formatIsoDate(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
-    return {
-      iso,
-      display: iso ? isoToDDMMYYYY(iso) : "",
-      isError: !iso,
-      isFormulaError: false,
-      rawValue: String(raw),
-      reason: iso ? undefined : "Serial tanggal Excel menghasilkan tanggal tidak valid",
-    };
-  }
-
-  const s = String(raw).trim();
-  if (!s || EMPTY_STRINGS.has(s.toLowerCase())) {
+  const s = raw instanceof Date ? String(raw) : String(raw).trim();
+  if (!s || (!(raw instanceof Date) && EMPTY_STRINGS.has(s.toLowerCase()))) {
     return { iso: "", display: "", isError: false, isFormulaError: false, rawValue: s };
   }
 
-  if (isExcelFormulaError(s)) {
+  if (!(raw instanceof Date) && isExcelFormulaError(s)) {
     return {
       iso: "",
       display: "",
@@ -347,13 +682,16 @@ export function parseDateDetailed(raw: unknown): ParsedDateDetailed {
     };
   }
 
-  const parsedIso = parseFlexibleDate(raw);
-  if (parsedIso) {
+  const healed = selfHealDate(raw, opts);
+  if (healed.iso) {
     return {
-      iso: parsedIso,
-      display: isoToDDMMYYYY(parsedIso),
+      iso: healed.iso,
+      display: healed.display,
       isError: false,
       isFormulaError: false,
+      repaired: healed.repaired,
+      repairMethod: healed.method,
+      swappedMmDd: healed.swappedMmDd,
       rawValue: s,
     };
   }
@@ -368,44 +706,47 @@ export function parseDateDetailed(raw: unknown): ParsedDateDetailed {
   };
 }
 
-export function formatIndonesianDateDisplay(raw: unknown): string {
-  const iso = parseFlexibleDate(raw);
+export function formatIndonesianDateDisplay(raw: unknown, opts?: DateParseContextOptions): string {
+  const iso = parseFlexibleDate(raw, opts);
   if (!iso) return "-";
   return isoToDDMMYYYY(iso);
 }
 
 /**
- * Memecah kolom gabungan TTL (contoh: "Bandung, 12-05-1980", "Jakarta / 1985-04-02", "Solo 5 Mei 1979")
+ * Memecah kolom gabungan TTL (contoh: "Bandung, 12-05-1980", "Jakarta / 10-081970", "Solo 10 Ags 70")
  */
 export function splitCombinedTTL(raw: unknown): { tmpLahir: string; tglLahir: string } {
   const s = cleanTextField(raw);
   if (!s) return { tmpLahir: "", tglLahir: "" };
 
-  // Jika seluruh string langsung berupa tanggal valid
-  const wholeDate = parseFlexibleDate(s);
-  if (wholeDate) {
+  // Jika seluruh string langsung berupa tanggal valid (termasuk format kotor seperti "10-081970")
+  const wholeDate = parseFlexibleDate(s, { context: "birth_date" });
+  if (wholeDate && !/[a-zA-Z]{4,}/.test(s.replace(/\b(jan|feb|peb|mar|apr|mei|may|jun|jul|ags|agt|agst|agu|agust|aug|sep|sept|okt|oct|nop|nov|des|dec)[a-z]*\b/gi, ""))) {
     return { tmpLahir: "", tglLahir: wholeDate };
   }
 
-  // Pisah berdasarkan koma atau slash atau titik koma
-  const sepMatch = /^(.+?)[,;/|]+\s*(.+)$/.exec(s);
+  // Pisah berdasarkan koma, slash, titik koma, pipe, atau tanda hubung berjarak
+  const sepMatch = /^(.+?)(?:[,;/|]+|\s+-\s+)\s*(.+)$/.exec(s);
   if (sepMatch) {
     const left = cleanTextField(sepMatch[1]);
     const right = cleanTextField(sepMatch[2]);
-    const parsedRight = parseFlexibleDate(right);
+    const parsedRight = parseFlexibleDate(right, { context: "birth_date" });
     if (parsedRight) {
       return { tmpLahir: left, tglLahir: parsedRight };
     }
-    const parsedLeft = parseFlexibleDate(left);
+    const parsedLeft = parseFlexibleDate(left, { context: "birth_date" });
     if (parsedLeft) {
       return { tmpLahir: right, tglLahir: parsedLeft };
     }
   }
 
-  // Coba deteksi tanggal di akhir kalimat tanpa koma: "Surabaya 12-05-1980" atau "Surabaya 12 Mei 1980"
-  const tailMatch = /^([A-Za-z.\s()-]{2,}?)\s+(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}\s+[A-Za-z]+\s+\d{4})$/.exec(s);
+  // Coba deteksi tanggal kotor di akhir kalimat tanpa koma: "Surabaya 10-081970" atau "Surabaya 10.08/70" atau "Surabaya 10 Ags 1970"
+  const tailMatch =
+    /^([A-Za-z.\s()-]{2,}?)\s+(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.\s]\d{4,6}|\d{6,8}|\d{1,2}[\s\-.,]*[A-Za-z]{3,12}[\s\-.,]*\d{2,4})$/.exec(
+      s
+    );
   if (tailMatch) {
-    const parsedTail = parseFlexibleDate(tailMatch[2]);
+    const parsedTail = parseFlexibleDate(tailMatch[2], { context: "birth_date" });
     if (parsedTail) {
       return { tmpLahir: cleanTextField(tailMatch[1]), tglLahir: parsedTail };
     }
@@ -425,7 +766,7 @@ export interface SafeAgeInfo {
 }
 
 export function getSafeBirthAge(tglLahirRaw: unknown): SafeAgeInfo {
-  const dt = toLocalDateFromFlexible(tglLahirRaw);
+  const dt = toLocalDateFromFlexible(tglLahirRaw, { context: "birth_date" });
   if (!dt) {
     return {
       age: null,
@@ -516,14 +857,24 @@ function pickDateAlias(
   lookup: Map<string, { rawKey: string; value: unknown }>,
   aliases: string[],
   fieldLabel?: string,
-  issues?: DataVerificationIssue[]
+  issues?: DataVerificationIssue[],
+  dateOpts?: DateParseContextOptions,
+  autoRepairs?: AutoRepairEntry[]
 ): { value: string; display: string; matchedKey?: string } {
   for (const alias of aliases) {
     const ck = canonicalKey(alias);
     const hit = lookup.get(ck);
     if (hit && hit.value !== null && hit.value !== undefined && String(hit.value).trim() !== "") {
-      const detailed = parseDateDetailed(hit.value);
+      const detailed = parseDateDetailed(hit.value, dateOpts);
       if (detailed.iso) {
+        if (detailed.repaired && fieldLabel && autoRepairs) {
+          autoRepairs.push({
+            field: fieldLabel,
+            rawValue: detailed.rawValue,
+            repairedValue: detailed.iso,
+            method: detailed.repairMethod || "self_heal",
+          });
+        }
         return { value: detailed.iso, display: detailed.display, matchedKey: hit.rawKey };
       }
       if (detailed.isError && fieldLabel && issues) {
@@ -546,8 +897,9 @@ export function normalizeNrp(raw: unknown): string {
     return Number.isFinite(raw) && raw > 0 ? String(Math.trunc(raw)) : "";
   }
   const s = cleanTextField(raw)
+    .replace(/^(?:NRP|NO\.?\s*NRP)\s*[:.\-]?\s*/i, "")
     .replace(/\.0+$/, "")
-    .replace(/[\s.]+/g, "");
+    .replace(/[\s.\-]+/g, "");
   return s;
 }
 
@@ -870,12 +1222,65 @@ export function extractStrategicDikbangBadges(input: {
 const EDUCATION_KOTAMA_REGEX =
   /\b(sejursarbalek|sejursarlislek|sejursar|sejurba|sesarcab|skadik|wingdik|diktuk|dikma|dikspespa|diklapa|setukpa|setukba)\b/i;
 
+export function normalizeSatuanName(raw: unknown): string {
+  let s = cleanTextField(raw);
+  if (!s) return "";
+  s = s
+    .replace(/\b(?:sat\.?\s*rad|satrad)\s*[-.]?\s*(\d+)/gi, "Satrad $1")
+    .replace(/\b(?:lanudd|lanud|lnd)\s*[-.]?\s*/gi, "Lanud ")
+    .replace(/\b(?:skadorn|skadron|skd)\s*[-.]?\s*(\d+)/gi, "Skadron $1")
+    .replace(/\b(?:skatk|skatek)\s*[-.]?\s*(\d+)/gi, "Skatek $1")
+    .replace(/\b(?:skadud)\s*[-.]?\s*(\d+)/gi, "Skadud $1")
+    .replace(/\bdiskomlek\s*[- ]?au\b/gi, "Diskomlekau")
+    .replace(/\bskomlek\s*[- ]?au\b/gi, "Skomlekau")
+    .replace(/\bkoopsud\s*nas\b/gi, "Koopsudnas")
+    .replace(/\s+/g, " ")
+    .trim();
+  return s;
+}
+
+function normalizeKotamaLabel(raw: string): string {
+  if (!raw) return "";
+  return raw
+    .replace(/\b(?:koopsoud|koopsu|koopsud)\s*[-.]?\s*(iii|ii|i|nas)\b/gi, (_m, r) =>
+      r.toLowerCase() === "nas" ? "Koopsudnas" : `Koopsud ${r.toUpperCase()}`
+    )
+    .replace(/\bkoopsudnas\b/gi, "Koopsudnas")
+    .replace(/\b(?:kodikaltau|kodiklatau)\b/gi, "Kodiklatau")
+    .replace(/\b(?:kohramatau|koharmatau)\b/gi, "Koharmatau")
+    .replace(/\bkopasgat\b/gi, "Kopasgat")
+    .replace(/\bmabesau\b/gi, "Mabesau")
+    .replace(/\bdiskomlek\s*[- ]?au\b/gi, "Diskomlekau")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function normalizeDikmiltiText(raw: unknown): string {
+  let s = cleanTextField(raw);
+  if (!s) return "";
+  s = s
+    .replace(/\b(?:suspajamen|suspamen|suspa\s*manajemen|suspa-man)\b/gi, "Suspajemen")
+    .replace(/\b(?:sekau|sekkau\s*2|sekkau2)\b/gi, "Sekkau")
+    .replace(/\b(?:seskau|sesko\s*[- ]?\s*au)\b/gi, "Seskoau")
+    .replace(/\b(?:seskotni|sesko\s*[- ]?\s*tni)\b/gi, "Sesko TNI")
+    .replace(/\b(?:lemhanas|lemhannas)\b/gi, "Lemhannas")
+    .replace(/\b(?:stukpa|setukpa(?:\s*au)?)\b/gi, "Setukpa")
+    .replace(/\b(?:stukba|setukba(?:\s*au)?)\b/gi, "Setukba")
+    .replace(/\bsesar\s*cab\b/gi, "Sesarcab")
+    .replace(/\bdik\s*spespa\b/gi, "Dikspespa")
+    .replace(/\bdik\s*lapa\b/gi, "Diklapa")
+    .replace(/\bses\s*au\b/gi, "Sesau")
+    .replace(/\s+/g, " ")
+    .trim();
+  return s;
+}
+
 export function normalizeKotamaAndStatusDik(rawKotama: unknown, rawSatuan?: unknown): {
   kotama: string;
   statusDikSatuan: string;
 } {
-  const kotamaClean = cleanTextField(rawKotama);
-  const satuanClean = cleanTextField(rawSatuan);
+  const kotamaClean = normalizeKotamaLabel(cleanTextField(rawKotama));
+  const satuanClean = normalizeSatuanName(rawSatuan);
 
   if (kotamaClean && EDUCATION_KOTAMA_REGEX.test(kotamaClean)) {
     return {
@@ -902,10 +1307,10 @@ export function normalizeSumberMasuk(raw: unknown): string {
   if (!s) return "";
   const low = s.toLowerCase();
   if (low.includes("aau")) return "AAU";
-  if (low.includes("setukpa")) return "Setukpa";
-  if (low.includes("pa pk") || low.includes("semapa")) return "Semapa PK";
-  if (low.includes("seba")) return "Semaba PK";
-  if (low.includes("seta")) return "Semata PK";
+  if (low.includes("setukpa") || low.includes("stukpa")) return "Setukpa";
+  if (low.includes("pa pk") || low.includes("semapa") || low.includes("sepa pk")) return "Semapa PK";
+  if (low.includes("seba") || low.includes("semaba")) return "Semaba PK";
+  if (low.includes("seta") || low.includes("semata")) return "Semata PK";
   return s;
 }
 
@@ -954,24 +1359,61 @@ function matchSubKorpsDictionary(text: string): "Radar" | "Komunikasi" | "Avioni
   if (!cleaned) return null;
 
   // Cek frasa panjang lebih dulu agar "alkomalbanav" masuk Komunikasi (bukan Avionik "albanav")
-  for (const kw of ["alkomalbanav", "tekponkomdata", "monponlek", "jurkom"]) {
+  for (const kw of [
+    "alkomalbanav",
+    "tekponkomdata",
+    "monponlek",
+    "jurkom",
+    "telekomunikasi",
+    "komunikasi",
+    "komnikasi",
+    "komunukasi",
+    "komlek",
+    "telkom",
+  ]) {
     if (cleaned.includes(kw)) return "Komunikasi";
   }
-  for (const kw of ["tekrad (ex pas)", "monrad", "mondar", "tekrad", "harrad", "radum", "radrat", "radud", "radar"]) {
+  for (const kw of [
+    "tekrad (ex pas)",
+    "monrad",
+    "mondar",
+    "mon rad",
+    "tekrad",
+    "tek rad",
+    "harrad",
+    "har rad",
+    "radum",
+    "radrat",
+    "radud",
+    "radarr",
+    "radar",
+    "radr",
+  ]) {
     if (cleaned.includes(kw)) return "Radar";
   }
-  for (const kw of ["alnavud", "albanav", "monavi", "avionik"]) {
+  for (const kw of [
+    "alnavud",
+    "albanav",
+    "albnav",
+    "alnav",
+    "monavi",
+    "mon avi",
+    "avionika",
+    "avionik",
+    "avionic",
+    "avonik",
+  ]) {
     if (cleaned.includes(kw)) return "Avionik";
   }
 
   // Pencocokan token pendek dengan batas kata agar tidak false-positive
-  if (/(?:^|[\s/.,_\-()])(kom|komunikasi|jurkom)(?=$|[\s/.,_\-()])/.test(cleaned)) {
+  if (/(?:^|[\s/.,_\-()])(kom|komun|komunikasi|jurkom|alkom|komud|komsat|lek[\s\-]*kom)(?=$|[\s/.,_\-()])/.test(cleaned)) {
     return "Komunikasi";
   }
-  if (/(?:^|[\s/.,_\-()])(avi|avionik|av)(?=$|[\s/.,_\-()])/.test(cleaned)) {
+  if (/(?:^|[\s/.,_\-()])(avi|avio|avnk|avionik|av|lek[\s\-]*avi)(?=$|[\s/.,_\-()])/.test(cleaned)) {
     return "Avionik";
   }
-  if (/(?:^|[\s/.,_\-()])(radar|rad|monrad|mondar|tekrad|harrad|radum|radrat|radud)(?=$|[\s/.,_\-()])/.test(cleaned)) {
+  if (/(?:^|[\s/.,_\-()])(radar|rad|radr|gci|ewr|monrad|mondar|tekrad|harrad|radum|radrat|radud|lek[\s\-]*rad)(?=$|[\s/.,_\-()])/.test(cleaned)) {
     return "Radar";
   }
 
@@ -985,6 +1427,7 @@ function matchSubKorpsDictionary(text: string): "Radar" | "Komunikasi" | "Avioni
 export function resolveSubKorpsDetailed(params: {
   rawSub?: string;
   rawKejuruan?: string;
+  jabatan?: string;
   satuan?: string;
   kotama?: string;
   statusDikSatuan?: string;
@@ -1004,6 +1447,14 @@ export function resolveSubKorpsDetailed(params: {
       bucket: "Belum Terpetakan",
       needsConfirmation: false,
     };
+  }
+
+  // Jika kolom Sub-Korps benar-benar kosong (bukan token tak dikenal seperti "SARLEK"), coba inferensi dari Jabatan jika sangat jelas
+  if (!combinedRaw && params.jabatan) {
+    const jabMatch = matchSubKorpsDictionary(params.jabatan);
+    if (jabMatch) {
+      return { subKorps: jabMatch, bucket: jabMatch, needsConfirmation: false };
+    }
   }
 
   // Jika nilai di luar kamus (mis. "SARLEK") atau kosong pada Perwira baru
@@ -1196,25 +1647,50 @@ export function normalizePersonnelRecord(
   const { lookup, detectedKeys } = buildKeyLookup(raw);
   const matchedFields: Record<string, string> = {};
   const verificationIssues: DataVerificationIssue[] = [];
+  const autoRepairs: AutoRepairEntry[] = [];
 
   // 1. NRP (wajib 5-6 digit angka pada mode strict)
-  const nrpRes = pickAlias(lookup, ["NRP", "NO_NRP", "NRP_6_ANGKA", "N_R_P", "NOMOR_NRP", "NIP", "ID_PERSONEL"]);
+  const nrpRes = pickAlias(lookup, ["NRP", "NO_NRP", "NRP_6_ANGKA", "N_R_P", "NOMOR_NRP", "NIP", "ID_PERSONEL", "KODE_PERS"]);
   const nrpStrict = extractStrictSixDigitNrp(nrpRes.value);
   const nrp = opts?.strictNrp ? nrpStrict : (nrpStrict || normalizeNrp(nrpRes.value));
   if (!nrp) return null;
   if (opts?.strictNrp && !/^\d{5,6}$/.test(nrp)) return null;
   if (nrpRes.matchedKey) matchedFields.NRP = nrpRes.matchedKey;
+  if (nrpRes.value && nrp !== String(nrpRes.value).trim()) {
+    autoRepairs.push({ field: "NRP", rawValue: nrpRes.value, repairedValue: nrp, method: "nrp_cleanup" });
+  }
 
   const nrpPanjangRes = pickAlias(lookup, ["NRP_PANJANG", "NRP_16_DIGIT", "NRP16DIGIT"]);
   const nrpPanjang = cleanTextField(nrpPanjangRes.value).replace(/\.0+$/, "");
 
-  const namaRes = pickAlias(lookup, ["NAMA", "NAMA_LENGKAP", "NAMA_PERSONEL", "NAME", "FULL_NAME"]);
-  const nama = namaRes.value;
+  const namaRes = pickAlias(lookup, ["NAMA", "NAMA_LENGKAP", "NAMA_PERSONEL", "NAMA_PERSONIL", "NAME", "FULL_NAME", "ANGGOTA"]);
+  let nama = namaRes.value;
   if (opts?.requireName !== false && !nama) return null;
   if (namaRes.matchedKey) matchedFields.NAMA = namaRes.matchedKey;
 
   // 2. Pangkat, Korps, Sumber Masuk, Golongan, Strata & Gender
-  const pangkatRes = pickAlias(lookup, ["PANGKAT", "PKT", "RANK", "PANGKAT_KORPS"]);
+  const pangkatRes = pickAlias(lookup, ["PANGKAT", "PKT", "RANK", "PANGKAT_KORPS", "GOL_PKT"]);
+  let effectivePangkatInput = pangkatRes.value;
+
+  // Pemecahan otonom apabila Pangkat & Nama tergabung di kolom NAMA (mis. "Mayor Budi Santoso")
+  if (!effectivePangkatInput && nama) {
+    const combinedRankName =
+      /^(Marsdya|Marsda|Marsma|Marsekal|Kolonel|Letkol|Mayor|Kapten|Lettu|Letda|Peltu|Pelda|Serma|Serka|Sertu|Serda|Kopka|Koptu|Kopda|Praka|Pratu|Prada)\s+([A-Za-zÀ-ÿ.'\-]+(?:\s+[A-Za-zÀ-ÿ.'\-]+)+)$/i.exec(
+        nama
+      );
+    if (combinedRankName) {
+      effectivePangkatInput = combinedRankName[1];
+      const extractedName = combinedRankName[2].trim();
+      autoRepairs.push({
+        field: "PANGKAT+NAMA",
+        rawValue: nama,
+        repairedValue: `${effectivePangkatInput} | ${extractedName}`,
+        method: "split_rank_name",
+      });
+      nama = extractedName;
+    }
+  }
+
   const korpsRes = pickAlias(lookup, ["KORPS", "KORP"]);
   const sumberRawRes = pickAlias(lookup, [
     "LLS",
@@ -1230,11 +1706,19 @@ export function normalizePersonnelRecord(
   const sumberNormalized = normalizeSumberMasuk(sumberRawRes.value);
   if (sumberRawRes.matchedKey) matchedFields.SUMBER_PA = sumberRawRes.matchedKey;
 
-  const rankInfo = normalizeRankAndStrata(pangkatRes.value, korpsRes.value, sumberRawRes.value);
+  const rankInfo = normalizeRankAndStrata(effectivePangkatInput, korpsRes.value, sumberRawRes.value);
   const pangkatRaw = rankInfo.pangkat;
   if (pangkatRes.matchedKey) matchedFields.PANGKAT = pangkatRes.matchedKey;
+  if (effectivePangkatInput && pangkatRaw && pangkatRaw !== effectivePangkatInput) {
+    autoRepairs.push({
+      field: "PANGKAT",
+      rawValue: effectivePangkatInput,
+      repairedValue: pangkatRaw,
+      method: "rank_normalize",
+    });
+  }
 
-  // 3. Tempat & Tanggal Lahir + fallback pecah string TTL
+  // 3. Tempat & Tanggal Lahir + Self-Healing Date Engine + fallback pecah TTL / NRP 18-digit / scan kolom tanggal
   const tmpRes = pickAlias(lookup, [
     "TEMPAT_LAHIR",
     "TMP_LAHIR",
@@ -1247,9 +1731,11 @@ export function normalizePersonnelRecord(
   ]);
   const tglRes = pickDateAlias(
     lookup,
-    ["TGL_LAHIR", "TGLLAHIR", "TANGGAL_LAHIR", "TANGGALLAHIR", "BIRTHDATE", "BIRTH_DATE", "DOB", "TGL_LHR"],
+    ["TGL_LAHIR", "TGLLAHIR", "TANGGAL_LAHIR", "TANGGALLAHIR", "BIRTHDATE", "BIRTH_DATE", "DOB", "TGL_LHR", "LAHIR"],
     "TGL_LAHIR",
-    verificationIssues
+    verificationIssues,
+    { context: "birth_date" },
+    autoRepairs
   );
   const ttlRes = pickAlias(lookup, [
     "TTL",
@@ -1275,23 +1761,74 @@ export function normalizePersonnelRecord(
       tglLahir = split.tglLahir;
       tglLahirDisplay = isoToDDMMYYYY(split.tglLahir);
       if (ttlRes.matchedKey) matchedFields.TGL_LAHIR = `${ttlRes.matchedKey} (split TTL)`;
+      autoRepairs.push({
+        field: "TGL_LAHIR",
+        rawValue: ttlRes.value,
+        repairedValue: tglLahir,
+        method: "ttl_split",
+      });
     }
   }
   if (tmpLahir && !tglLahir) {
     const split = splitCombinedTTL(tmpLahir);
     if (split.tglLahir) {
+      const rawTmp = tmpLahir;
       tmpLahir = split.tmpLahir;
       tglLahir = split.tglLahir;
       tglLahirDisplay = isoToDDMMYYYY(split.tglLahir);
+      autoRepairs.push({
+        field: "TGL_LAHIR",
+        rawValue: rawTmp,
+        repairedValue: tglLahir,
+        method: "tmp_ttl_split",
+      });
     }
   }
 
-  // 4. TMT Pangkat, TMT Perwira, TMT Jabatan / SKEP (sanitasi non-tanggal & error Excel)
+  // Fallback otonom 1: Jika TGL_LAHIR masih kosong dan NRP_PANJANG 18 digit (format NIP/ASN YYYYMMDD...), ekstrak tanggal lahirnya
+  if (!tglLahir && /^\d{18}$/.test(nrpPanjang)) {
+    const fromNrpPanjang = parseFlexibleDate(nrpPanjang.slice(0, 8), { context: "birth_date" });
+    if (fromNrpPanjang) {
+      tglLahir = fromNrpPanjang;
+      tglLahirDisplay = isoToDDMMYYYY(fromNrpPanjang);
+      autoRepairs.push({
+        field: "TGL_LAHIR",
+        rawValue: nrpPanjang,
+        repairedValue: tglLahir,
+        method: "nrp18_birth_prefix",
+      });
+    }
+  }
+
+  // Fallback otonom 2: Pindai kolom tak terpetakan yang mengandung kata kunci lahir / birth
+  if (!tglLahir && !tglRes.matchedKey) {
+    for (const [ck, entry] of lookup.entries()) {
+      if (/(LHR|LAHIR|BIRTH|DOB)/.test(ck) && !/(TMP|TEMPAT|KOTA)/.test(ck) && !isEmptyField(entry.value)) {
+        const cand = parseFlexibleDate(entry.value, { context: "birth_date" });
+        if (cand) {
+          tglLahir = cand;
+          tglLahirDisplay = isoToDDMMYYYY(cand);
+          matchedFields.TGL_LAHIR = `${entry.rawKey} (auto-scan)`;
+          autoRepairs.push({
+            field: "TGL_LAHIR",
+            rawValue: String(entry.value),
+            repairedValue: cand,
+            method: "unmapped_col_scan",
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  // 4. TMT Pangkat, TMT Perwira, TMT Jabatan / SKEP (sanitasi non-tanggal & validasi kontekstual terhadap TGL_LAHIR)
   const tmtPktRes = pickDateAlias(
     lookup,
     ["TMT_PKT", "TMTPKT", "TMT_PANGKAT", "TMTPANGKAT", "TMT_PANGKAT_TERAKHIR"],
     "TMT_PKT",
-    verificationIssues
+    verificationIssues,
+    { context: "tmt", birthDateIso: tglLahir },
+    autoRepairs
   );
   if (tmtPktRes.matchedKey && tmtPktRes.value) matchedFields.TMT_PANGKAT = tmtPktRes.matchedKey;
 
@@ -1299,7 +1836,9 @@ export function normalizePersonnelRecord(
     lookup,
     ["TMT_PERWIRA", "TMTPERWIRA", "TMT_PA", "TMTPA", "TMT_LETDA", "TMTLETDA", "TMT_MASUK_PA", "TMT_DINAS_PA", "TMT_DIKMA"],
     "TMT_PERWIRA",
-    verificationIssues
+    verificationIssues,
+    { context: "tmt", birthDateIso: tglLahir },
+    autoRepairs
   );
   if (tmtPerwiraRes.matchedKey && tmtPerwiraRes.value) matchedFields.TMT_PERWIRA = tmtPerwiraRes.matchedKey;
 
@@ -1307,13 +1846,17 @@ export function normalizePersonnelRecord(
     lookup,
     ["TMT_JAB", "TMTJAB", "TMT_JABATAN", "TMTJABATAN", "TMT_JABATAN_TERAKHIR", "TMT_JBT"],
     "TMT_JAB",
-    verificationIssues
+    verificationIssues,
+    { context: "tmt", birthDateIso: tglLahir },
+    autoRepairs
   );
   const tglSkepRes = pickDateAlias(
     lookup,
     ["TGL_SKEP", "TGLSKEP", "TANGGAL_SKEP", "TMT_SKEP", "TGL_KEP", "TMT_KEP"],
     "TGL_SKEP",
-    verificationIssues
+    verificationIssues,
+    { context: "tmt", birthDateIso: tglLahir },
+    autoRepairs
   );
   const tmtJabatan = tmtJabRes.value || tglSkepRes.value;
   const tmtJabatanDisplay = tmtJabRes.display || tglSkepRes.display;
@@ -1360,13 +1903,22 @@ export function normalizePersonnelRecord(
     "DIKLAT",
     "TRAINING",
   ]);
+  const dikmiltiNormalized = normalizeDikmiltiText(dikmiltiRes.value);
+  if (dikmiltiRes.value && dikmiltiNormalized !== dikmiltiRes.value) {
+    autoRepairs.push({
+      field: "DIKMILTI",
+      rawValue: dikmiltiRes.value,
+      repairedValue: dikmiltiNormalized,
+      method: "dikmilti_typo_fix",
+    });
+  }
   const sekkauRes = pickAlias(lookup, ["SEKKAU", "SEKKAU2"]);
   const seskoauRes = pickAlias(lookup, ["SESKOAU", "SESKO"]);
   const seskoTniRes = pickAlias(lookup, ["SESKO_TNI", "SESKOTNI"]);
   const lemhannasRes = pickAlias(lookup, ["LEMHANNAS", "LEMHANAS", "PPRA"]);
 
   const strategicBadges = extractStrategicDikbangBadges({
-    dikmilti: dikmiltiRes.value,
+    dikmilti: dikmiltiNormalized,
     sekkau: sekkauRes.value,
     seskoau: seskoauRes.value,
     sesko_tni: seskoTniRes.value,
@@ -1376,7 +1928,7 @@ export function normalizePersonnelRecord(
   const dikbangMergedParts = Array.from(
     new Set([
       ...strategicBadges,
-      ...(dikmiltiRes.value ? [dikmiltiRes.value] : []),
+      ...(dikmiltiNormalized ? [dikmiltiNormalized] : []),
     ])
   );
   const effectiveDikbang = dikbangMergedParts.join(", ");
@@ -1396,16 +1948,33 @@ export function normalizePersonnelRecord(
 
   const golJabRes = pickAlias(lookup, ["GOL_JAB", "GOLJAB", "GOLONGAN_JABATAN"]);
   const satuanRes = pickAlias(lookup, ["SATUAN", "SAT", "KESATUAN", "SATKER", "UNIT", "LANUD", "SKADRON"]);
+  const effectiveSatuan = normalizeSatuanName(satuanRes.value);
   if (satuanRes.matchedKey) matchedFields.SATUAN = satuanRes.matchedKey;
+  if (satuanRes.value && effectiveSatuan !== satuanRes.value) {
+    autoRepairs.push({
+      field: "SATUAN",
+      rawValue: satuanRes.value,
+      repairedValue: effectiveSatuan,
+      method: "unit_normalize",
+    });
+  }
 
   const kotamaRes = pickAlias(lookup, ["KOTAMA", "KOMANDO_UTAMA", "KOTAMA_OPS"]);
   const { kotama: effectiveKotama, statusDikSatuan } = normalizeKotamaAndStatusDik(
     kotamaRes.value,
-    satuanRes.value
+    effectiveSatuan
   );
+  if (kotamaRes.value && effectiveKotama && effectiveKotama !== kotamaRes.value && statusDikSatuan === "Aktif Satuan") {
+    autoRepairs.push({
+      field: "KOTAMA",
+      rawValue: kotamaRes.value,
+      repairedValue: effectiveKotama,
+      method: "kotama_normalize",
+    });
+  }
   const kotasRes = pickAlias(lookup, ["KOTAS", "SATUAN_ATAS", "KOPASGAT_KOOPS"]);
 
-  // 7. Sub-Korps / Profesi (kamus penuh Radar / Komunikasi / Avionik + siswa vs perlu konfirmasi)
+  // 7. Sub-Korps / Profesi (kamus penuh + toleransi typo + siswa vs perlu konfirmasi)
   const subKorpsRawRes = pickAlias(lookup, [
     "JUR",
     "JURUSAN",
@@ -1420,7 +1989,8 @@ export function normalizePersonnelRecord(
   const rawSubValue = subKorpsRawRes.value;
   const subKorpsDetail = resolveSubKorpsDetailed({
     rawSub: rawSubValue,
-    satuan: satuanRes.value,
+    jabatan: jabatanRes.value,
+    satuan: effectiveSatuan,
     kotama: effectiveKotama,
     statusDikSatuan,
     golongan: rankInfo.golongan,
@@ -1431,6 +2001,14 @@ export function normalizePersonnelRecord(
       rawValue: rawSubValue,
       reason: `Nilai Sub-Korps "${rawSubValue}" di luar kamus Radar/Komunikasi/Avionik`,
       type: "unmapped_subkorps",
+    });
+  }
+  if (rawSubValue && !subKorpsDetail.needsConfirmation && subKorpsDetail.subKorps.toLowerCase() !== rawSubValue.toLowerCase()) {
+    autoRepairs.push({
+      field: "SUB_KORPS",
+      rawValue: rawSubValue,
+      repairedValue: subKorpsDetail.subKorps,
+      method: "subkorps_semantic_normalize",
     });
   }
   if (subKorpsRawRes.matchedKey) matchedFields.PROFESI = subKorpsRawRes.matchedKey;
@@ -1465,13 +2043,27 @@ export function normalizePersonnelRecord(
   else if (tmtPerwiraYear > 0 && tmtPerwiraRes.matchedKey) matchedFields.TAHUN_LULUS = tmtPerwiraRes.matchedKey;
 
   // 9. Estimasi Pensiun & UKP Eligible
-  const tglPensiunRes = pickDateAlias(lookup, ["TGL_PENSIUN", "TANGGAL_PENSIUN", "PENSIUN", "TMT_PENSIUN"]);
+  const tglPensiunRes = pickDateAlias(
+    lookup,
+    ["TGL_PENSIUN", "TANGGAL_PENSIUN", "PENSIUN", "TMT_PENSIUN"],
+    "TGL_PENSIUN",
+    undefined,
+    { context: "pensiun", birthDateIso: tglLahir },
+    autoRepairs
+  );
   const bupCalculated = tglLahir ? calculateBUPAndPensionDate(tglLahir, pangkatRaw) : null;
   const effectiveTglPensiun = tglPensiunRes.value || bupCalculated?.tglPensiun || "";
   const rawBupAge = Number(lookup.get("BUP_AGE")?.value || 0) || bupCalculated?.bupAge || undefined;
   const rawKetBup = cleanTextField(lookup.get("KETERANGAN_BUP")?.value) || bupCalculated?.keteranganBUP || undefined;
 
-  const ukpDateRes = pickDateAlias(lookup, ["UKP_ELIGIBLE_DATE", "TMT_UKP", "ESTIMASI_UKP"]);
+  const ukpDateRes = pickDateAlias(
+    lookup,
+    ["UKP_ELIGIBLE_DATE", "TMT_UKP", "ESTIMASI_UKP"],
+    "UKP_ELIGIBLE_DATE",
+    undefined,
+    { context: "pensiun", birthDateIso: tglLahir },
+    autoRepairs
+  );
   const rawMdpDibutuhkan = Number(lookup.get("MDP_DIBUTUHKAN")?.value || 0);
 
   const kategori =
@@ -1505,6 +2097,14 @@ export function normalizePersonnelRecord(
   }
   const finalIssues = Array.from(mergedIssuesMap.values());
 
+  const mergedRepairsMap = new Map<string, AutoRepairEntry>();
+  for (const rep of [...(prevMeta?.autoRepairs || []), ...autoRepairs]) {
+    if (rep && rep.field) {
+      mergedRepairsMap.set(`${rep.field}::${rep.rawValue}::${rep.repairedValue}`, rep);
+    }
+  }
+  const finalRepairs = Array.from(mergedRepairsMap.values());
+
   return {
     NRP: nrp,
     NRP_PANJANG: nrpPanjang || undefined,
@@ -1523,7 +2123,7 @@ export function normalizePersonnelRecord(
     GOL_JAB: golJabRes.value || undefined,
     KOTAMA: effectiveKotama || undefined,
     KOTAS: kotasRes.value || undefined,
-    SATUAN: satuanRes.value || undefined,
+    SATUAN: effectiveSatuan || undefined,
     status_dik_satuan: statusDikSatuan,
     STATUS_DINAS: statusRes.value || "Struktural",
     TMP_LAHIR: tmpLahir || undefined,
@@ -1543,7 +2143,7 @@ export function normalizePersonnelRecord(
     tahun_lulus: tahunLulus,
     THN_MASUK: thnMasuk || undefined,
     DIKBANG: effectiveDikbang,
-    DIKMILTI: dikmiltiRes.value || undefined,
+    DIKMILTI: dikmiltiNormalized || undefined,
     DIKUMTI: dikumtiValue,
     SEKKAU: sekkauRes.value || undefined,
     SESKOAU: seskoauRes.value || undefined,
@@ -1566,6 +2166,7 @@ export function normalizePersonnelRecord(
       sourceLabels,
       rawSnapshot,
       verificationIssues: finalIssues.length > 0 ? finalIssues : undefined,
+      autoRepairs: finalRepairs.length > 0 ? finalRepairs : undefined,
     },
   };
 }
@@ -1690,14 +2291,14 @@ export function mergeNormalizedPersonnel(
   const dikumti = normalizeDikumti(
     coalesceText(preferred.DIKUMTI || preferred.PENDIDIKAN, fallback.DIKUMTI || fallback.PENDIDIKAN)
   ).value;
-  const dikmilti = coalesceText(preferred.DIKMILTI, fallback.DIKMILTI);
+  const dikmilti = normalizeDikmiltiText(coalesceText(preferred.DIKMILTI, fallback.DIKMILTI));
   const sekkau = coalesceText(preferred.SEKKAU, fallback.SEKKAU);
   const seskoau = coalesceText(preferred.SESKOAU, fallback.SESKOAU);
   const seskoTni = coalesceText(preferred.SESKO_TNI, fallback.SESKO_TNI);
   const lemhannas = coalesceText(preferred.LEMHANNAS, fallback.LEMHANNAS);
 
   const strategicBadges = extractStrategicDikbangBadges({
-    dikmilti: dikmilti || coalesceText(preferred.DIKBANG, fallback.DIKBANG),
+    dikmilti: dikmilti || normalizeDikmiltiText(coalesceText(preferred.DIKBANG, fallback.DIKBANG)),
     sekkau,
     seskoau,
     sesko_tni: seskoTni,
@@ -1724,6 +2325,7 @@ export function mergeNormalizedPersonnel(
   const subKorpsRaw = coalesceText(preferred.SUB_KORPS_RAW, fallback.SUB_KORPS_RAW);
   const subDetail = resolveSubKorpsDetailed({
     rawSub: subKorpsRaw || coalesceText(preferred.SUB_KORPS, fallback.SUB_KORPS),
+    jabatan,
     satuan,
     kotama,
     statusDikSatuan,
@@ -1755,6 +2357,15 @@ export function mergeNormalizedPersonnel(
   }
   const mergedIssues = Array.from(issuesMap.values());
 
+  const repairsMap = new Map<string, AutoRepairEntry>();
+  for (const rep of [
+    ...(fallback._SOURCE_META?.autoRepairs || []),
+    ...(preferred._SOURCE_META?.autoRepairs || []),
+  ]) {
+    if (rep && rep.field) repairsMap.set(`${rep.field}::${rep.rawValue}::${rep.repairedValue}`, rep);
+  }
+  const mergedRepairs = Array.from(repairsMap.values());
+
   const mergedMeta: PersonnelSourceMeta = {
     detectedKeys: Array.from(
       new Set([
@@ -1778,6 +2389,7 @@ export function mergeNormalizedPersonnel(
       ...(preferred._SOURCE_META?.rawSnapshot || {}),
     },
     verificationIssues: mergedIssues.length > 0 ? mergedIssues : undefined,
+    autoRepairs: mergedRepairs.length > 0 ? mergedRepairs : undefined,
   };
 
   return {
@@ -1798,7 +2410,7 @@ export function mergeNormalizedPersonnel(
     GOL_JAB: golJab || undefined,
     KOTAMA: kotama || undefined,
     KOTAS: kotas || undefined,
-    SATUAN: satuan || undefined,
+    SATUAN: normalizeSatuanName(satuan) || undefined,
     status_dik_satuan: statusDikSatuan,
     STATUS_DINAS: statusDinas,
     TMP_LAHIR: tmpLahir || undefined,
@@ -1850,14 +2462,25 @@ export function normalizePersonnelList(
   const strict = opts?.strictNrp !== false;
   const map = new Map<string, NormalizedPersonnel>();
   for (const row of list || []) {
-    const rawNrpCandidate =
+    let rawNrpCandidate =
       row?.NRP ??
       row?.["NRP 6 ANGKA"] ??
       row?.["NO NRP"] ??
       row?.["N R P"] ??
       row?.NO_NRP ??
       row?.nrp ??
-      row?.NIP;
+      row?.NIP ??
+      row?.KODE_PERS;
+    if ((rawNrpCandidate === undefined || rawNrpCandidate === "") && row && typeof row === "object") {
+      for (const [k, v] of Object.entries(row)) {
+        if (/^(NRP|NO_NRP|NRP_6_ANGKA|N_R_P|NOMOR_NRP|NIP|ID_PERSONEL|KODE_PERS)$/.test(canonicalKey(k))) {
+          if (v !== undefined && v !== null && String(v).trim() !== "") {
+            rawNrpCandidate = v;
+            break;
+          }
+        }
+      }
+    }
     const nrp = strict ? extractStrictSixDigitNrp(rawNrpCandidate) : normalizeNrp(rawNrpCandidate);
     if (!nrp) continue;
     const prev = map.get(nrp);

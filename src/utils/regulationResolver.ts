@@ -1,4 +1,77 @@
 import { isLegacyOrSeedRegulation, type LocalRegulationDoc } from "./localHubDb";
+import { parseFlexibleDate } from "./personnelNormalizer";
+
+const ROMAN_MONTH_MAP: Record<string, string> = {
+  I: "01",
+  II: "02",
+  III: "03",
+  IV: "04",
+  V: "05",
+  VI: "06",
+  VII: "07",
+  VIII: "08",
+  IX: "09",
+  X: "10",
+  XI: "11",
+  XII: "12",
+};
+
+/**
+ * Mengekstrak tanggal terbit/efektif regulasi secara otonom dari metadata eksplisit,
+ * kalimat penetapan/berlaku ("tanggal 15 Agustus 2025", "10-082025"), maupun angka bulan Romawi pada nomor surat ("SE/23/VIII/2025").
+ */
+export function extractAutonomousRegulationDate(
+  text: string,
+  nomorDokumen?: string,
+  explicitDate?: unknown
+): { isoDate: string; tahun: number } {
+  const explicitIso = parseFlexibleDate(explicitDate, { context: "general" });
+  if (explicitIso) {
+    return { isoDate: explicitIso, tahun: Number(explicitIso.slice(0, 4)) };
+  }
+
+  const combined = `${nomorDokumen || ""}\n${text || ""}`;
+
+  // 1. Cari tanggal eksplisit setelah kata kunci hukum Indonesia
+  const keywordDateRx =
+    /(?:ditetapkan(?:\s+di\s+[A-Za-z.\s]{2,25})?\s+(?:pada\s+)?tanggal|berlaku\s+(?:mulai|efektif)(?:\s+tanggal)?|pada\s+tanggal|tanggal|tgl\.?|tmt)\s*[:.]?\s*([^\n.;,()]{4,32})/gi;
+  let m: RegExpExecArray | null;
+  while ((m = keywordDateRx.exec(combined)) !== null) {
+    const cand = parseFlexibleDate(m[1], { context: "general" });
+    if (cand && Number(cand.slice(0, 4)) >= 1950) {
+      return { isoDate: cand, tahun: Number(cand.slice(0, 4)) };
+    }
+  }
+
+  // 2. Cari format tanggal bulan teks Indonesia di bagian awal dokumen ("15 Agustus 2025", "10 Ags 25")
+  const headText = combined.slice(0, 2200);
+  const textDateRx =
+    /\b(\d{1,2}[\s\-.,]*(?:januari|jan|februari|pebruari|feb|peb|maret|mar|april|apr|mei|may|juni|jun|juli|jul|agustus|agust|agst|ags|agt|agu|september|sept|sep|oktober|okt|november|nopember|nov|nop|desember|des)[a-z]*[\s\-.,]*\d{2,4})\b/gi;
+  while ((m = textDateRx.exec(headText)) !== null) {
+    const cand = parseFlexibleDate(m[1], { context: "general" });
+    if (cand && Number(cand.slice(0, 4)) >= 1950) {
+      return { isoDate: cand, tahun: Number(cand.slice(0, 4)) };
+    }
+  }
+
+  // 3. Ekstrak bulan Romawi + tahun dari nomor dokumen (mis. SE/23/VIII/2025 -> 2025-08-01)
+  const romanMatch =
+    /(?:^|[\s/.\-])(XII|XI|IX|VIII|VII|VI|IV|V|III|II|I|X)\s*[/\-]\s*((?:19|20)\d{2})\b/i.exec(
+      `${nomorDokumen || ""} ${headText.slice(0, 500)}`
+    );
+  if (romanMatch) {
+    const mm = ROMAN_MONTH_MAP[romanMatch[1].toUpperCase()];
+    const yyyy = Number(romanMatch[2]);
+    if (mm && yyyy >= 1950 && yyyy <= 2100) {
+      return { isoDate: `${yyyy}-${mm}-01`, tahun: yyyy };
+    }
+  }
+
+  // 4. Fallback tahun 4 digit
+  const yearMatch = /\b(20\d{2}|19\d{2})\b/.exec(combined);
+  const tahun = yearMatch ? Number(yearMatch[1]) : new Date().getFullYear();
+  return { isoDate: `${tahun}-01-01`, tahun };
+}
 
 export type RegulationTopicKey =
   | "bup_pensiun"
@@ -247,37 +320,37 @@ function extractParametersFromText(text: string, topicKey: RegulationTopicKey): 
   if (topicKey === "bup_pensiun" || /\b(bup|pensiun|batas\s+usia)\b/i.test(clean)) {
     const marsekal = extractAgeNumber(
       clean,
-      /(?:bintang\s*(?:4|empat)|marsekal(?:\s+tni)?)\D{0,45}?(\d{2})\s*thn|tahun/i,
+      /(?:bintang\s*(?:4|empat)|marsekal(?:\s+tni)?)\D{0,55}?(\d{2})\s*(?:thn|th|tahun)/i,
       55,
       68
     );
     const marsdya = extractAgeNumber(
       clean,
-      /(?:bintang\s*(?:3|tiga)|marsdya|marsekal\s+madya)\D{0,45}?(\d{2})\s*(?:thn|tahun)/i,
+      /(?:bintang\s*(?:3|tiga)|marsdya|marsekal\s+madya)\D{0,55}?(\d{2})\s*(?:thn|th|tahun)/i,
       55,
       66
     );
     const marsda = extractAgeNumber(
       clean,
-      /(?:bintang\s*(?:2|dua)|marsda|marsekal\s+muda)\D{0,45}?(\d{2})\s*(?:thn|tahun)/i,
+      /(?:bintang\s*(?:2|dua)|marsda|marsekal\s+muda)\D{0,55}?(\d{2})\s*(?:thn|th|tahun)/i,
       55,
       65
     );
     const marsmaMax = extractAgeNumber(
       clean,
-      /(?:bintang\s*(?:1|satu)|marsma|marsekal\s+pertama)\D{0,55}?(\d{2})\s*(?:thn|tahun)/i,
+      /(?:bintang\s*(?:1|satu)|marsma|marsekal\s+pertama)\D{0,65}?(\d{2})\s*(?:thn|th|tahun)/i,
       55,
       64
     );
     const pamenPama = extractAgeNumber(
       clean,
-      /(?:pamen|pama|kolonel|perwira\s+menengah|perwira\s+pertama)\D{0,55}?(\d{2})\s*(?:thn|tahun)/i,
+      /(?:pamen|pama|kolonel|perwira\s+menengah|perwira\s+pertama)\D{0,65}?(?:paling\s+tinggi\s*|maks(?:imal)?\s*|usia\s*)?(\d{2})\s*(?:thn|th|tahun)/i,
       52,
       62
     );
     const bintaraTamtamaMax = extractAgeNumber(
       clean,
-      /(?:bintara\s*(?:&|dan|\/)\s*tamtama|ba\s*\/\s*ta|bintara\s+tamtama)\D{0,65}?(?:maks(?:imal)?\s*|paling\s+tinggi\s*|bup\s*)?(\d{2})\s*(?:thn|tahun)/i,
+      /(?:bintara\s*(?:&|dan|\/)\s*tamtama|ba\s*\/\s*ta|bintara\s+tamtama)\D{0,70}?(?:maks(?:imal)?\s*|paling\s+tinggi\s*|bup\s*)?(\d{2})\s*(?:thn|th|tahun)/i,
       50,
       60
     );
@@ -304,31 +377,31 @@ function extractParametersFromText(text: string, topicKey: RegulationTopicKey): 
   if (topicKey === "ukp_perwira" || topicKey === "ukp_bata" || /\b(ukp|mdp|mddp|kenaikan\s+pangkat)\b/i.test(clean)) {
     const lettuToKapten = extractAgeNumber(
       clean,
-      /lettu\s*(?:ke|->|➔|-)\s*kapten\D{0,35}?(?:mdp\s*)?(\d+(?:[.,]\d+)?)\s*(?:thn|tahun)/i,
+      /lettu\s*(?:ke|menjadi|->|➔|-)\s*kapten\D{0,45}?(?:mdp|paling\s+singkat|minimal)?\D{0,15}?(\d+(?:[.,]\d+)?)\s*(?:thn|th|tahun)/i,
       2,
       12
     );
     const kaptenToMayor = extractAgeNumber(
       clean,
-      /kapten\s*(?:ke|->|➔|-)\s*mayor\D{0,40}?(?:mdp\s*)?(\d+(?:[.,]\d+)?)\s*(?:thn|tahun)/i,
+      /kapten\s*(?:ke|menjadi|->|➔|-)\s*mayor\D{0,50}?(?:mdp|paling\s+singkat|minimal)?\D{0,15}?(\d+(?:[.,]\d+)?)\s*(?:thn|th|tahun)/i,
       4,
       18
     );
     const mayorToLetkol = extractAgeNumber(
       clean,
-      /mayor\s*(?:ke|->|➔|-)\s*letkol\D{0,45}?(?:mdp\s*)?(\d+(?:[.,]\d+)?)\s*(?:thn|tahun)/i,
+      /mayor\s*(?:ke|menjadi|->|➔|-)\s*letkol\D{0,55}?(?:mdp|paling\s+singkat|minimal)?\D{0,15}?(\d+(?:[.,]\d+)?)\s*(?:thn|th|tahun)/i,
       8,
       25
     );
     const letkolToKolonel = extractAgeNumber(
       clean,
-      /letkol\s*(?:ke|->|➔|-)\s*kolonel\D{0,45}?(?:mdp\s*)?(\d+(?:[.,]\d+)?)\s*(?:thn|tahun)/i,
+      /letkol\s*(?:ke|menjadi|->|➔|-)\s*kolonel\D{0,55}?(?:mdp|paling\s+singkat|minimal)?\D{0,15}?(\d+(?:[.,]\d+)?)\s*(?:thn|th|tahun)/i,
       12,
       28
     );
     const mddpBata = extractAgeNumber(
       clean,
-      /(?:mddp\s*(?:bintara|tamtama|reguler|ukp)|ukp\s*bintara)\D{0,45}?(\d+(?:[.,]\d+)?)\s*(?:thn|tahun)/i,
+      /(?:mddp\s*(?:bintara|tamtama|reguler|ukp)|ukp\s*bintara)\D{0,55}?(?:paling\s+singkat\s*|minimal\s*)?(\d+(?:[.,]\d+)?)\s*(?:thn|th|tahun)/i,
       1,
       8
     );
@@ -537,6 +610,11 @@ export function parseRegulationDocumentSmart(doc: LocalRegulationDoc): ParsedReg
 
 function parseDateMs(val?: string): number {
   if (!val) return 0;
+  const iso = parseFlexibleDate(val, { context: "general" });
+  if (iso) {
+    const ms = Date.parse(`${iso}T00:00:00Z`);
+    if (Number.isFinite(ms)) return ms;
+  }
   const parsed = Date.parse(val);
   return Number.isFinite(parsed) ? parsed : 0;
 }
@@ -548,6 +626,8 @@ function extractDocumentNumberSequence(nomor?: string): number {
 
 function extractYearFromDoc(doc: LocalRegulationDoc): number {
   if (doc.tahun && doc.tahun >= 1950 && doc.tahun <= 2100) return doc.tahun;
+  const iso = parseFlexibleDate(doc.effectiveDate || doc.tanggalTerbit, { context: "general" });
+  if (iso) return Number(iso.slice(0, 4));
   const fromDate = Number(String(doc.effectiveDate || doc.tanggalTerbit || "").slice(0, 4));
   if (fromDate >= 1950 && fromDate <= 2100) return fromDate;
   const fromNum = /\b(20\d{2}|19\d{2})\b/.exec(`${doc.nomorDokumen} ${doc.judul}`);
@@ -555,7 +635,13 @@ function extractYearFromDoc(doc: LocalRegulationDoc): number {
 }
 
 function computePriorityTuple(doc: LocalRegulationDoc): number[] {
+  const rawEffective = doc.effectiveDate || doc.tanggalTerbit || "";
+  const isGenericJan1 = /-01-01$/.test(rawEffective) || !rawEffective;
+  const autoDate = isGenericJan1
+    ? extractAutonomousRegulationDate(`${doc.judul} ${doc.ringkasan}`, doc.nomorDokumen).isoDate
+    : "";
   const effectiveMs =
+    (autoDate && !/-01-01$/.test(autoDate) ? parseDateMs(autoDate) : 0) ||
     parseDateMs(doc.effectiveDate) ||
     parseDateMs(doc.tanggalTerbit) ||
     extractYearFromDoc(doc) * 31_536_000_000;

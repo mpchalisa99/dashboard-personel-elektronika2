@@ -1,5 +1,6 @@
 import * as XLSX from "xlsx";
 import { parseExcelMatrixWithSubheaders } from "./excelMatrixParser";
+import { inferSemanticColumnMappings, applySemanticRowMapping } from "./semanticColumnProfiler";
 import type { Personnel } from "../mockData";
 import { COLLECTIONS } from "./vaultCollections";
 import {
@@ -1083,8 +1084,16 @@ export async function parsePersonnelUploadFile(
       : Array.isArray(parsed?.data)
       ? parsed.data
       : [];
+    const sampleHeaders = list[0] && typeof list[0] === "object" ? Object.keys(list[0]) : [];
+    const semantic = inferSemanticColumnMappings(sampleHeaders, list);
     const normalizedRows = list
-      .map((row: any) => normalizeUploadedPersonnelRow(row, category, file.name))
+      .map((row: any) =>
+        normalizeUploadedPersonnelRow(
+          applySemanticRowMapping(row, semantic.columnMappings),
+          category,
+          file.name
+        )
+      )
       .filter((r: LocalPersonnelRecord | null): r is LocalPersonnelRecord => r !== null);
     return normalizePersonnelList(normalizedRows, {
       categoryHint: category,
@@ -1092,7 +1101,7 @@ export async function parsePersonnelUploadFile(
     }) as LocalPersonnelRecord[];
   }
 
-  // .xlsx / .xls / .csv dibaca langsung di perangkat menggunakan library XLSX
+  // .xlsx / .xls / .csv dibaca langsung di perangkat menggunakan library XLSX + Semantic Column Profiler
   const arrayBuffer = await file.arrayBuffer();
   const workbook = XLSX.read(arrayBuffer, { type: "array" });
   const collected: LocalPersonnelRecord[] = [];
@@ -1100,9 +1109,12 @@ export async function parsePersonnelUploadFile(
   for (const sheetName of workbook.SheetNames) {
     const sheet = workbook.Sheets[sheetName];
     if (!sheet) continue;
-    const { rows } = parseExcelMatrixWithSubheaders(sheet);
+    const { headers, rows } = parseExcelMatrixWithSubheaders(sheet);
+    if (rows.length === 0) continue;
+    const semantic = inferSemanticColumnMappings(headers, rows);
     for (const row of rows) {
-      const normalized = normalizeUploadedPersonnelRow(row, category, `${file.name} [${sheetName}]`);
+      const mappedRow = applySemanticRowMapping(row, semantic.columnMappings);
+      const normalized = normalizeUploadedPersonnelRow(mappedRow, category, `${file.name} [${sheetName}]`);
       if (normalized) {
         collected.push(normalized);
       }

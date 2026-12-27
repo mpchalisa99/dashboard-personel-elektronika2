@@ -38,7 +38,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "marsekal",
     code: "Marsekal",
     fullName: "Marsekal",
-    altNames: ["marsekal", "marsekal tni", "jenderal bintang 4"],
+    altNames: ["marsekal", "marsekal tni", "marsekal tni au", "jenderal bintang 4", "mars"],
     golongan: "Perwira",
     subGolongan: "Pati",
     insignia: "",
@@ -56,7 +56,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "marsdya",
     code: "Marsdya",
     fullName: "Marsekal Madya",
-    altNames: ["marsdya", "marsekal madya", "marsdya tni"],
+    altNames: ["marsdya", "marsekal madya", "marsdya tni", "marsdya tni au"],
     golongan: "Perwira",
     subGolongan: "Pati",
     insignia: "",
@@ -74,7 +74,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "marsda",
     code: "Marsda",
     fullName: "Marsekal Muda",
-    altNames: ["marsda", "marsekal muda", "marsda tni"],
+    altNames: ["marsda", "marsekal muda", "marsda tni", "marsda tni au"],
     golongan: "Perwira",
     subGolongan: "Pati",
     insignia: "",
@@ -92,7 +92,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "marsma",
     code: "Marsma",
     fullName: "Marsekal Pertama",
-    altNames: ["marsma", "marsekal pertama", "marsma tni"],
+    altNames: ["marsma", "marsekal pertama", "marsma tni", "marsma tni au"],
     golongan: "Perwira",
     subGolongan: "Pati",
     insignia: "",
@@ -112,7 +112,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "kolonel",
     code: "Kolonel",
     fullName: "Kolonel",
-    altNames: ["kolonel", "kol", "kolonel lek", "kolonel tni"],
+    altNames: ["kolonel", "kol", "kol lek", "kolonel lek", "kolonel tni", "kolonel tni au"],
     golongan: "Perwira",
     subGolongan: "Pamen",
     insignia: "",
@@ -130,7 +130,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "letkol",
     code: "Letkol",
     fullName: "Letnan Kolonel",
-    altNames: ["letkol", "letnan kolonel", "letkol lek"],
+    altNames: ["letkol", "letnan kolonel", "letkol lek", "let kol", "ltk", "letnan kol", "letkol tni"],
     golongan: "Perwira",
     subGolongan: "Pamen",
     insignia: "",
@@ -148,7 +148,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "mayor",
     code: "Mayor",
     fullName: "Mayor",
-    altNames: ["mayor", "may", "mayor lek"],
+    altNames: ["mayor", "may", "myr", "mayor lek", "mayor tni"],
     golongan: "Perwira",
     subGolongan: "Pamen",
     insignia: "",
@@ -168,7 +168,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "kapten",
     code: "Kapten",
     fullName: "Kapten",
-    altNames: ["kapten", "kpt", "kapten lek"],
+    altNames: ["kapten", "kpt", "kapt", "kapten lek", "kapten tni"],
     golongan: "Perwira",
     subGolongan: "Pama",
     insignia: "",
@@ -186,7 +186,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "lettu",
     code: "Lettu",
     fullName: "Letnan Satu",
-    altNames: ["lettu", "letnan satu", "lettu lek"],
+    altNames: ["lettu", "letnan satu", "lettu lek", "let tu"],
     golongan: "Perwira",
     subGolongan: "Pama",
     insignia: "",
@@ -204,7 +204,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "letda",
     code: "Letda",
     fullName: "Letnan Dua",
-    altNames: ["letda", "letnan dua", "letda lek"],
+    altNames: ["letda", "letnan dua", "letda lek", "let da"],
     golongan: "Perwira",
     subGolongan: "Pama",
     insignia: "",
@@ -224,7 +224,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "peltu",
     code: "Peltu",
     fullName: "Pembantu Letnan Satu",
-    altNames: ["peltu", "pembantu letnan satu", "peltu lek"],
+    altNames: ["peltu", "pembantu letnan satu", "peltu lek", "plt"],
     golongan: "Bintara",
     subGolongan: "Bintara Tinggi",
     insignia: "",
@@ -242,7 +242,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "pelda",
     code: "Pelda",
     fullName: "Pembantu Letnan Dua",
-    altNames: ["pelda", "pembantu letnan dua", "pelda lek", "peldau"],
+    altNames: ["pelda", "pembantu letnan dua", "pelda lek", "peldau", "pld"],
     golongan: "Bintara",
     subGolongan: "Bintara Tinggi",
     insignia: "",
@@ -260,7 +260,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "serma",
     code: "Serma",
     fullName: "Sersan Mayor",
-    altNames: ["serma", "sersan mayor", "serma lek"],
+    altNames: ["serma", "sersan mayor", "serma lek", "srm"],
     golongan: "Bintara",
     subGolongan: "Bintara",
     insignia: "",
@@ -278,7 +278,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "serka",
     code: "Serka",
     fullName: "Sersan Kepala",
-    altNames: ["serka", "sersan kepala", "serka lek"],
+    altNames: ["serka", "sersan kepala", "serka lek", "srk"],
     golongan: "Bintara",
     subGolongan: "Bintara",
     insignia: "",
@@ -296,7 +296,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "sertu",
     code: "Sertu",
     fullName: "Sersan Satu",
-    altNames: ["sertu", "sersan satu", "sertu lek", "sertu (w)", "sertu(w)"],
+    altNames: ["sertu", "sersan satu", "sertu lek", "sertu (w)", "sertu(w)", "srt"],
     golongan: "Bintara",
     subGolongan: "Bintara",
     insignia: "",
@@ -314,7 +314,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "serda",
     code: "Serda",
     fullName: "Sersan Dua",
-    altNames: ["serda", "sersan dua", "serda lek"],
+    altNames: ["serda", "sersan dua", "serda lek", "srd"],
     golongan: "Bintara",
     subGolongan: "Bintara",
     insignia: "",
@@ -334,7 +334,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "kopka",
     code: "Kopka",
     fullName: "Kopral Kepala",
-    altNames: ["kopka", "kopral kepala", "kopka lek"],
+    altNames: ["kopka", "kopral kepala", "kopka lek", "kpk"],
     golongan: "Tamtama",
     subGolongan: "Tamtama Kepala",
     insignia: "",
@@ -352,7 +352,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "koptu",
     code: "Koptu",
     fullName: "Kopral Satu",
-    altNames: ["koptu", "kopral satu", "koptu lek"],
+    altNames: ["koptu", "kopral satu", "koptu lek", "kptu", "kopt"],
     golongan: "Tamtama",
     subGolongan: "Tamtama Kepala",
     insignia: "",
@@ -370,7 +370,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "kopda",
     code: "Kopda",
     fullName: "Kopral Dua",
-    altNames: ["kopda", "kopral dua", "kopda lek"],
+    altNames: ["kopda", "kopral dua", "kopda lek", "kpd", "kopd"],
     golongan: "Tamtama",
     subGolongan: "Tamtama Kepala",
     insignia: "",
@@ -388,7 +388,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "praka",
     code: "Praka",
     fullName: "Prajurit Kepala",
-    altNames: ["praka", "prajurit kepala", "praka lek"],
+    altNames: ["praka", "prajurit kepala", "praka lek", "prk"],
     golongan: "Tamtama",
     subGolongan: "Tamtama",
     insignia: "",
@@ -406,7 +406,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "pratu",
     code: "Pratu",
     fullName: "Prajurit Satu",
-    altNames: ["pratu", "prajurit satu", "pratu lek"],
+    altNames: ["pratu", "prajurit satu", "pratu lek", "prt"],
     golongan: "Tamtama",
     subGolongan: "Tamtama",
     insignia: "",
@@ -424,7 +424,7 @@ export const RANK_HIERARCHY: RankDefinition[] = [
     id: "prada",
     code: "Prada",
     fullName: "Prajurit Dua",
-    altNames: ["prada", "prajurit dua", "prada lek"],
+    altNames: ["prada", "prajurit dua", "prada lek", "prd"],
     golongan: "Tamtama",
     subGolongan: "Tamtama",
     insignia: "",
@@ -452,6 +452,51 @@ export const BINTARA_RANKS = RANK_HIERARCHY.filter((r) => r.golongan === "Bintar
 // Tamtama Ranks
 export const TAMTAMA_RANKS = RANK_HIERARCHY.filter((r) => r.golongan === "Tamtama").map((r) => r.code);
 
+function damerauDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        dp[i][j] = Math.min(dp[i][j], dp[i - 2][j - 2] + cost);
+      }
+    }
+  }
+  return dp[m][n];
+}
+
+// Kata pangkat panjang yang aman dicocokkan typo-nya (tidak pernah menyentuh kode pendek Serda/Sertu/Prada/Pratu yang berselisih 1 huruf)
+const SAFE_LONG_RANK_WORDS: Array<{ word: string; rankId: string; maxDist: number }> = [
+  { word: "marsekal madya", rankId: "marsdya", maxDist: 2 },
+  { word: "marsekal muda", rankId: "marsda", maxDist: 2 },
+  { word: "marsekal pertama", rankId: "marsma", maxDist: 2 },
+  { word: "marsekal", rankId: "marsekal", maxDist: 2 },
+  { word: "letnan kolonel", rankId: "letkol", maxDist: 2 },
+  { word: "letnan satu", rankId: "lettu", maxDist: 1 },
+  { word: "letnan dua", rankId: "letda", maxDist: 1 },
+  { word: "pembantu letnan satu", rankId: "peltu", maxDist: 2 },
+  { word: "pembantu letnan dua", rankId: "pelda", maxDist: 2 },
+  { word: "sersan mayor", rankId: "serma", maxDist: 1 },
+  { word: "sersan kepala", rankId: "serka", maxDist: 1 },
+  { word: "sersan satu", rankId: "sertu", maxDist: 1 },
+  { word: "sersan dua", rankId: "serda", maxDist: 1 },
+  { word: "kopral kepala", rankId: "kopka", maxDist: 1 },
+  { word: "kopral satu", rankId: "koptu", maxDist: 1 },
+  { word: "kopral dua", rankId: "kopda", maxDist: 1 },
+  { word: "prajurit kepala", rankId: "praka", maxDist: 1 },
+  { word: "prajurit satu", rankId: "pratu", maxDist: 1 },
+  { word: "prajurit dua", rankId: "prada", maxDist: 1 },
+  { word: "kolonel", rankId: "kolonel", maxDist: 2 },
+  { word: "letkol", rankId: "letkol", maxDist: 1 },
+  { word: "kapten", rankId: "kapten", maxDist: 1 },
+  { word: "mayor", rankId: "mayor", maxDist: 1 },
+];
+
 /**
  * Normalizes input rank string to find matching rank definition
  */
@@ -459,12 +504,14 @@ export function findRankDefinition(pangkatStr: string): RankDefinition | undefin
   if (!pangkatStr) return undefined;
   const clean = pangkatStr
     .toLowerCase()
-    .replace(/\s+tni.*$/i, "")
-    .replace(/\s+lek.*$/i, "")
+    .replace(/\s+tni(?:\s+au)?(?:\s+.*)?$/i, "")
+    .replace(/\s+lek(?:\s+.*)?$/i, "")
     .replace(/\(w\)/i, "")
-    .replace(/\./g, " ")
+    .replace(/[./\-_]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+
+  if (!clean) return undefined;
 
   // 1. Exact match on ID, Code, FullName, or altNames
   const directMatch = RANK_HIERARCHY.find(
@@ -494,10 +541,25 @@ export function findRankDefinition(pangkatStr: string): RankDefinition | undefin
     }
   }
 
-  // 3. Fallback substring check (longest term first)
+  // 3. Fallback substring check hanya untuk term >= 4 huruf
   for (const { rank, term } of candidates) {
-    if (clean.includes(term) || term.includes(clean)) {
+    if (term.length >= 4 && (clean.includes(term) || (clean.length >= 4 && term.includes(clean)))) {
       return rank;
+    }
+  }
+
+  // 4. Safe typo tolerance (Damerau-Levenshtein) khusus kata pangkat panjang yang tidak ambigu
+  if (clean.length >= 5 && clean.length <= 24) {
+    let bestTarget: { rankId: string; dist: number } | null = null;
+    for (const item of SAFE_LONG_RANK_WORDS) {
+      if (Math.abs(clean.length - item.word.length) > item.maxDist) continue;
+      const d = damerauDistance(clean, item.word);
+      if (d <= item.maxDist && (!bestTarget || d < bestTarget.dist)) {
+        bestTarget = { rankId: item.rankId, dist: d };
+      }
+    }
+    if (bestTarget) {
+      return RANK_HIERARCHY.find((r) => r.id === bestTarget!.rankId);
     }
   }
 

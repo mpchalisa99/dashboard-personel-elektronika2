@@ -25,6 +25,8 @@ import {
   parseExcelMatrixWithSubheaders,
   cleanHeaderToken,
 } from "./excelMatrixParser";
+import { inferSemanticColumnMappings, applySemanticRowMapping } from "./semanticColumnProfiler";
+import { extractAutonomousRegulationDate } from "./regulationResolver";
 export { parseExcelMatrixWithSubheaders };
 import type {
   LocalAuditEntry,
@@ -127,9 +129,9 @@ function buildRegulationDoc(params: {
     baseName ||
     "Dokumen Regulasi Drive";
 
-  const yearMatch = /\b(20\d{2}|19\d{2})\b/.exec(fullText);
-  const tahun = yearMatch ? Number(yearMatch[1]) : new Date().getFullYear();
-  const tanggalTerbit = `${tahun}-01-01`;
+  const autoDate = extractAutonomousRegulationDate(fullText, nomorDokumen);
+  const tahun = autoDate.tahun;
+  const tanggalTerbit = autoDate.isoDate;
 
   const cleanRingkasan =
     sanitizeCleanRegulationText(safeText.replace(/\s+/g, " ").slice(0, 420)) ||
@@ -354,6 +356,10 @@ export async function inspectAndClassifyDriveFiles(params: {
         const { headers, rows } = parseExcelMatrixWithSubheaders(sheet);
         if (rows.length === 0) continue;
 
+        const semantic = inferSemanticColumnMappings(headers, rows);
+        const semanticFieldSet = new Set(Object.values(semantic.columnMappings));
+        const mappedRows = rows.map((r) => applySemanticRowMapping(r, semantic.columnMappings));
+
         const headerJoined = headers.join(" ");
         const sampleJoined = rows
           .slice(0, 15)
@@ -361,13 +367,15 @@ export async function inspectAndClassifyDriveFiles(params: {
           .join(" ");
         const combinedSignalText = `${file.name} ${sheetName} ${headerJoined} ${sampleJoined}`;
 
-        const hasNrpCol = headers.some((h) => /\b(NRP|N_R_P|NO[_\s]?NRP|NIP)\b/i.test(h));
+        const hasNrpCol =
+          semanticFieldSet.has("NRP") ||
+          headers.some((h) => /\b(NRP|N_R_P|NO[_\s]?NRP|NIP|KODE[_\s]?PERS)\b/i.test(h));
         const kaporlapHits = headers.filter((h) => KAPORLAP_SIGNAL_REGEX.test(h)).length;
         const personnelSignals = findSignals(headerJoined + " " + sampleJoined, PERSONNEL_SIGNAL_REGEX);
         const regSignals = findSignals(combinedSignalText, REGULATION_SIGNAL_REGEX);
 
         if (hasNrpCol && (kaporlapHits >= 2 || /kaporlap/i.test(`${file.name} ${sheetName}`))) {
-          const parsedKap = rows
+          const parsedKap = mappedRows
             .map((r) => normalizeKaporlapRow(r))
             .filter((k): k is LocalKaporlapRecord => k !== null);
           for (const k of parsedKap) {
@@ -387,8 +395,12 @@ export async function inspectAndClassifyDriveFiles(params: {
           continue;
         }
 
-        if (hasNrpCol || personnelSignals.length >= 2) {
-          const normList = normalizePersonnelList(rows, {
+        const hasSemanticPersonnel =
+          semanticFieldSet.has("NRP") &&
+          (semanticFieldSet.has("NAMA") || semanticFieldSet.has("PANGKAT") || semanticFieldSet.has("TGL_LAHIR"));
+
+        if (hasNrpCol || personnelSignals.length >= 2 || hasSemanticPersonnel) {
+          const normList = normalizePersonnelList(mappedRows, {
             sourceLabel: wb.SheetNames.length > 1 ? `${file.name} [${sheetName}]` : file.name,
             strictNrp: true,
           }) as LocalPersonnelRecord[];
@@ -404,7 +416,10 @@ export async function inspectAndClassifyDriveFiles(params: {
               confidence: 97,
               summary: `Diklasifikasikan sebagai DATA PERSONEL (${normList.length} personel valid NRP 5-6 digit).`,
               recordCount: normList.length,
-              matchedSignals: personnelSignals.length > 0 ? personnelSignals : ["NRP", "NAMA", "PANGKAT"],
+              matchedSignals:
+                personnelSignals.length > 0
+                  ? personnelSignals
+                  : Array.from(semanticFieldSet).slice(0, 6),
             });
             continue;
           }
@@ -627,7 +642,10 @@ export async function inspectAndClassifyDriveFiles(params: {
       const regArr = Array.isArray(parsed?.regulations) ? parsed.regulations : [];
 
       if (persArr.length > 0) {
-        const norm = normalizePersonnelList(persArr, { sourceLabel: file.name }) as LocalPersonnelRecord[];
+        const jsonHeaders = persArr[0] && typeof persArr[0] === "object" ? Object.keys(persArr[0]) : [];
+        const semantic = inferSemanticColumnMappings(jsonHeaders, persArr);
+        const mappedPers = persArr.map((r: any) => applySemanticRowMapping(r, semantic.columnMappings));
+        const norm = normalizePersonnelList(mappedPers, { sourceLabel: file.name }) as LocalPersonnelRecord[];
         mergePersonnel(norm, file.name);
       }
       for (const k of kapArr) {

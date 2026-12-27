@@ -2,12 +2,18 @@ import * as XLSX from "xlsx";
 import { parseExcelMatrixWithSubheaders, extractStrictSixDigitNrp } from "../src/utils/excelMatrixParser";
 import {
   normalizePersonnelList,
+  normalizePersonnelRecord,
   normalizeDikumti,
   normalizeRankAndStrata,
   normalizeSumberMasuk,
   parseDateDetailed,
+  parseFlexibleDate,
+  getSafeBirthAge,
 } from "../src/utils/personnelNormalizer";
 import { detectPersonnelAnomalies } from "../src/utils/anomalyDetector";
+import { inferSemanticColumnMappings, applySemanticRowMapping } from "../src/utils/semanticColumnProfiler";
+import { extractAutonomousRegulationDate, resolveActiveRegulationsFromDrive } from "../src/utils/regulationResolver";
+import { calculateBUPAndPensionDate } from "../src/utils/pensionRules";
 
 function assertEq<T>(label: string, actual: T, expected: T) {
   const a = JSON.stringify(actual);
@@ -139,7 +145,111 @@ function run() {
   assertEq("Partial schema Radar", partialParsed[0].SUB_KORPS, "Radar");
   assertEq("Partial schema empty DIKUMTI stays empty", partialParsed[0].DIKUMTI, "");
 
-  console.log("\nALL DEFENSIVE PARSER TESTS PASSED!");
+  // --- SELF-HEALING DATE ENGINE TESTS ---
+  assertEq("Dirty date 10-081970", parseFlexibleDate("10-081970", { context: "birth_date" }), "1970-08-10");
+  assertEq("Pure 8 digits 10081970", parseFlexibleDate("10081970", { context: "birth_date" }), "1970-08-10");
+  assertEq("Mixed separator 2-digit year 10.08/70", parseFlexibleDate("10.08/70", { context: "birth_date" }), "1970-08-10");
+  assertEq("Indonesian month abbrev 10 Ags 1970", parseFlexibleDate("10 Ags 1970", { context: "birth_date" }), "1970-08-10");
+  assertEq("MM-DD-YYYY auto-swap 08/25/1975", parseFlexibleDate("08/25/1975", { context: "birth_date" }), "1975-08-25");
+  assertEq(
+    "Zero-width + NBSP dirty date",
+    parseFlexibleDate(" 10\u200B-\u00A008 / 1970 ", { context: "birth_date" }),
+    "1970-08-10"
+  );
+  assertEq("Pure 6 digits leading zero 051285 (NOT Excel serial)", parseFlexibleDate("051285", { context: "birth_date" }), "1985-12-05");
+  assertEq("Pure 7 digits 5081970", parseFlexibleDate("5081970", { context: "birth_date" }), "1970-08-05");
+  assertEq(
+    "Contextual TMT before TGLLAHIR rejected",
+    parseFlexibleDate("10-08-1968", { context: "tmt", birthDateIso: "1970-08-10" }),
+    ""
+  );
+
+  // --- TYPO & ABBREVIATION NORMALIZER TESTS ---
+  assertEq("Rank typo Let.Kol -> Letkol", normalizeRankAndStrata("Let.Kol").pangkat, "Letkol");
+  assertEq("Rank typo Kolnel -> Kolonel", normalizeRankAndStrata("Kolnel").pangkat, "Kolonel");
+  assertEq("Rank Serda preserved (no cross-rank typo drift)", normalizeRankAndStrata("Serda").pangkat, "Serda");
+  assertEq("Rank Sertu preserved (no cross-rank typo drift)", normalizeRankAndStrata("Sertu").pangkat, "Sertu");
+
+  // --- SEMANTIC COLUMN PROFILER & ZERO-SILENT-DROP AUDIT TESTS ---
+  const weirdAoa = [
+    ["REKAP DATA MENTAH TANPA STANDAR"],
+    ["Kol_A", "Kol_B", "Kol_C", "Kol_D", "Kol_E", "Kol_F", "Kol_G"],
+    ["531111", "Mayor Budi Santoso", "10-081975", "Avionic", "Sat.Rad 211", "Koopsoud I", "Suspajamen, Sekau"],
+    ["531112", "Hendrawan Putra", "10081980", "Komnikasi", "Lanudd Halim", "Kodikaltau", "Sesko-AU"],
+    ["531113", "Agus Priyanto", "08/25/1978", "Radr", "Skadorn 11", "Koopsud II", "Stukpa"],
+  ];
+  const weirdWs = XLSX.utils.aoa_to_sheet(weirdAoa);
+  const weirdParsed = parseExcelMatrixWithSubheaders(weirdWs);
+  assertEq("Weird header row detected at row 2", weirdParsed.meta.headerRowNumber, 2);
+
+  const semantic = inferSemanticColumnMappings(weirdParsed.headers, weirdParsed.rows);
+  assertEq("Semantic detects Kol_A -> NRP", semantic.columnMappings["Kol_A"], "NRP");
+  assertEq("Semantic detects Kol_B -> NAMA", semantic.columnMappings["Kol_B"], "NAMA");
+  assertEq("Semantic detects Kol_C -> TGL_LAHIR", semantic.columnMappings["Kol_C"], "TGL_LAHIR");
+  assertEq("Semantic detects Kol_D -> SUB_KORPS", semantic.columnMappings["Kol_D"], "SUB_KORPS");
+  assertEq("Semantic detects Kol_E -> SATUAN", semantic.columnMappings["Kol_E"], "SATUAN");
+  assertEq("Semantic detects Kol_F -> KOTAMA", semantic.columnMappings["Kol_F"], "KOTAMA");
+  assertEq("Semantic detects Kol_G -> DIKMILTI", semantic.columnMappings["Kol_G"], "DIKMILTI");
+
+  // Map rows explicitly (including combined rank+name when PANGKAT column absent)
+  const mappedWeirdRows = weirdParsed.rows.map((r) => applySemanticRowMapping(r, semantic.columnMappings));
+  const mappedFirst = normalizePersonnelRecord(mappedWeirdRows[0], { strictNrp: true })!;
+  assertEq("Combined Mayor + Budi split into PANGKAT=Mayor", mappedFirst.PANGKAT, "Mayor");
+  assertEq("Combined Mayor + Budi split into NAMA=Budi Santoso", mappedFirst.NAMA, "Budi Santoso");
+  assertEq("Dirty TGL_LAHIR 10-081975 healed", mappedFirst.TGL_LAHIR, "1975-08-10");
+  assertEq("Typo Avionic -> Avionik", mappedFirst.SUB_KORPS, "Avionik");
+  assertEq("Typo Sat.Rad 211 -> Satrad 211", mappedFirst.SATUAN, "Satrad 211");
+  assertEq("Typo Koopsoud I -> Koopsud I", mappedFirst.KOTAMA, "Koopsud I");
+  assertEq("Typo Suspajamen & Sekau normalized", mappedFirst.DIKMILTI, "Suspajemen, Sekkau");
+  assertEq("Audit rawSnapshot preserves original Kol_C", mappedFirst._SOURCE_META?.rawSnapshot?.Kol_C, "10-081975");
+  assertEq("Audit autoRepairs records self-healed fields", (mappedFirst._SOURCE_META?.autoRepairs?.length || 0) >= 4, true);
+  assertEq("Derived age & BUP calculated from healed TGLLAHIR", getSafeBirthAge(mappedFirst.TGL_LAHIR).isValid, true);
+  assertEq("Derived BUP date computed", Boolean(calculateBUPAndPensionDate(mappedFirst.TGL_LAHIR, mappedFirst.PANGKAT)?.tglPensiun), true);
+
+  // --- AUTONOMOUS REGULATION PARSER TESTS ---
+  const romanDate = extractAutonomousRegulationDate("Surat Edaran Batas Usia Pensiun", "SE/23/VIII/2025");
+  assertEq("Roman month SE/23/VIII/2025 -> 2025-08-01", romanDate.isoDate, "2025-08-01");
+
+  const dirtyTextDate = extractAutonomousRegulationDate(
+    "Ditetapkan di Jakarta pada tanggal 15 Ags 2025 tentang UKP Perwira.",
+    "Perkasau/9/2025"
+  );
+  assertEq("Indonesian promulgation date 15 Ags 2025 -> 2025-08-15", dirtyTextDate.isoDate, "2025-08-15");
+
+  const resolvedRegs = resolveActiveRegulationsFromDrive([
+    {
+      id: "reg-old",
+      jenis: "Surat Edaran",
+      nomorDokumen: "SE/10/III/2025",
+      judul: "Pedoman BUP Lama",
+      tanggalTerbit: "2025-01-01",
+      effectiveDate: "2025-01-01",
+      tahun: 2025,
+      status: "Berlaku",
+      version: 1,
+      ringkasan: "Batas usia pensiun Bintara & Tamtama paling tinggi 53 tahun.",
+      updatedAt: "2025-03-01T00:00:00Z",
+      updatedBy: "Test",
+    },
+    {
+      id: "reg-new",
+      jenis: "Surat Edaran",
+      nomorDokumen: "SE/23/VIII/2025",
+      judul: "Pedoman BUP Terbaru",
+      tanggalTerbit: "2025-01-01",
+      effectiveDate: "2025-01-01",
+      tahun: 2025,
+      status: "Berlaku",
+      version: 1,
+      ringkasan: "Batas usia pensiun Bintara & Tamtama maksimal 55 tahun, Marsekal 63 tahun.",
+      updatedAt: "2025-08-05T00:00:00Z",
+      updatedBy: "Test",
+    },
+  ]);
+  assertEq("Newer Roman-month regulation wins", resolvedRegs.activeRegulations[0].id, "reg-new");
+  assertEq("Extracted BUP Bintara/Tamtama = 55", resolvedRegs.aggregatedRuleSet.parameters.bupAges?.bintaraTamtamaMax, 55);
+
+  console.log("\nALL DEFENSIVE & SELF-HEALING PARSER TESTS PASSED!");
 }
 
 run();

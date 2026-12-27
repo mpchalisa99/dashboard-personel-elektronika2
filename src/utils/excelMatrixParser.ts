@@ -1,7 +1,7 @@
 import * as XLSX from "xlsx";
 
 const PERSONNEL_HEADER_SIGNAL_REGEX =
-  /\b(NRP|NO\s*NRP|NAMA|PANGKAT|PKT|SATUAN|SAT|KESATUAN|KOTAMA|TMT|TTL|TGL\s*LAHIR|TGLLAHIR|DIKUM|DIKUMTI|DIKMILTI|DIKBANG|DIKBANGUM|JABATAN|JAB|GOL\s*JAB|SUB\s*KORPS|PROFESI|ABITUREN|SUMBER|ASLMSK|LLS|JUR|JURUSAN|KEJURUAN|SEKKAU|SESKOAU|SESKO|LEMHANNAS|KORPS)\b/i;
+  /\b(NRP|NO\s*NRP|NAMA|PERSONIL|PERSONEL|ANGGOTA|PANGKAT|PAGKAT|PKT|GOL|SATUAN|SAT|SATKER|KESATUAN|KOTAMA|TMT|TTL|TGL\s*LAHIR|TGLLAHIR|LAHIR|LHR|DIKUM|DIKUMTI|DIKMILTI|DIKBANG|DIKBANGUM|JABATAN|JAB|GOL\s*JAB|SUB\s*KORPS|PROFESI|ABITUREN|SUMBER|ASLMSK|LLS|JUR|JURUSAN|KEJURUAN|BIDANG|SEKKAU|SESKOAU|SESKO|LEMHANNAS|KORPS|KODE\s*PERS|UNIT|KURSUS)\b/i;
 
 const KAPORLAP_HEADER_SIGNAL_REGEX =
   /\b(KAPORLAP|UKURAN\s*BAJU|UKURAN\s*KEMEJA|CELANA|SEPATU\s*PDL|SEPATU\s*PDH|LINGKAR\s*KEPALA|QTY\s*PDL|RANSEL|KAOS)\b/i;
@@ -11,19 +11,22 @@ const RECAP_ROW_REGEX =
 
 export function cleanHeaderToken(key: unknown): string {
   return String(key ?? "")
-    .replace(/^\uFEFF/, "")
+    .replace(/^[\uFEFF\u200B-\u200D\u2060]+/, "")
     .replace(/[\r\n\t]+/g, " ")
+    .replace(/\u00A0/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
 
 /**
  * Membersihkan NRP dan memvalidasi pola wajib 5-6 digit angka (/^\d{5,6}$/).
- * Mengubah float ".0" (mis. 526451.0 -> "526451"), menghapus spasi & titik.
+ * Mengubah float ".0" (mis. 526451.0 -> "526451"), menghapus spasi, titik, strip, dan prefix "NRP".
  */
 export function extractStrictSixDigitNrp(raw: unknown): string {
   if (raw === null || raw === undefined) return "";
-  let s = String(raw).trim();
+  let s = String(raw)
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, " ")
+    .trim();
   if (!s) return "";
   // Tangani notasi ilmiah atau float .0 dari Excel (mis. 526451.0)
   if (typeof raw === "number") {
@@ -31,8 +34,9 @@ export function extractStrictSixDigitNrp(raw: unknown): string {
     s = String(Math.trunc(raw));
   } else {
     s = s
+      .replace(/^(?:NRP|NO\.?\s*NRP)\s*[:.\-]?\s*/i, "")
       .replace(/\.0+$/, "")
-      .replace(/[\s.]+/g, "");
+      .replace(/[\s.\-]+/g, "");
   }
   return /^\d{5,6}$/.test(s) ? s : "";
 }
@@ -108,13 +112,17 @@ export interface DetectedHeaderInfo {
   skippedNumberRows: number;
 }
 
+const RANK_HINT_IN_CELL_REGEX =
+  /\b(marsdya|marsda|marsma|marsekal|kolonel|letkol|mayor|kapten|lettu|letda|peltu|pelda|serma|serka|sertu|serda|kopka|koptu|kopda|praka|pratu|prada)\b/i;
+
 /**
- * Memindai baris 1-10 (index 0-9) untuk menemukan baris header asli berdasarkan kata kunci kolom.
+ * Memindai baris 1-15 secara otonom untuk menemukan baris header asli berdasarkan kata kunci kolom
+ * sekaligus memverifikasi apakah baris di bawahnya berisi data personel nyata (NRP/pangkat/tanggal).
  */
 export function findHeaderAndSubheader(matrix: any[][]): DetectedHeaderInfo {
   let bestHeaderIdx = 0;
-  let bestScore = -1;
-  const scanLimit = Math.min(matrix.length, 10);
+  let bestScore = -999;
+  const scanLimit = Math.min(matrix.length, 15);
 
   for (let i = 0; i < scanLimit; i++) {
     const row = matrix[i];
@@ -123,9 +131,14 @@ export function findHeaderAndSubheader(matrix: any[][]): DetectedHeaderInfo {
 
     let score = 0;
     let keywordCells = 0;
+    let nonEmptyCells = 0;
+    let strictNrpInSelf = 0;
+
     for (const cell of row) {
-      const s = cleanHeaderToken(cell).toUpperCase().replace(/[./\n]+/g, " ").replace(/\s+/g, " ").trim();
+      const s = cleanHeaderToken(cell).toUpperCase().replace(/[./\n_]+/g, " ").replace(/\s+/g, " ").trim();
       if (!s) continue;
+      nonEmptyCells++;
+      if (extractStrictSixDigitNrp(cell) !== "") strictNrpInSelf++;
       if (PERSONNEL_HEADER_SIGNAL_REGEX.test(s) || KAPORLAP_HEADER_SIGNAL_REGEX.test(s)) {
         score += 3;
         keywordCells++;
@@ -135,8 +148,25 @@ export function findHeaderAndSubheader(matrix: any[][]): DetectedHeaderInfo {
       }
     }
 
+    // Baris judul dokumen tunggal (mis. "DAFTAR PERSONEL KORPS ELEKTRONIKA") tidak boleh menang atas baris header multi-kolom
+    if (nonEmptyCells <= 2) score -= 12;
+    else if (nonEmptyCells >= 4) score += 4;
+    // Baris yang sudah berisi NRP data (bukan header) dikenakan penalti
+    if (strictNrpInSelf >= 1) score -= 15;
+
     // Bonus jika baris memiliki >= 3 kolom header yang dikenali
     if (keywordCells >= 3) score += 6;
+
+    // Lookahead ke 1-4 baris berikutnya untuk memverifikasi keberadaan baris data personel nyata
+    let lookaheadNrpRows = 0;
+    let lookaheadRankHits = 0;
+    for (let next = i + 1; next <= Math.min(i + 4, matrix.length - 1); next++) {
+      const nextRow = matrix[next];
+      if (!Array.isArray(nextRow) || isColumnNumberingRow(nextRow) || isSubHeaderRow(nextRow)) continue;
+      if (nextRow.some((c) => extractStrictSixDigitNrp(c) !== "")) lookaheadNrpRows++;
+      if (nextRow.some((c) => RANK_HINT_IN_CELL_REGEX.test(cleanHeaderToken(c)))) lookaheadRankHits++;
+    }
+    score += Math.min(lookaheadNrpRows, 3) * 3 + Math.min(lookaheadRankHits, 2) * 2;
 
     if (score > bestScore) {
       bestScore = score;

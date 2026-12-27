@@ -2,7 +2,9 @@ import * as XLSX from "xlsx";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { extractDocxText } from "./smartMultiFormatReader";
-import { parseExcelMatrixWithSubheaders } from "./driveSmartClassifier";
+import { parseExcelMatrixWithSubheaders } from "./excelMatrixParser";
+import { inferSemanticColumnMappings } from "./semanticColumnProfiler";
+import { extractAutonomousRegulationDate } from "./regulationResolver";
 import type {
   LocalKaporlapRecord,
   LocalPersonnelRecord,
@@ -435,14 +437,9 @@ export function buildRegulationFromText(params: {
     baseName ||
     "Dokumen Regulasi Baru";
 
-  const parsedDate = parseFlexibleDate(params.aiMeta?.tanggalTerbit);
-  const yearMatch = /\b(20\d{2}|19\d{2})\b/.exec(fullText);
-  const tahun = parsedDate
-    ? Number(parsedDate.slice(0, 4))
-    : yearMatch
-    ? Number(yearMatch[1])
-    : new Date().getFullYear();
-  const tanggalTerbit = parsedDate || `${tahun}-01-01`;
+  const autoDate = extractAutonomousRegulationDate(fullText, nomorDokumen, params.aiMeta?.tanggalTerbit);
+  const tahun = autoDate.tahun;
+  const tanggalTerbit = autoDate.isoDate;
 
   const isScannedPdf = Boolean(params.isScannedPdf) || (!safeText && params.attachmentMime === "application/pdf");
   const cleanRingkasan =
@@ -530,14 +527,19 @@ function deterministicClassify(part: RawParsedPart): {
     };
   }
 
-  // Cek kolom personel & pangkat sampel
+  // Klasifikasi & pemetaan semantik otonom dari header + distribusi isi baris
+  const semantic = inferSemanticColumnMappings(part.headers, part.rows);
+  const mappedFields = new Set(Object.values(semantic.columnMappings));
+
+  // Cek kolom personel & pangkat sampel (pakai hasil pemetaan semantik jika header non-standar)
   let perwiraCount = 0;
   let bintaraCount = 0;
   let tamtamaCount = 0;
 
   for (const row of part.rows.slice(0, 40)) {
+    const mapped = applyColumnOverrides(row, semantic.columnMappings);
     const pkt = String(
-      row.PANGKAT ?? row.pangkat ?? row.PKT ?? row.pkt ?? row.RANK ?? ""
+      mapped.PANGKAT ?? mapped.pangkat ?? mapped.PKT ?? mapped.pkt ?? mapped.RANK ?? ""
     ).trim();
     if (!pkt) continue;
     const cat = normalizeKategoriByPangkat(pkt);
@@ -561,18 +563,28 @@ function deterministicClassify(part: RawParsedPart): {
     category = "perwira";
   }
 
-  const hasStandardNrp = colKeys.some((c) => ["NRP", "N_R_P", "NO_NRP", "NIP"].includes(c));
-  const hasStandardNama = colKeys.some((c) => ["NAMA", "NAMA_LENGKAP", "NAME"].includes(c));
-  const hasCombinedTtl = colKeys.some((c) => ["TTL", "TEMPAT_TGL_LAHIR", "TEMPAT_TANGGAL_LAHIR"].includes(c));
-  const knownCount = colKeys.filter((c) => KNOWN_PERSONNEL_HEADER_TOKENS.has(c)).length;
+  const hasNrpMapped =
+    mappedFields.has("NRP") ||
+    colKeys.some((c) => ["NRP", "N_R_P", "NO_NRP", "NIP", "KODE_PERS"].includes(c));
+  const hasNamaMapped =
+    mappedFields.has("NAMA") ||
+    colKeys.some((c) => ["NAMA", "NAMA_LENGKAP", "NAMA_PERSONEL", "NAMA_PERSONIL", "NAME", "ANGGOTA"].includes(c));
+  const knownCount = Math.max(
+    colKeys.filter((c) => KNOWN_PERSONNEL_HEADER_TOKENS.has(c)).length,
+    mappedFields.size
+  );
 
-  const confidence = hasStandardNrp && hasStandardNama ? Math.min(98, 74 + knownCount * 3) : 55;
-  const needsAiAssist = !hasStandardNrp || !hasStandardNama || knownCount < 3 || hasCombinedTtl || /(KORPS|PANGKAT)/.test(joinedCols) === false;
+  const confidence = hasNrpMapped && hasNamaMapped ? Math.min(98, 76 + knownCount * 3) : 62;
+  const needsAiAssist =
+    !hasNrpMapped ||
+    !hasNamaMapped ||
+    knownCount < 3 ||
+    (!mappedFields.has("PANGKAT") && !/(KORPS|PANGKAT)/.test(joinedCols));
 
   return {
     category,
     confidence,
-    columnMappings: {},
+    columnMappings: semantic.columnMappings,
     needsAiAssist,
   };
 }
